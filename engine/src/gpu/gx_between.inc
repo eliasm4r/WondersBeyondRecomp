@@ -2243,17 +2243,35 @@ size_t camera_of(uint32_t id) {
 }
 
 bool near_camera_path(const RecordedDraw& draw, const RecordedDraw& before, const CameraMotion& camera) {
-    const std::array<float, 4>& a = g_previous.positions[before.first_position];
-    const std::array<float, 4>& b = g_record.positions[draw.first_position];
-    if (std::isnan(a[0]) || std::isnan(b[0])) {
+    if (before.positions != draw.positions || draw.positions == 0) {
         return false;
     }
-    float p[4];
-    for (int r = 0; r < 4; r++) {
-        p[r] = camera.back[r][0] * b[0] + camera.back[r][1] * b[1] + camera.back[r][2] * b[2] + camera.back[r][3] * b[3];
-    }
     constexpr float kNear = 0.05f;
-    return p[3] > 0.0f && a[3] > 0.0f && std::fabs(p[0] / p[3] - a[0] / a[3]) <= kNear && std::fabs(p[1] / p[3] - a[1] / a[3]) <= kNear;
+    constexpr float kFarCorner = 0.1f;
+    uint32_t samples[3] = {0, draw.positions / 2, draw.positions - 1};
+    for (uint32_t i : samples) {
+        const std::array<float, 4>& a = g_previous.positions[before.first_position + i];
+        const std::array<float, 4>& b = g_record.positions[draw.first_position + i];
+        if (std::isnan(a[0]) || std::isnan(b[0])) {
+            if (i == 0) {
+                return false;
+            }
+            continue;
+        }
+        float p[4];
+        for (int r = 0; r < 4; r++) {
+            p[r] = camera.back[r][0] * b[0] + camera.back[r][1] * b[1] + camera.back[r][2] * b[2] + camera.back[r][3] * b[3];
+        }
+        bool seen = p[3] > 0.0f && a[3] > 0.0f;
+        if (i == 0 && !seen) {
+            return false;
+        }
+        float reach = i == 0 ? kNear : kFarCorner;
+        if (seen && (std::fabs(p[0] / p[3] - a[0] / a[3]) > reach || std::fabs(p[1] / p[3] - a[1] / a[3]) > reach)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool camera_moves_sanely(const RecordedDraw& draw, const CameraMotion& camera, float least = 0.04f) {
