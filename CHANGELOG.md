@@ -10,6 +10,24 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.5.0-alpha · 2026-11-29
+
+### Added
+- **Online multiplayer** for up to 4 players: open the new **Multiplayer** tab of the F1 menu, host a room and share its code, or type a friend's code to join. Everyone plays their own save.
+- **See the other players** in the same area as animated heroes, with their jumps, attacks (Thunderbolt and the other heroes' attacks), sounds and effects, and a marker on the map.
+- **Names above the players**, in a color each player picks from a row of colors, never shared with another player. The names and the other players' volume can be turned off or down in the menu.
+- A **free relay** for networks that block direct connections, and clear messages in the Multiplayer tab when a connection fails or a player has another version.
+- Menu in **German, Italian and Dutch**, and the game's own area names in the game's language.
+- An anonymous **player count**: every 5 minutes the game sends a random number made at launch, its system and its version. Nothing else, and no address is kept.
+
+### Changed
+- The game no longer shows the "communication interrupted" screen after 5 minutes without touching the controls.
+- Sound no longer crackles for several seconds when the audio queue runs nearly dry.
+- Images drawn between frames above 60 fps: two identical characters no longer swap parts, speech bubble letters no longer mix, shadows no longer jump or vanish when the camera turns, and fast camera turns keep the full frame rate.
+
+### Known issues
+- Above 60 fps, water ripples at the fountain can still jump for a moment in the images drawn between frames.
+
 ## v0.4.2-alpha · 2026-11-23
 
 ### Added
