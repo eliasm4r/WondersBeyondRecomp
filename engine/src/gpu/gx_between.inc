@@ -1386,10 +1386,115 @@ void pair_runs() {
         left.pop_back();
         paired++;
     }
+    static std::vector<uint8_t> viewed;
+    viewed.assign(runs.size(), 0);
+    for (size_t i = 0; i < runs.size(); i++) {
+        uint64_t key = runs[i].draw.key;
+        size_t slot = key != 0 ? slot_of(key) : 0;
+        if (key == 0 || keys[slot] != key || last[slot] != i || later[i] == kUnmatched) {
+            continue;
+        }
+        constexpr uint32_t kViewCopies = 32;
+        uint32_t nows[kViewCopies];
+        uint32_t thens[kViewCopies];
+        float now_m[kViewCopies][3][4];
+        float then_m[kViewCopies][3][4];
+        float then_inverse[kViewCopies][3][4];
+        uint32_t n = 0;
+        uint32_t m = 0;
+        uint32_t jumped = 0;
+        bool loaded = true;
+        for (uint32_t k = static_cast<uint32_t>(i); k != kUnmatched && n < kViewCopies && loaded; k = later[k]) {
+            jumped += runs[k].match != kUnmatched && run_rejected(before[runs[k].match], runs[k]);
+            loaded = load_matrix(&g_record.rows[runs[k].draw.matrix], now_m[n]);
+            nows[n++] = k;
+        }
+        for (uint32_t k = first_copy[slot]; k != kUnmatched && m < kViewCopies && loaded; k = next_copy[k]) {
+            loaded = load_matrix(&g_previous.rows[before[k].draw.matrix], then_m[m]) && invert_affine(then_m[m], then_inverse[m]);
+            thens[m++] = k;
+        }
+        if (!loaded || n < 3 || m < 3 || jumped * 2 <= n) {
+            continue;
+        }
+        auto support_of = [&](const float (&view)[3][4]) {
+            uint32_t support = 0;
+            for (uint32_t k = 0; k < n; k++) {
+                for (uint32_t l = 0; l < m; l++) {
+                    float motion[3][4];
+                    compose_affine(now_m[k], then_inverse[l], motion);
+                    if (close_motion(motion, view)) {
+                        support++;
+                        break;
+                    }
+                }
+            }
+            return support;
+        };
+        uint32_t best = 0;
+        float view[3][4] = {};
+        for (uint32_t anchor = 0; anchor < 2; anchor++) {
+            for (uint32_t l = 0; l < m; l++) {
+                float motion[3][4];
+                compose_affine(now_m[anchor], then_inverse[l], motion);
+                uint32_t support = support_of(motion);
+                if (support > best) {
+                    best = support;
+                    std::memcpy(view, motion, sizeof view);
+                }
+            }
+        }
+        if (best < 3 || best * 2 <= n) {
+            continue;
+        }
+        bool used[kViewCopies] = {};
+        for (uint32_t k = 0; k < n; k++) {
+            runs[nows[k]].match = kUnmatched;
+        }
+        for (uint32_t k = 0; k < n; k++) {
+            for (uint32_t l = 0; l < m; l++) {
+                float motion[3][4];
+                compose_affine(now_m[k], then_inverse[l], motion);
+                if (!used[l] && close_motion(motion, view)) {
+                    used[l] = true;
+                    runs[nows[k]].match = thens[l];
+                    viewed[nows[k]] = 1;
+                    break;
+                }
+            }
+        }
+        auto size_of = [](const float (&x)[3][4]) { return std::sqrt(x[0][0] * x[0][0] + x[1][0] * x[1][0] + x[2][0] * x[2][0]); };
+        for (uint32_t k = 0; k < n; k++) {
+            if (runs[nows[k]].match != kUnmatched) {
+                continue;
+            }
+            float size = size_of(now_m[k]);
+            float reach = 2.0f + 0.05f * std::sqrt(now_m[k][0][3] * now_m[k][0][3] + now_m[k][1][3] * now_m[k][1][3] + now_m[k][2][3] * now_m[k][2][3]);
+            uint32_t closest = kViewCopies;
+            for (uint32_t l = 0; l < m; l++) {
+                if (used[l] || std::fabs(size_of(then_m[l]) - size) > 0.05f * size) {
+                    continue;
+                }
+                float gap = 0.0f;
+                for (int r = 0; r < 3; r++) {
+                    float at = view[r][0] * then_m[l][0][3] + view[r][1] * then_m[l][1][3] + view[r][2] * then_m[l][2][3] + view[r][3];
+                    gap += (at - now_m[k][r][3]) * (at - now_m[k][r][3]);
+                }
+                if (std::sqrt(gap) < reach) {
+                    reach = std::sqrt(gap);
+                    closest = l;
+                }
+            }
+            if (closest < kViewCopies) {
+                used[closest] = true;
+                runs[nows[k]].match = thens[closest];
+                viewed[nows[k]] = 1;
+            }
+        }
+    }
     g_run_sure.assign(runs.size(), 0);
     for (size_t i = 0; i < runs.size(); i++) {
         const RecordedRun& run = runs[i];
-        if (run.match == kUnmatched || run.draw.palette != kNoPalette) {
+        if (run.match == kUnmatched || run.draw.palette != kNoPalette || viewed[i]) {
             continue;
         }
         float mine = run_distance(before[run.match], run);
