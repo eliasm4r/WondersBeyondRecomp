@@ -921,7 +921,11 @@ constexpr float kTeleportStep = 0.75f;
 constexpr uint32_t kMostCopies = 4;
 
 constexpr uint32_t kShiftCopies = 16;
+constexpr uint32_t kShiftGroups = 4;
+constexpr uint32_t kOrderCopies = 64;
 constexpr float kSameShift = 1e-3f;
+constexpr float kStillCopy = 1e-5f;
+constexpr float kOnShift = 2e-4f;
 constexpr float kRunShiftShare = 0.25f;
 
 bool screen_point(const std::array<float, 4>& p, float* out) {
@@ -1630,7 +1634,7 @@ void parallel_for(size_t count, const Body& body) {
 
 constexpr uint32_t kCopyCandidates = 8;
 
-float draw_gap(const RecordedDraw& before, const RecordedDraw& draw, const float (&shift)[2] = {0.0f, 0.0f}) {
+float draw_gap(const RecordedDraw& before, const RecordedDraw& draw, const float (&move)[4] = {1.0f, 1.0f, 0.0f, 0.0f}) {
     if (before.positions != draw.positions || draw.positions == 0) {
         return 1e30f;
     }
@@ -1642,9 +1646,88 @@ float draw_gap(const RecordedDraw& before, const RecordedDraw& draw, const float
         if (std::isnan(a[0]) || std::isnan(b[0]) || a[3] <= 0.0f || b[3] <= 0.0f) {
             return 1e29f;
         }
-        gap += std::fabs(a[0] / a[3] + shift[0] - b[0] / b[3]) + std::fabs(a[1] / a[3] + shift[1] - b[1] / b[3]);
+        gap += std::fabs(a[0] / a[3] * move[0] + move[2] - b[0] / b[3]) + std::fabs(a[1] / a[3] * move[1] + move[3] - b[1] / b[3]);
     }
     return gap;
+}
+
+float point_gap(const RecordedDraw& before, const RecordedDraw& draw, const float (&move)[4]) {
+    float a[3];
+    float b[3];
+    if (before.positions == 0 || before.positions != draw.positions || !screen_point(g_previous.positions[before.first_position], a) ||
+        !screen_point(g_record.positions[draw.first_position], b)) {
+        return 1e30f;
+    }
+    return std::max(std::fabs(a[0] * move[0] + move[2] - b[0]), std::fabs(a[1] * move[1] + move[3] - b[1]));
+}
+
+bool follows_neighbor(const RecordedDraw& neighbor_before, const RecordedDraw& neighbor, const RecordedDraw& before, const RecordedDraw& draw) {
+    constexpr float kSlack = 2e-3f;
+    constexpr float kSpacingShare = 0.5f;
+    constexpr float kMostStep = 0.01f;
+    float a[3];
+    float b[3];
+    float c[3];
+    float e[3];
+    if (before.positions != draw.positions || draw.positions == 0 || neighbor_before.positions == 0 || neighbor.positions == 0 ||
+        !screen_point(g_previous.positions[neighbor_before.first_position], a) || !screen_point(g_record.positions[neighbor.first_position], b) ||
+        !screen_point(g_previous.positions[before.first_position], c) || !screen_point(g_record.positions[draw.first_position], e)) {
+        return false;
+    }
+    for (int k = 0; k < 2; k++) {
+        if (std::fabs(e[k] - c[k] - (b[k] - a[k])) > std::min(kMostStep, kSlack + kSpacingShare * std::fabs(e[k] - b[k]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool order_move(const float (*now)[3], const float (*then)[3], uint32_t n, float (&move)[4]) {
+    constexpr double kFlat = 1e-6;
+    constexpr double kLeastScale = 0.5;
+    constexpr double kMostScale = 2.0;
+    double now_mean[2] = {};
+    double then_mean[2] = {};
+    for (uint32_t i = 0; i < n; i++) {
+        for (int a = 0; a < 2; a++) {
+            now_mean[a] += now[i][a] / static_cast<double>(n);
+            then_mean[a] += then[i][a] / static_cast<double>(n);
+        }
+    }
+    double spread[2] = {};
+    double along[2] = {};
+    for (uint32_t i = 0; i < n; i++) {
+        for (int a = 0; a < 2; a++) {
+            spread[a] += (then[i][a] - then_mean[a]) * (then[i][a] - then_mean[a]);
+            along[a] += (then[i][a] - then_mean[a]) * (now[i][a] - now_mean[a]);
+        }
+    }
+    bool flat[2] = {spread[0] < kFlat, spread[1] < kFlat};
+    if (flat[0] && flat[1]) {
+        return false;
+    }
+    double scale[2] = {flat[0] ? 0.0 : along[0] / spread[0], flat[1] ? 0.0 : along[1] / spread[1]};
+    scale[0] = flat[0] ? scale[1] : scale[0];
+    scale[1] = flat[1] ? scale[0] : scale[1];
+    constexpr double kUnevenScale = 0.1;
+    if (n < 3 && std::fabs(scale[0] - scale[1]) > kUnevenScale * std::fabs(scale[1])) {
+        return false;
+    }
+    for (int a = 0; a < 2; a++) {
+        if (!(scale[a] > kLeastScale && scale[a] < kMostScale)) {
+            return false;
+        }
+        move[a] = static_cast<float>(scale[a]);
+        move[2 + a] = static_cast<float>(now_mean[a] - scale[a] * then_mean[a]);
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        for (int a = 0; a < 2; a++) {
+            if (std::fabs(then[i][a] * move[a] + move[2 + a] - now[i][a]) > kOnShift) {
+                return false;
+            }
+        }
+    }
+    return true;
 }
 
 void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::vector<uint8_t>& taken, std::vector<uint8_t>& kind,
@@ -1659,7 +1742,8 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
         uint32_t now = 0;
         uint32_t first_now = ~0u;
         bool looked = false;
-        float shift[2] = {};
+        uint32_t shift_count = 0;
+        float shifts[kShiftGroups][4] = {};
     };
     static std::vector<Slot> table;
     static std::vector<uint32_t> next_now;
@@ -1681,6 +1765,8 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
     next_same.assign(g_previous.draws.size(), ~0u);
     static std::vector<uint8_t> claimed;
     claimed.assign(g_previous.draws.size(), 0);
+    static std::vector<uint32_t> chosen;
+    chosen.assign(g_record.draws.size(), kUnmatched);
     for (size_t i = g_previous.draws.size(); i-- > 0;) {
         uint64_t value = g_previous.draws[i].*key;
         if (value == 0 || taken[i]) {
@@ -1699,6 +1785,57 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
             entry.first_now = static_cast<uint32_t>(d);
         }
     }
+    auto copy_by_neighbors = [&](size_t d, uint32_t first) -> uint32_t {
+        constexpr size_t kLookBack = 16;
+        constexpr float kApart = 0.02f;
+        constexpr float kFits = 3e-3f;
+        constexpr float kClearShare = 3.0f;
+        const RecordedDraw& draw = g_record.draws[d];
+        float now[2][3];
+        float then[2][3];
+        uint32_t anchors = 0;
+        for (size_t k = d; k-- > 0 && d - k <= kLookBack && anchors < 2;) {
+            uint32_t q = partner[k] < kRejected ? partner[k] : chosen[k];
+            const RecordedDraw& other = g_record.draws[k];
+            if (kind[k] != kOnly || q >= g_previous.draws.size() || other.camera != draw.camera || other.positions == 0 || g_previous.draws[q].positions == 0 ||
+                !screen_point(g_record.positions[other.first_position], now[anchors]) || !screen_point(g_previous.positions[g_previous.draws[q].first_position], then[anchors])) {
+                continue;
+            }
+            anchors += anchors == 0 || std::hypot(now[1][0] - now[0][0], now[1][1] - now[0][1]) > kApart;
+        }
+        float spot[3];
+        if (anchors < 2 || draw.positions == 0 || !screen_point(g_record.positions[draw.first_position], spot)) {
+            return kUnmatched;
+        }
+        float span = std::hypot(then[1][0] - then[0][0], then[1][1] - then[0][1]);
+        float scale = std::hypot(now[1][0] - now[0][0], now[1][1] - now[0][1]) / span;
+        if (!(span > kApart) || !(scale > 0.5f && scale < 2.0f)) {
+            return kUnmatched;
+        }
+        float seen[2];
+        for (int a = 0; a < 2; a++) {
+            if (std::fabs(now[1][a] - now[0][a] - scale * (then[1][a] - then[0][a])) > kFits) {
+                return kUnmatched;
+            }
+            seen[a] = then[0][a] + (spot[a] - now[0][a]) / scale;
+        }
+        uint32_t best = kUnmatched;
+        float best_gap = 1e30f;
+        float second_gap = 1e30f;
+        uint32_t looked = 0;
+        for (uint32_t other = first; other != ~0u && looked < kOrderCopies; other = next_same[other]) {
+            float at[3];
+            if (claimed[other] || g_previous.draws[other].positions != draw.positions || !screen_point(g_previous.positions[g_previous.draws[other].first_position], at)) {
+                continue;
+            }
+            looked++;
+            float gap = std::max(std::fabs(at[0] - seen[0]), std::fabs(at[1] - seen[1]));
+            second_gap = gap < best_gap ? best_gap : std::min(second_gap, gap);
+            best = gap < best_gap ? other : best;
+            best_gap = std::min(best_gap, gap);
+        }
+        return best_gap <= kFits && second_gap > kClearShare * std::max(best_gap, kFits) ? best : kUnmatched;
+    };
     for (size_t d = 0; d < g_record.draws.size(); d++) {
         const RecordedDraw& draw = g_record.draws[d];
         if (partner[d] != kUnmatched || draw.*key == 0) {
@@ -1714,44 +1851,125 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
         }
         if ((entry.before > 1 || entry.now > 1) && !entry.looked) {
             entry.looked = true;
-            uint32_t nows[kShiftCopies];
-            uint32_t thens[kShiftCopies];
+            uint32_t nows[kOrderCopies];
+            uint32_t thens[kOrderCopies];
             uint32_t n = 0;
             uint32_t m = 0;
-            for (uint32_t other = entry.first_now; other != ~0u && n < kShiftCopies; other = next_now[other]) {
+            for (uint32_t other = entry.first_now; other != ~0u && n < kOrderCopies; other = next_now[other]) {
                 nows[n++] = other;
             }
-            for (uint32_t other = p; other != ~0u && m < kShiftCopies; other = next_same[other]) {
+            for (uint32_t other = p; other != ~0u && m < kOrderCopies; other = next_same[other]) {
                 if (!claimed[other]) {
                     thens[m++] = other;
                 }
             }
+            bool now_used[kOrderCopies] = {};
+            bool then_used[kOrderCopies] = {};
+            auto now_point = [&](uint32_t i, float (&out)[3]) {
+                return !now_used[i] && g_record.draws[nows[i]].positions != 0 && screen_point(g_record.positions[g_record.draws[nows[i]].first_position], out);
+            };
+            auto then_point = [&](uint32_t i, float (&out)[3]) {
+                return !then_used[i] && g_previous.draws[thens[i]].positions != 0 && screen_point(g_previous.positions[g_previous.draws[thens[i]].first_position], out);
+            };
+            auto pair_up = [&](float x, float y, float tolerance) {
+                bool any = false;
+                for (uint32_t i = 0; i < n; i++) {
+                    float a[3];
+                    if (!now_point(i, a)) {
+                        continue;
+                    }
+                    for (uint32_t j = 0; j < m; j++) {
+                        float b[3];
+                        if (then_point(j, b) && std::fabs(a[0] - b[0] - x) <= tolerance && std::fabs(a[1] - b[1] - y) <= tolerance) {
+                            now_used[i] = true;
+                            then_used[j] = true;
+                            any = true;
+                            break;
+                        }
+                    }
+                }
+                return any;
+            };
+            if (pair_up(0.0f, 0.0f, kStillCopy)) {
+                float* move = entry.shifts[entry.shift_count++];
+                move[0] = 1.0f;
+                move[1] = 1.0f;
+                move[2] = 0.0f;
+                move[3] = 0.0f;
+            }
+            bool ordered = false;
+            if (n == entry.now && m == entry.before) {
+                float now_at[kOrderCopies][3];
+                float then_at[kOrderCopies][3];
+                uint32_t rest_now = 0;
+                uint32_t rest_then = 0;
+                bool valid = true;
+                for (uint32_t i = 0; i < n && valid; i++) {
+                    valid = now_used[i] || now_point(i, now_at[rest_now++]);
+                }
+                for (uint32_t j = 0; j < m && valid; j++) {
+                    valid = then_used[j] || then_point(j, then_at[rest_then++]);
+                }
+                float (&move)[4] = entry.shifts[entry.shift_count];
+                if (valid && rest_now == 1 && rest_then == 1) {
+                    move[0] = 1.0f;
+                    move[1] = 1.0f;
+                    move[2] = now_at[0][0] - then_at[0][0];
+                    move[3] = now_at[0][1] - then_at[0][1];
+                    ordered = true;
+                } else {
+                    ordered = valid && rest_now >= 2 && rest_now == rest_then && order_move(now_at, then_at, rest_now, move);
+                }
+                entry.shift_count += ordered;
+            }
             float found[3] = {};
-            if (shared_shift(
-                    n, [&](uint32_t i, float (&out)[3]) { return g_record.draws[nows[i]].positions != 0 && screen_point(g_record.positions[g_record.draws[nows[i]].first_position], out); },
-                    m, [&](uint32_t i, float (&out)[3]) { return g_previous.draws[thens[i]].positions != 0 && screen_point(g_previous.positions[g_previous.draws[thens[i]].first_position], out); },
-                    kSameShift, 2, found)) {
-                entry.shift[0] = found[0];
-                entry.shift[1] = found[1];
+            while (!ordered && entry.shift_count < kShiftGroups && shared_shift(n, now_point, m, then_point, kSameShift, 2, found)) {
+                float* move = entry.shifts[entry.shift_count++];
+                move[0] = 1.0f;
+                move[1] = 1.0f;
+                move[2] = found[0];
+                move[3] = found[1];
+                pair_up(found[0], found[1], kSameShift);
             }
         }
-        if (entry.before > 1 || entry.now > 1) {
-            float best = draw_gap(g_previous.draws[p], draw, entry.shift);
+        auto shifted_gap = [&entry](const RecordedDraw& before, const RecordedDraw& now) {
+            if (entry.shift_count == 0) {
+                return draw_gap(before, now);
+            }
+            float best = 1e30f;
+            for (uint32_t c = 0; c < entry.shift_count; c++) {
+                best = std::min(best, draw_gap(before, now, entry.shifts[c]));
+            }
+            return best;
+        };
+        uint32_t follow = d > 0 && kind[d - 1] == kOnly ? (partner[d - 1] < kRejected ? partner[d - 1] : chosen[d - 1]) : kUnmatched;
+        bool follows = follow != kUnmatched && follow + 1 < g_previous.draws.size() && !claimed[follow + 1] && !taken[follow + 1] &&
+                       g_previous.draws[follow + 1].*key == draw.*key && follows_neighbor(g_previous.draws[follow], g_record.draws[d - 1], g_previous.draws[follow + 1], draw);
+        if (follows) {
+            p = follow + 1;
+        }
+        if (!follows && (entry.before > 1 || entry.now > 1)) {
+            uint32_t fitted = copy_by_neighbors(d, p);
+            follows = fitted != kUnmatched;
+            p = follows ? fitted : p;
+        }
+        if (!follows && (entry.before > 1 || entry.now > 1)) {
+            float best = shifted_gap(g_previous.draws[p], draw);
             uint32_t looked = 1;
             for (uint32_t other = next_same[p]; other != ~0u && looked < kCopyCandidates && best > 0.0f; other = next_same[other]) {
                 if (claimed[other]) {
                     continue;
                 }
                 looked++;
-                float gap = draw_gap(g_previous.draws[other], draw, entry.shift);
+                float gap = shifted_gap(g_previous.draws[other], draw);
                 if (gap < best) {
                     best = gap;
                     p = other;
                 }
             }
         }
-        if (entry.now > 1) {
-            float mine = draw_gap(g_previous.draws[p], draw, entry.shift);
+        if (!follows && entry.now > 1) {
+            float mine = shifted_gap(g_previous.draws[p], draw);
             bool closer = false;
             uint32_t looked = 0;
             for (uint32_t other = entry.first_now; other != ~0u && !closer && looked < kCopyCandidates; other = next_now[other]) {
@@ -1759,7 +1977,7 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
                     continue;
                 }
                 looked++;
-                closer = draw_gap(g_previous.draws[p], g_record.draws[other], entry.shift) < mine;
+                closer = shifted_gap(g_previous.draws[p], g_record.draws[other]) < mine;
             }
             if (closer) {
                 note_copy(" | free %04x left alone, gap %.3f", static_cast<unsigned>(draw.*key & 0xFFFF), mine);
@@ -1771,7 +1989,12 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
                       draw_gap(g_previous.draws[entry.next], draw));
         }
         claimed[p] = 1;
-        kind[d] = entry.before != entry.now ? kCountChanged : (entry.now == 1 ? kOnly : kSameCount);
+        chosen[d] = p;
+        bool on_shift = false;
+        for (uint32_t c = 0; c < entry.shift_count && !on_shift; c++) {
+            on_shift = point_gap(g_previous.draws[p], draw, entry.shifts[c]) <= kOnShift;
+        }
+        kind[d] = (entry.now == 1 && entry.before == 1) || on_shift || follows ? kOnly : entry.before != entry.now ? kCountChanged : kSameCount;
         const RecordedDraw& before = g_previous.draws[p];
         if (before.positions != draw.positions || draw.vertices == 0) {
             continue;
