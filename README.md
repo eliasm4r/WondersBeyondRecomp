@@ -36,21 +36,13 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 
 ## Highlights
 
-- **Up to 240 fps**: 30, 45 or 60 fps gameplay (60 by default), and 90, 120, 144, 165 or 240 fps with images drawn between the game's own frames, never above your screen's refresh rate. Movies keep their native 30 fps.
-- **Wide screens**: 16:9, 4:3, 16:10, 21:9, 32:9 or the window's own shape. The world fills the screen and shows more on the sides, while menus and text stay in the middle.
-- **Light on your PC**: the graphics card does most of the work, so laptops hold 60 fps too, and shaders compiled once are kept for the next start.
-- **Sharper picture**: internal resolution up to 6x (picked for your screen by default), smoothing, anisotropic filtering, color settings, custom texture packs, and **every menu, map and font in HD with one button** (4x copies made by Real-ESRGAN, an AI upscaler running locally on your graphics card, not generative AI: it enlarges the game's own pictures and draws nothing new). Each copy is checked against the original, and it's optional: turn off Custom textures to play with the original look.
-- **Keyboard and mouse**, with every key rebindable and a **free camera** that turns around Pikachu.
-- **Xbox, PlayStation and Switch controllers**, named as they are in the menus, and **real Wii Remotes**. The game's own texts and prompts show **your keys and buttons** instead of the Wii Remote's.
-- **Controls made for the four attractions**: Cake Contraption, Dance Inferno, Power Bash and Flight of Fancy play with the keyboard, the mouse or a controller.
-- **Faster text and skippable cutscenes**: dialogue 2 or 3 times faster or a page at once, and hold a button to skip a video or fast-forward a story scene.
-- **Cheats**: running speed, jump height, damage dealt and taken (both up to 1000%), berries collected, prices and chased Pokémon speed, plus a **fly camera on F6** to look around the map.
-- **HD photos**: the photos you keep are also saved as full-resolution PNG files, and the Pad shows them sharp.
-- **Options menu on F1**, drawn as the game's own dialog bubble, and a **performance overlay on F2**.
-- **Online multiplayer** for up to 4 players: host or join with a room code in the **Multiplayer** tab of F1. Everyone plays their own save, and you see the other players in the same area as animated heroes, with their attacks, sounds, a name in the color they pick, and a marker on the map. A free relay helps on networks that block direct connections.
-- **Save sync between your devices** with a simple code: no account, and saves are encrypted before they leave your device.
-- **Automatic save backups**, a play time counter, **Discord Rich Presence** and an **update check** against the latest release.
-- An anonymous **player count**: every 5 minutes the game sends a random number made at launch, its system and its version. Nothing else, and no address is kept.
+- **Online multiplayer**: up to 4 players with a room code, in the **Multiplayer** tab of F1.
+- **Up to 240 fps** and **wide screens** up to 32:9.
+- **Sharper picture**: up to 6x resolution and every menu, map and font in HD (Real-ESRGAN upscales, optional).
+- **Keyboard, mouse and controllers**: Xbox, PlayStation, Switch and real Wii Remotes, with your own buttons shown in the game.
+- **Quality of life**: faster text, skippable cutscenes, free camera, cheats and HD photos.
+- **Save sync** between your devices with a code, and automatic save backups.
+- **Discord Rich Presence**, an update check and an anonymous player count (a random number, the system and the version, nothing else).
 - Menu in **English, French, German, Spanish, Italian, Dutch and Galician**.
 
 <br>
@@ -91,7 +83,7 @@ Other regions are planned.
 
 - **Linux and Steam Deck**: download the Linux zip for your processor, unzip it and start `Setup.sh`. It brings its own compiler. On the Steam Deck, use "Add to Steam" on the new menu entry to play in gaming mode.
 - **macOS** (Apple Silicon): download the macOS zip, unzip it and start `Setup.command`. It needs Apple's Command Line Tools and offers to install them.
-- **Android** (64-bit, Vulkan or OpenGL ES 3.2): build the app on a computer from your own disc image with `python tools/android_tools.py`, then install it over USB with `python tools/android_tools.py --install`. Touch controls are included.
+- **Android** (64-bit, Vulkan or OpenGL ES 3.2): download **`WondersBeyondRecomp.apk`** from the [latest release](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest), install it, then pick your disc image in the app. Touch controls are included. You can also build the app yourself with `python tools/android_tools.py`.
 
 <br>
 
