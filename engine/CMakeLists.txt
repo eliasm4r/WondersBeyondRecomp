@@ -63,6 +63,7 @@ add_library(wp_engine STATIC
     src/platform/options.cpp
     src/platform/options_window.cpp
     src/platform/discord.cpp
+    src/platform/achievements.cpp
     src/platform/update_check.cpp
     src/platform/hd_textures.cpp
 )

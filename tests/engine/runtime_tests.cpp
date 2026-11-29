@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "wp/fast_clock.h"
+#include "../../game/achievement_rules.h"
 #include "wp/fiber.h"
 #include "wp/touch.h"
 #include "wp/attraction.h"
@@ -480,6 +481,46 @@ void test_presence_session() {
     std::vector<uint8_t> message;
     int opcode = 0;
     CHECK(wp::relay::unframe(huge, message, opcode) && opcode == 8);
+}
+
+void test_achievement_rules() {
+    std::vector<uint8_t> save(wp::game::kSaveDataSize, 0);
+    std::vector<uint8_t> slots(4 * wp::game::kSpecies, 0);
+    std::vector<uint8_t> groups(wp::game::kSpecies, 0);
+    groups[4] = 1;
+    groups[5] = 1;
+    slots[4 * 4 + 3] = 10;
+    slots[4 * 5 + 3] = 11;
+    auto has = [&](const char* name) {
+        for (const char* earned : wp::game::earned_achievements(save.data(), slots.data(), groups.data())) {
+            if (std::strcmp(earned, name) == 0) {
+                return true;
+            }
+        }
+        return false;
+    };
+    save[1] = 90;
+    CHECK(wp::game::earned_achievements(save.data(), slots.data(), groups.data()).empty());
+    save[0] = 0x04;
+    save[1] = 0xba;
+    CHECK(has("story_start") && has("hero_oshawott") && !has("boss_1"));
+    save[0x28 + 10 * 8 + 1] = 100;
+    CHECK(has("friends_1") && !has("friends_all"));
+    save[0x28 + 11 * 8] = 1;
+    CHECK(has("friends_all"));
+    save[0x1190 + 0x90 + 0x16 * 4 + 3] = 60;
+    save[0x1190 + 3 * 0x90 + 0x16 * 4 + 3] = 40;
+    CHECK(has("photo_first") && has("photos_100"));
+    save[0x1474 + 1] = 0x01;
+    save[0x1474 + 2] = 0x86;
+    save[0x1474 + 3] = 0x9f;
+    CHECK(has("berries_10000") && has("berries_max"));
+    save[0x1410 + 2 * 0x18 + 3] = 0x10;
+    CHECK(has("chase_win") && !has("chases_all"));
+    save[0x1410 + 0x18 + 4 * 5 + 3] = 0x40;
+    CHECK(has("tournament") && has("battle_win"));
+    save[0x1491 + 6] = 2;
+    CHECK(has("attack_max") && !has("attacks_all_max"));
 }
 
 void test_discord_invite() {
@@ -3291,6 +3332,7 @@ int main() {
     test_presence();
     test_presence_session();
     test_discord_invite();
+    test_achievement_rules();
     test_ghost_projection();
     test_snapshot_blend();
     test_online_menu();

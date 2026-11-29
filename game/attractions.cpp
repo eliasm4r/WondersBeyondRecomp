@@ -1,4 +1,5 @@
 #include "attractions.h"
+#include "achievements.h"
 #include "modifiers.h"
 #include "prompts.h"
 #include "puppets.h"
@@ -167,6 +168,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     bool over = !park || loading || choice_shown || (g_skipping_framed ? frame_gone : map_shown);
     g_skipping = skip_scene(c, scene, over);
     modifiers_frame(c, park);
+    achievements_frame(c, park);
     if (attraction::mode() == attraction::Mode::Shake) {
         label_bomb_button();
     }

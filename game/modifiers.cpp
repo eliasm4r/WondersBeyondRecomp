@@ -251,6 +251,14 @@ uint32_t screen_camera(Cpu& c) {
     return 0;
 }
 
+uint32_t save_data(Cpu& c) {
+    uint32_t saved = c.r[3];
+    call(c, kGlobalManagerGet);
+    uint32_t manager = c.r[3];
+    c.r[3] = saved;
+    return manager ? rd32(manager + kSaveData) : 0;
+}
+
 void modifiers_frame(Cpu& c, bool park) {
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
@@ -277,11 +285,7 @@ void modifiers_frame(Cpu& c, bool park) {
         have = false;
         return;
     }
-    uint32_t saved = c.r[3];
-    call(c, kGlobalManagerGet);
-    uint32_t manager = c.r[3];
-    c.r[3] = saved;
-    uint32_t data = manager ? rd32(manager + kSaveData) : 0;
+    uint32_t data = save_data(c);
     if (!data) {
         have = false;
         return;
