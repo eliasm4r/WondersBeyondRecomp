@@ -1812,3 +1812,51 @@ phone never did it.
 - `tests/engine/metal_shaders_test.mm` builds every shader and pipeline on the macOS workflow's Metal device.
 - Apple GPUs remove hidden pixels before shading unless the fragment shader can discard. When the alpha test passes for every alpha value, the variant is built with `WP_NO_DISCARD` (an extra key word), so opaque draws keep that removal and early depth.
 - When the game clears the whole shown picture with color, alpha and depth on, and no EFB pass is open (the usual clear right after the XFB copy), the next pass starts with Metal clear load actions instead of loading the old tiles and drawing a clear triangle.
+
+## Online puppets: sounds, jump, lightning, map
+
+- A looping sound must be stopped through the sound module's slot 0x64 (0x800be4b0). The manager stop 0x80068210 alone
+  leaves the id in the module's list at +0x2c, and the module's update starts the sound again.
+- The game rewrites a model's world height every frame, so a puppet jump goes through the model's local matrix height
+  (model object +0x28). The base height is world +0x58 minus that local value. The shadow stays on the ground.
+- The Thunderbolt beam is effect 0x20010005 with specializer 0. It needs 0x8005dbd0 with two point pointers right after
+  its creation, 0x8005dc40 to move it and 0x8005dde0 to stop it. A handle is checked against its pool entry before use.
+- The minimap (0x8016d710) places the free IconGolePoint panes from the last slot down, with the zone's MapUIParam
+  origin and scale. A slot the game takes for a quest marker is left to the game.
+- Punching also tries the 8 ports around each endpoint, and a joiner accepts its host from any port of the same address,
+  because some routers change the port for each destination.
+- The effect manager has a single Thunderbolt specializer slot (pool at +0x150), and the game does not check for a failed
+  allocation. The pool is built once by 0x8005b4e0 with fixed sizes (0x4c4-byte entries, a u16 next list, the count at
+  pool + 0xc). Each entry is a standalone object reached through the effect entry, so after that function returns the
+  pool is rebuilt with 4 entries. A puppet's beam only takes a slot when another stays free for the local player, and a
+  local beam request releases puppet beams (0x8005dde0, flag 1) only when no slot is left. With a single slot, a second
+  player's beam was always dropped. Puppet effects also leave 16 free entries in each effect pool for the local game.
+
+## Online relay and field changes
+
+Players whose router blocks direct UDP fall back to a WebSocket relay held by the room's Durable Object. A joiner opens it after two failed join attempts, and the host opens it when a room poll reports a relay user. Each client sends at most one packet per player every 66 ms, because incoming WebSocket messages count against the Workers Free daily limit. Past that limit the relay fails and nothing is billed. The relay is Windows only for now.
+
+Puppets must be removed as soon as the scene manager's changing flag (0x804bae98 + 0x2c) is set. The check runs before the scene manager's own step: one step with the flag set is enough to make removing them crash. If they stay alive, the old field never finishes unloading and the game stays on a black screen. Puppets are shown again every frame because cutscenes can hide them.
+
+## Online sessions: relay, version, leaving, overlays
+
+- The relay is a WebSocket per room. Windows uses WinHTTP over HTTPS. Linux, macOS and Android use one plain socket client on port 80, because they have no shared TLS library here and the packets are the same ones sent in clear over UDP.
+- A relay thread reconnects with a growing pause, and treats 10 seconds of silence after traffic as a dead socket. A 404 means the room is gone.
+- Packets carry the game version at a fixed offset, so a mismatch can be reported whatever the rest of the layout becomes. Clients refuse a host of another version; a host keeps playing and shows a notice.
+- A goodbye packet announces a clean exit. A client that loses the host retries for 30 seconds, and a 404 on the room means the host closed it.
+- `WP_ONLINE_RELAY_ONLY` drops direct packets to test the relay path.
+- A puppet's own state machine keeps starting `Fall0` and `NorIdle0` on the whole body, which replaced the synced run. `MotionStart` now clears the part mask of those starts (r8 = 0), so only synced motions reach the model.
+- Map icons are red in their texture and ignore vertex colors. The tint uses the material's TEV colors: register 1 red at +0x18, register 0 green and blue at +0x12 and +0x14. They must be restored when the game takes the slot back.
+- Some fields, such as the lighthouse (1111), do not mount every file of a hero model. The loader then keeps a null reader and calls through it at 0x800158e8. The NPC animation and data files of a hero only exist in the resource pools when the field loaded them. A puppet is only created once each file from 0x800fcef0 is in one of the four pools or on the disc.
+- When a field lacks those files, the puppet code requests them itself with 0x800169f0(manager, name, pool 3, async 1, 1, 1, 0, 0, stack +8 = 0, +0xc = 0), the same call the field Pokémon loader makes, and waits for 0x80017290(manager, handle) to return 1. A name that is already requested only gains a reference, and the name is in the lookup before its data is loaded.
+- Pool 3 must be empty before the next field loads (0x800181c0, polled by the scene state machine 0x802073e0), so each requested file is released with 0x80017a30(manager, handle, 1, 0) when the scene changes. A file still loading is released on a later pass once it is ready: releasing it early crashed the next field's loader.
+- Fields such as 0002 and 0003 keep a list of Pokémon handles for delayed reactions (system at r13 - 0x3618, waiting list + 0x40, active list + 0x48, 0x24-byte nodes with the handle at + 4, node pool + 0x50, free slots + 0x54, free head + 0x5c, count + 0x5e). It drops a handle only when it sees the object in state 4, and calls through the object otherwise. Puppets are destroyed at once, so their handle is unlinked from both lists and its node returned before `kDestroy`.
+- Events hide Pokémon through a reason mask at model + 0x81, which the show flag at + 0x82 does not clear. Puppets are not in the list an event restores, so `follow` clears the mask through model slot 0xcc. Slot 0xcc (0x800b3100) takes any of the 8 bits as the reason, so all 8 are cleared.
+- The game reads only the newest packet of each player once a frame, and a packet carries at most 16 events. Packets that arrive together (relay batches, network jitter) lost the events of the earlier ones, so attacks and effects were sometimes missing. Each player now keeps the events of earlier packets (up to 64, deduplicated by serial). After half a second without a local player (dialogues, cutscenes), the events held so far are skipped so they do not play all at once.
+- Oshawott and Snivy attack with a held 1 button. Their attack has three parts: the charge (`EffectOn`), a flash attached to a joint (effect module slot 0x78, 0x800a10a0) and a projectile. The projectile is a real `Shot` made by the DischargeModule (accessor field + 0x88, getter slot 0xa0) through 0x8009d920(module, id, point, direction, mode). The shot starts its own trail effect, on its own module, so the effect hooks never saw it.
+- The flash passes two values on the caller's stack: a byte at r1 + 0xb that attaches it to the model and a word at r1 + 0xc. Both are sent with the event.
+- A puppet's DischargeModule only lists its own shot ids in a ring at + 0x74 (data, room + 0x78, first + 0x7c, count + 0x80, 12-byte entries: id, most at once, extra). An unknown id makes 0x8009d920 return -1, so the replay adds the id with room for 4 shots.
+- 0x801184b0 starts a shot's effects when the shot's age (state + 0x20) equals the entry's age. A shot made by the replay is updated for the first time at age 1, so its age-0 trail never started. `shot_effect_at` shows age 0 once to shots made in the current or last frame.
+- Two identical models close together (two players on the same hero) made the in-between images swap single parts between them: each part took the nearest copy of the last frame, and a tail or a foot can be nearer to the other model's. When a part has the same number of copies (2 to 4) in both frames, `pair_runs` now pairs all copies at once with the assignment of smallest total distance. In a test with a twin running around the player, frames where only some parts crossed went from about 90 a minute to 2; whole-model swaps, which are real changes of draw order, are kept. Position over the network was measured smooth at 60/60, 60/240 and 240/60 fps, so the flicker with different settings came from these images only.
+- Tepig's charge goes through `EffectOn` and Pikachu's Thunderbolt through the beam events. In a test with a hero forced at load, no damage was logged on either side when the replayed shots flew.
+- Sound replay scales f1, which goes to parameter 0 of the CRI player. That parameter is volume in the usual CRI numbering, but the binary has no names to prove it.

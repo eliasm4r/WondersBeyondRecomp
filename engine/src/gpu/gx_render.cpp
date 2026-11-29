@@ -39,6 +39,7 @@
 #include "wp/memory.h"
 #include "wp/frame_pacing.h"
 #include "wp/options.h"
+#include "wp/ghosts.h"
 #include "wp/hint.h"
 #include "wp/perf_overlay.h"
 #include "wp/screenshot.h"
@@ -812,6 +813,12 @@ struct Device {
     uint32_t hint_height = 0;
     uint64_t hint_version = 0;
     bool hint_visible = false;
+    ID3D11Texture2D* ghosts = nullptr;
+    ID3D11ShaderResourceView* ghosts_view = nullptr;
+    uint32_t ghosts_width = 0;
+    uint32_t ghosts_height = 0;
+    uint64_t ghosts_version = 0;
+    bool ghosts_visible = false;
     ID3D11RasterizerState* rasterizer = nullptr;
     std::map<uint32_t, ID3D11BlendState*> blend_states;
     std::map<uint32_t, ID3D11DepthStencilState*> depth_states;
@@ -973,6 +980,7 @@ uint64_t command_shape(const BatchState& batch) {
 
 std::vector<uint32_t> g_color_partner;
 uint32_t g_interpolated_ready = 0;
+float g_between_fractions[kMaxBetween] = {};
 std::atomic<uint32_t> g_interpolated_frames{0};
 TexturePack g_pack;
 uint32_t g_custom_maps = 0;
@@ -3641,6 +3649,7 @@ uint32_t run_interpolated(int x, int y, int width, int height, bool depth, const
     }
     uint32_t count = std::min<uint32_t>(plan.images, kMaxBetween);
     for (uint32_t step = 0; step < count; step++) {
+        g_between_fractions[step] = plan.fractions[step];
         if (!replay_between(g_matches, plan.fractions[step], g_device.interpolated_target[step], x, y, width, height, depth, filter)) {
             return step;
         }
@@ -4098,11 +4107,18 @@ void draw_overlay(const RECT& client) {
     if (hint::take(g_device.hint_version, image, g_device.hint_visible) && !image.pixels.empty()) {
         upload_overlay(image, g_device.hint, g_device.hint_view, g_device.hint_width, g_device.hint_height);
     }
+    if (ghosts::take(g_device.ghosts_version, image, g_device.ghosts_visible) && !image.pixels.empty()) {
+        upload_overlay(image, g_device.ghosts, g_device.ghosts_view, g_device.ghosts_width, g_device.ghosts_height);
+    }
+    bool players = g_device.ghosts_visible && g_device.ghosts_view;
     bool hud = g_device.hud_visible && g_device.hud_view;
     bool menu = g_device.overlay_visible && g_device.overlay_view;
     bool hint = g_device.hint_visible && g_device.hint_view;
-    if ((!hud && !menu && !hint) || !create_overlay_pipeline()) {
+    if ((!hud && !menu && !hint && !players) || !create_overlay_pipeline()) {
         return;
+    }
+    if (players) {
+        draw_image(g_device.ghosts_view, ghosts::place());
     }
     if (hud) {
         draw_image(g_device.hud_view, perf::corner_rect(client.right, client.bottom, static_cast<int>(g_device.hud_width), static_cast<int>(g_device.hud_height), g_device.hud_corner));
@@ -4150,6 +4166,7 @@ bool present_view(HWND window, double aspect, ID3D11ShaderResourceView* view) {
     }
     D3D11_VIEWPORT viewport{static_cast<float>((client.right - width) / 2), static_cast<float>((client.bottom - height) / 2),
                             static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
+    ghosts::set_picture({static_cast<int>((client.right - width) / 2), static_cast<int>((client.bottom - height) / 2), static_cast<int>(width), static_cast<int>(height)});
     g_auto_scale = scale_for_screen(MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST));
     context->RSSetViewports(1, &viewport);
     context->RSSetState(g_device.present_rasterizer);
@@ -4223,14 +4240,17 @@ struct ShownImage {
     uint32_t height = 0;
     std::chrono::steady_clock::time_point due;
     bool interpolated = false;
+    uint64_t labels = 0;
+    float fraction = 1.0f;
 };
 
 constexpr size_t kShownImages = kMaxBetween + 3;
+uint64_t g_labels = 0;
 ShownImage g_shown[kShownImages];
 std::deque<size_t> g_show_queue;
 std::chrono::steady_clock::time_point g_last_shown;
 
-bool queue_image(ID3D11Texture2D* source, std::chrono::steady_clock::time_point due, bool interpolated) {
+bool queue_image(ID3D11Texture2D* source, std::chrono::steady_clock::time_point due, bool interpolated, float fraction) {
     size_t free = kShownImages;
     for (size_t i = 0; i < kShownImages && free == kShownImages; i++) {
         if (std::find(g_show_queue.begin(), g_show_queue.end(), i) == g_show_queue.end()) {
@@ -4258,6 +4278,8 @@ bool queue_image(ID3D11Texture2D* source, std::chrono::steady_clock::time_point 
     g_device.context->CopyResource(image.texture, source);
     image.due = due;
     image.interpolated = interpolated;
+    image.labels = g_labels;
+    image.fraction = fraction;
     g_show_queue.push_back(free);
     return true;
 }
@@ -4366,6 +4388,7 @@ void service_deferred() {
     size_t skipped = ready > 2 ? ready - 2 : 0;
     ready = skipped + 1;
     const ShownImage& image = g_shown[g_show_queue[ready - 1]];
+    ghosts::showing(image.labels, image.fraction);
     if (present_view(g_present_window, g_present_aspect, image.view)) {
         record_shown(image.texture, image.interpolated);
         if (image.interpolated) {
@@ -4432,9 +4455,13 @@ bool present_frame(void* window_handle, double aspect) {
     static uint64_t queued_frame = 0;
     bool fresh = queued_frame != g_frame;
     queued_frame = g_frame;
+    if (fresh) {
+        g_labels = ghosts::freeze();
+    }
     bool presented = true;
     if (g_interpolated_ready == 0 && g_show_queue.empty()) {
         if (fresh || !g_recording || gx::veil_moving()) {
+            ghosts::showing(g_labels, 1.0f);
             presented = present_view(window, aspect, g_device.frame_view);
             if (presented) {
                 record_shown(g_device.frame, false);
@@ -4459,13 +4486,13 @@ bool present_frame(void* window_handle, double aspect) {
         auto step = std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(g_slot));
         auto slot = std::max(now, last + step);
         for (uint32_t i = 0; i < g_interpolated_ready; i++) {
-            if (queue_image(g_device.interpolated[i], slot, true)) {
+            if (queue_image(g_device.interpolated[i], slot, true, g_between_fractions[i])) {
                 slot += step;
             }
         }
         g_interpolated_ready = 0;
         if (g_show_real) {
-            queue_image(g_device.frame, slot, false);
+            queue_image(g_device.frame, slot, false, 1.0f);
         } else {
             g_hidden_frames++;
         }

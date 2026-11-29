@@ -30,6 +30,7 @@
 #include <vector>
 
 #include "gx_render_common.h"
+#include "wp/ghosts.h"
 #include "wp/gx_lighting.h"
 #include "wp/gx_render.h"
 #include "wp/gx_state.h"
@@ -1972,6 +1973,11 @@ void flush_run() {
     lighting::begin(g_xf);
     begin_texture_coordinates();
     begin_projection();
+    if (ghosts::active() && screen_camera() && g_projection.e != 0.0f && g_projection.f / g_projection.e > kWorldFar) {
+        const ProjectionState& seen = g_projection;
+        render::Canvas shown = render::canvas();
+        ghosts::set_projection({seen.a, seen.b, seen.c, seen.d, seen.x_scale, seen.x_offset, seen.y_scale, seen.y_offset, shown.margin_x, shown.margin_y});
+    }
     fit_canvas(count);
     begin_colors();
     g_recording = render::interpolating();
@@ -2087,6 +2093,7 @@ render::CopyFilter copy_filter(uint32_t control) {
 std::atomic<uint32_t> g_frame_holds{0};
 std::atomic<uint32_t> g_long_holds{0};
 std::atomic<int64_t> g_gpu_asleep_ns{0};
+std::atomic<int64_t> g_frame_asleep_ns{0};
 std::atomic<bool> g_frame_late{false};
 
 void execute_copy(uint32_t value) {
@@ -2114,9 +2121,18 @@ void execute_copy(uint32_t value) {
             static auto previous_frame = now;
             double frame_ms = std::chrono::duration<double>(now - previous_frame).count() * 1000.0;
             previous_frame = now;
+            static double frame_cpu = 0.0;
+            static double frame_gpu = 0.0;
+            static const ThreadClock frame_gpu_clock = current_thread_clock();
+            double cpu_now = g_cpu_clock_known.load() ? thread_seconds(g_cpu_clock) : 0.0;
+            double gpu_now = thread_seconds(frame_gpu_clock);
+            double waited_ms = static_cast<double>(g_frame_asleep_ns.exchange(0)) / 1e6;
             if (frame_ms > kSlowFrameMs) {
-                log::write("frame", "slow frame: %.0f ms", frame_ms);
+                log::write("frame", "slow frame: %.0f ms (game thread working %.0f ms, graphics thread working %.0f ms and waiting for the game %.0f ms)", frame_ms,
+                           (cpu_now - frame_cpu) * 1000.0, (gpu_now - frame_gpu) * 1000.0, waited_ms);
             }
+            frame_cpu = cpu_now;
+            frame_gpu = gpu_now;
             double seconds = std::chrono::duration<double>(now - g_fps_start).count();
             if (seconds >= 1.0) {
                 int real_frames = g_frames;
@@ -2816,7 +2832,9 @@ void gpu_thread() {
             } else {
                 g_gpu.work.wait(hold, [] { return !g_gpu.items.empty(); });
             }
-            g_gpu_asleep_ns += std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - asleep).count();
+            int64_t slept = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - asleep).count();
+            g_gpu_asleep_ns += slept;
+            g_frame_asleep_ns += slept;
         }
         GpuItem item = std::move(g_gpu.items.front());
         g_gpu.items.pop_front();

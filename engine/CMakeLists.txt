@@ -43,6 +43,9 @@ add_library(wp_engine STATIC
     src/core/io.cpp
     src/platform/performance_hints.cpp
     src/platform/png.cpp
+    src/platform/online.cpp
+    src/platform/presence.cpp
+    src/platform/relay.cpp
     src/platform/save_backup.cpp
     src/platform/cloud_sync.cpp
     src/platform/save_cloud.cpp
@@ -51,6 +54,7 @@ add_library(wp_engine STATIC
     src/platform/play_time.cpp
     src/platform/perf.cpp
     src/platform/perf_overlay.cpp
+    src/platform/ghosts.cpp
     src/platform/hint.cpp
     src/platform/system_stats.cpp
     src/platform/ui_text.cpp
@@ -63,6 +67,7 @@ add_library(wp_engine STATIC
     src/platform/hd_textures.cpp
 )
 if(WIN32)
+    target_link_libraries(wp_engine PUBLIC ws2_32)
     target_link_libraries(wp_engine PUBLIC bcrypt)
 endif()
 option(WP_OPENGL "Draw with OpenGL instead of Direct3D 11 on Windows" OFF)
@@ -230,7 +235,7 @@ if(NOT WIN32 OR WP_OPENGL)
             add_dependencies(wp_engine wp_vk_shaders)
             target_sources(wp_engine PRIVATE src/gpu/gx_render_vk.cpp src/gpu/gx_render_select.cpp)
             target_include_directories(wp_engine PRIVATE "${WP_VK_OUTPUT}")
-            target_compile_definitions(wp_engine PRIVATE WP_VULKAN)
+            target_compile_definitions(wp_engine PUBLIC WP_VULKAN)
             if(WP_DESKTOP_VULKAN)
                 target_include_directories(wp_engine PRIVATE "${WP_VULKAN_INCLUDE}")
                 target_link_libraries(wp_engine PUBLIC "${WP_VULKAN_LIBRARY}")

@@ -52,6 +52,7 @@ const Option kBaseOptions[] = {
     {"video.gpu_vertices", "1"},
     {"video.keep_models", "1"},
     {"video.gpu_between", "1"},
+    {"video.between_turns", "1"},
     {"video.custom_textures", "1"},
     {"input.gamepads", "1"},
     {"input.joycon_pairs", "1"},
@@ -102,6 +103,11 @@ const Option kBaseOptions[] = {
     {"audio.volume", "100"},
     {"audio.wiimote_speaker", "1"},
     {"saves.backups", "5"},
+    {"online.name", "Player"},
+    {"online.color", "auto"},
+    {"online.address", ""},
+    {"online.names", "1"},
+    {"online.volume", "100"},
     {"overlay.show", "0"},
     {"overlay.level", "full"},
     {"overlay.corner", "top_left"},
@@ -118,7 +124,7 @@ const std::vector<Option>& options() {
         }
         std::string system = system_language();
         for (Option& option : result) {
-            if (option.key == "system.interface_language" && (system == "fr" || system == "es" || system == "gl")) {
+            if (option.key == "system.interface_language" && (system == "fr" || system == "es" || system == "gl" || system == "de" || system == "it" || system == "nl")) {
                 option.fallback = system;
             }
         }

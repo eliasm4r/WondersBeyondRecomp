@@ -38,6 +38,12 @@
 #include "wp/nand.h"
 #include "wp/options.h"
 #include "wp/options_window.h"
+#include "wp/disc.h"
+#include "wp/ghosts.h"
+#include "wp/online.h"
+#include "wp/presence.h"
+#include "wp/discord.h"
+#include "wp/relay.h"
 #include "wp/save_backup.h"
 #include "wp/save_cloud.h"
 #include "wp/padmap.h"
@@ -301,6 +307,276 @@ void write_file(const std::filesystem::path& path, const std::string& contents) 
 std::string read_file(const std::filesystem::path& path) {
     std::ifstream file(path, std::ios::binary);
     return std::string(std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>());
+}
+
+void test_presence() {
+    using wp::presence::Link;
+    Link host;
+    CHECK(host.host(0, "Host"));
+    uint16_t port = host.port();
+    CHECK(port != 0);
+    Link first;
+    Link second;
+    CHECK(first.join("127.0.0.1", port, "First"));
+    CHECK(second.join("127.0.0.1", port, "Second\x01"));
+    auto settle = [&](double now) {
+        for (int i = 0; i < 40; i++) {
+            host.pump(now);
+            first.pump(now);
+            second.pump(now);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    first.send({1.0f, 2.0f, 3.0f});
+    second.send({4.0f, 5.0f, 6.0f});
+    settle(1.0);
+    host.send({7.0f, 8.0f, 9.0f}, 102);
+    first.send({1.5f, 2.0f, 3.0f});
+    second.send({4.5f, 5.0f, 6.0f});
+    settle(1.1);
+    CHECK(host.peers().size() == 2);
+    CHECK(first.peers().size() == 2);
+    CHECK(second.peers().size() == 2);
+    bool saw_host = false;
+    bool saw_first = false;
+    for (const auto& peer : second.peers()) {
+        saw_host = saw_host || (peer.name == "Host" && peer.position[0] == 7.0f && peer.zone == 102);
+        saw_first = saw_first || (peer.name == "First" && peer.position[0] == 1.5f);
+    }
+    CHECK(saw_host);
+    CHECK(saw_first);
+    bool cleaned = false;
+    for (const auto& peer : first.peers()) {
+        cleaned = cleaned || peer.name == "Second?";
+    }
+    CHECK(cleaned);
+    wp::presence::Pose pose;
+    wp::presence::Event sent;
+    sent.serial = 9;
+    sent.kind = 2;
+    sent.id = 0x20010003;
+    sent.a = 13;
+    sent.f1 = 0.5f;
+    sent.offset = {1.0f, 2.0f, 3.0f};
+    pose.events = {sent, sent};
+    first.send({1.5f, 2.0f, 3.0f}, 0, pose);
+    settle(1.2);
+    bool got_events = false;
+    for (const auto& peer : host.peers()) {
+        got_events = got_events || (peer.name == "First" && peer.pose.events.size() == 2 && peer.pose.events[1].id == 0x20010003 && peer.pose.events[1].a == 13 && peer.pose.events[1].offset[2] == 3.0f);
+    }
+    CHECK(got_events);
+    sent.serial = 10;
+    pose.events = {sent};
+    first.send({1.5f, 2.0f, 3.0f}, 0, pose);
+    sent.serial = 11;
+    pose.events = {sent};
+    first.send({1.5f, 2.0f, 3.0f}, 0, pose);
+    settle(1.3);
+    bool kept_both = false;
+    for (const auto& peer : host.peers()) {
+        bool ten = std::any_of(peer.pose.events.begin(), peer.pose.events.end(), [](const auto& event) { return event.serial == 10; });
+        kept_both = kept_both || (peer.name == "First" && ten && peer.pose.events.back().serial == 11);
+    }
+    CHECK(kept_both);
+    settle(7.0);
+    CHECK(host.peers().empty());
+    CHECK(first.peers().empty());
+    CHECK(wp::disc::field_in_path("game/extracted/files/Field/Fd0102Res.dac") == 102);
+    CHECK(wp::disc::field_in_path("game/extracted/files/Field/Fd0301Dat.dac") == 0);
+    CHECK(wp::disc::field_in_path("game/extracted/files/Field/FdAB02Res.dac") == 0);
+    CHECK(wp::disc::field_in_path("game/extracted/files/Archive/MenuField.dac") == 0);
+    CHECK(wp::disc::field_in_path("Field/Fd") == 0);
+    std::vector<uint8_t> msbt(0x20);
+    std::memcpy(msbt.data(), "MsgStdBn", 8);
+    msbt[0xf] = 2;
+    auto put = [&](std::initializer_list<uint32_t> words) {
+        for (uint32_t word : words) {
+            for (int shift = 24; shift >= 0; shift -= 8) {
+                msbt.push_back(static_cast<uint8_t>(word >> shift));
+            }
+        }
+    };
+    auto section = [&](const char* magic, std::vector<uint8_t> body) {
+        msbt.insert(msbt.end(), magic, magic + 4);
+        put({static_cast<uint32_t>(body.size()), 0, 0});
+        body.resize((body.size() + 15) & ~size_t{15});
+        msbt.insert(msbt.end(), body.begin(), body.end());
+    };
+    section("LBL1", {0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 12, 6, 'F', 'd', '0', '1', '0', '1', 0, 0, 0, 0});
+    section("TXT2", {0, 0, 0, 1, 0, 0, 0, 8, 0, 'B', 0, 0x0e, 0, 0, 0, 3, 0, 2, 0, 1, 0, 0xe9, 0, 0});
+    std::vector<uint8_t> archive(7, 0);
+    archive.insert(archive.end(), msbt.begin(), msbt.end());
+    std::map<std::string, std::string> texts = wp::disc::message_texts(archive);
+    CHECK(texts.size() == 1 && texts["Fd0101"] == "B\xC3\xA9");
+    CHECK(wp::disc::field_name(101).empty());
+}
+
+void test_presence_session() {
+    using wp::presence::Link;
+    Link host;
+    CHECK(host.host(0, "Host"));
+    Link guest;
+    Link other;
+    CHECK(guest.join("127.0.0.1", host.port(), "Guest"));
+    CHECK(other.join("127.0.0.1", host.port(), "Other"));
+    double now = 1.0;
+    auto exchange = [&](int rounds) {
+        for (int round = 0; round < rounds; round++) {
+            now += 0.02;
+            guest.send({1.0f, 0.0f, 0.0f});
+            other.send({2.0f, 0.0f, 0.0f});
+            host.send({3.0f, 0.0f, 0.0f});
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            host.pump(now);
+            guest.pump(now);
+            other.pump(now);
+        }
+    };
+    exchange(30);
+    CHECK(guest.host_present() && other.host_present() && !host.host_present());
+    CHECK(guest.peers().size() == 2 && host.peers().size() == 2);
+    bool measured = false;
+    for (const auto& peer : guest.peers()) {
+        measured = measured || (peer.hosting && peer.ping_ms >= 0 && peer.ping_ms < 500);
+    }
+    CHECK(measured);
+    other.goodbye();
+    other.send({9.0f, 0.0f, 0.0f});
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    host.pump(now);
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    guest.pump(now);
+    CHECK(host.peers().size() == 1 && guest.peers().size() == 1 && !guest.host_left());
+    host.goodbye();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    guest.pump(now);
+    CHECK(guest.host_left() && !guest.host_present());
+
+    Link new_host;
+    CHECK(new_host.host(0, "Host"));
+    new_host.set_version("9.9.9-test");
+    Link old_guest;
+    CHECK(old_guest.join("127.0.0.1", new_host.port(), "Guest"));
+    old_guest.send({1.0f, 0.0f, 0.0f});
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    new_host.pump(1.0);
+    CHECK(new_host.peers().empty() && new_host.other_version() == wp::update::version());
+
+    const uint8_t mask[4] = {1, 2, 3, 4};
+    for (size_t size : {size_t{5}, size_t{125}, size_t{126}, size_t{1200}}) {
+        std::vector<uint8_t> payload(size);
+        for (size_t i = 0; i < size; i++) {
+            payload[i] = static_cast<uint8_t>(i * 7);
+        }
+        std::vector<uint8_t> stream = wp::relay::frame(payload.data(), size, mask);
+        std::vector<uint8_t> partial(stream.begin(), stream.end() - 1);
+        std::vector<uint8_t> message;
+        int opcode = 0;
+        CHECK(!wp::relay::unframe(partial, message, opcode));
+        CHECK(wp::relay::unframe(stream, message, opcode) && opcode == 2 && message == payload && stream.empty());
+    }
+    std::vector<uint8_t> huge = {0x82, 127, 0, 0, 0, 0, 0, 1, 0, 0};
+    std::vector<uint8_t> message;
+    int opcode = 0;
+    CHECK(wp::relay::unframe(huge, message, opcode) && opcode == 8);
+}
+
+void test_discord_invite() {
+    CHECK(wp::discord::party_json("", 2).empty());
+    std::string party = wp::discord::party_json("K7P01Z", 2);
+    CHECK(party.find("\"size\":[2,4]") != std::string::npos && party.find("\"join\":\"K7P01Z\"") != std::string::npos);
+    CHECK(wp::discord::join_secret("{\"cmd\":\"DISPATCH\",\"data\":{\"secret\":\"K7P01Z\"},\"evt\":\"ACTIVITY_JOIN\"}") == "K7P01Z");
+    CHECK(wp::discord::join_secret("{\"cmd\":\"DISPATCH\",\"data\":{\"secret\":\"../bad\"},\"evt\":\"ACTIVITY_JOIN\"}").empty());
+    CHECK(wp::discord::join_secret("{\"cmd\":\"SUBSCRIBE\",\"data\":{\"evt\":\"ACTIVITY_JOIN\"},\"evt\":null}").empty());
+    CHECK(wp::discord::join_secret("{\"cmd\":\"DISPATCH\",\"data\":{\"secret\":\"K7P01Z\"},\"evt\":\"READY\"}").empty());
+}
+
+void test_ghost_projection() {
+    wp::ghosts::Projection p{1.0f, 0.0f, 1.0f, 0.0f, 1.0f, 0.0f, 2.0f * 228.0f / 528.0f, 1.0f - 456.0f / 528.0f, 0, 0};
+    wp::ghosts::View view{1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f};
+    float u = 0.0f;
+    float v = 0.0f;
+    CHECK(wp::ghosts::to_picture(p, view, {0.0f, 0.0f, -2.0f}, u, v));
+    CHECK(std::fabs(u - 0.5f) < 1e-4f && std::fabs(v - 0.5f) < 1e-4f);
+    CHECK(wp::ghosts::to_picture(p, view, {1.0f, 0.0f, -2.0f}, u, v));
+    CHECK(std::fabs(u - 0.75f) < 1e-4f);
+    CHECK(wp::ghosts::to_picture(p, view, {0.0f, 1.0f, -2.0f}, u, v));
+    CHECK(v < 0.5f);
+    CHECK(!wp::ghosts::to_picture(p, view, {0.0f, 0.0f, 2.0f}, u, v));
+    CHECK(!wp::ghosts::to_picture(p, view, {9.0f, 0.0f, -2.0f}, u, v));
+    CHECK(!wp::ghosts::to_picture(p, wp::ghosts::View{}, {0.0f, 0.0f, -2.0f}, u, v));
+    p.margin_x = 80;
+    CHECK(wp::ghosts::to_picture(p, view, {0.0f, 0.0f, -2.0f}, u, v));
+    CHECK(std::fabs(u - 0.5f) < 1e-4f);
+}
+
+void test_snapshot_blend() {
+    using wp::presence::Snapshot;
+    std::vector<Snapshot> shots = {{1.0, {0.0f, 0.0f, 0.0f}, {0.0f, 350.0f, 0.0f}}, {2.0, {10.0f, 0.0f, 0.0f}, {0.0f, 10.0f, 0.0f}}, {3.0, {100.0f, 0.0f, 0.0f}, {0.0f, 10.0f, 0.0f}}};
+    Snapshot middle = wp::presence::snapshot_at(shots, 1.5, 30.0f);
+    CHECK(std::fabs(middle.position[0] - 5.0f) < 1e-4f);
+    CHECK(std::fabs(middle.rotation[1] - 360.0f) < 1e-3f);
+    CHECK(wp::presence::snapshot_at(shots, 0.5, 30.0f).position[0] == 0.0f);
+    CHECK(wp::presence::snapshot_at(shots, 9.0, 30.0f).position[0] == 100.0f);
+    CHECK(wp::presence::snapshot_at(shots, 2.5, 30.0f).position[0] == 100.0f);
+}
+
+void test_online_menu() {
+    for (const char* good : {"127.0.0.1", "192.168.1.20", "0.0.0.0", "255.255.255.255"}) {
+        CHECK(wp::online::valid_address(good));
+    }
+    for (const char* bad : {"", "1.2.3", "1.2.3.4.5", "256.1.1.1", "1..2.3", "a.b.c.d", "1.2.3.", "1234.1.1.1"}) {
+        CHECK(!wp::online::valid_address(bad));
+    }
+    wp::settings::load("");
+    wp::options::Menu menu;
+    menu.set_open(true);
+    menu.select_tab(8);
+    CHECK((wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.name", "online.address", "online.host", "online.join", "online.names", "online.volume"}));
+    menu.select(1);
+    menu.handle(wp::options::Action::Accept);
+    CHECK(wp::options::code_entry_open() && wp::options::take_keyboard_request());
+    for (int i = 0; i < 12; i++) {
+        wp::options::code_entry_key(0x08);
+    }
+    CHECK(wp::options::kind("saves.cloud_code") == wp::options::Kind::Info);
+    CHECK(wp::options::kind("online.names") == wp::options::Kind::Toggle && wp::options::kind("online.volume") == wp::options::Kind::Slider);
+    CHECK(wp::options::code_entry_key(0x25) && wp::options::code_entry_key(0x27));
+    CHECK(wp::options::type_code("ab-1"));
+    CHECK(wp::options::code_entry_key(0x0D) && !wp::options::code_entry_open());
+    CHECK(wp::settings::text("online.name", nullptr) == "AB1");
+    menu.select(2);
+    menu.handle(wp::options::Action::Accept);
+    wp::options::type_code("10.0.0");
+    CHECK(wp::options::code_entry_key(0x0D) && wp::options::code_entry_open());
+    CHECK(wp::options::code_entry_key(0xBE));
+    CHECK(wp::options::code_entry_key('7'));
+    CHECK(wp::options::code_entry_key(0x0D) && !wp::options::code_entry_open());
+    CHECK(wp::settings::text("online.address", nullptr) == "10.0.0.7");
+    wp::options::take_keyboard_request();
+    menu.select(2);
+    menu.handle(wp::options::Action::Accept);
+    CHECK(wp::options::code_entry_open());
+    wp::options::paste_text(" k7-pol9 ");
+    menu.handle(wp::options::Action::Close);
+    CHECK(wp::options::code_entry_open());
+    menu.handle(wp::options::Action::Down);
+    CHECK(!wp::options::code_entry_open());
+    CHECK(wp::settings::text("online.address", nullptr) == "10.0.0.7");
+    menu.select(2);
+    menu.handle(wp::options::Action::Accept);
+    wp::options::paste_text(" k7-pol9 ");
+    menu.handle(wp::options::Action::Down);
+    CHECK(!wp::options::code_entry_open() && wp::settings::text("online.address", nullptr) == "K7P019");
+    wp::options::take_keyboard_request();
+    CHECK(wp::online::clean_code("k7-pol") == "K7P01" && !wp::online::valid_code("K7P01") && wp::online::valid_code("K7P01Z"));
+    CHECK(wp::online::host("Host", 0, false));
+    CHECK(wp::online::running() && (wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.local", "online.players", "online.leave", "online.names", "online.volume"}));
+    wp::online::leave();
+    CHECK(!wp::online::running() && wp::online::state() == wp::online::State::Off);
+    CHECK(!wp::online::join("nope", "Guest", 1) && wp::online::state() == wp::online::State::Failed);
+    wp::online::leave();
 }
 
 void test_save_cloud() {
@@ -684,7 +960,7 @@ void test_control_names() {
     wp::ui::set_language(wp::ui::Language::French);
     CHECK(wp::control_names::pad_button(wp::padmap::kSouth, Family::PlayStation4) == "Croix");
     CHECK(wp::control_names::pad_button(wp::padmap::kDpadUp, Family::PlayStation4).find("Croix dir") == 0);
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         wp::ui::set_language(language);
         for (Family family : {Family::Xbox, Family::Xbox360, Family::PlayStation3, Family::PlayStation4, Family::PlayStation5, Family::Switch}) {
             for (int physical = 0; physical < wp::padmap::kPhysicalCount; physical++) {
@@ -710,7 +986,7 @@ void test_control_names() {
     CHECK(wp::control_names::key(0x01, azerty) == "Clic gauche");
     CHECK(wp::control_names::key(0x08, azerty) == "Retour arrière");
     CHECK(wp::control_names::key(0x20, azerty) == "Espace");
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         wp::ui::set_language(language);
         for (int code = 0; code < 0x200; code++) {
             if (!wp::keymap::key_name(code).empty()) {
@@ -848,7 +1124,7 @@ std::vector<uint8_t> lz11_runs(const std::vector<uint8_t>& data) {
 }
 
 void test_hd_progress_text() {
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         wp::ui::set_language(language);
         for (wp::hd_textures::State state : {wp::hd_textures::State::Reading, wp::hd_textures::State::Downloading, wp::hd_textures::State::Enlarging,
                                              wp::hd_textures::State::Retrying, wp::hd_textures::State::Checking, wp::hd_textures::State::Done,
@@ -1784,7 +2060,7 @@ void test_pad_motion() {
     list = wp::padmap::toggled(list, "Xbox 360 Controller#2");
     CHECK(list == "Pad B#1");
     CHECK(wp::padmap::toggled(list, "Pad B#1").empty());
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         for (const char* key : {"input.player1_keyboard_only", "pad.use", "pad.view_title", "pad.view_none", "pad.cross", "pad.circle", "pad.square", "pad.triangle", "pad.right_stick_up", "pad.right_stick_down", "pad.right_stick_left", "pad.right_stick_right",
                                 "pad.motion_help"}) {
             CHECK(std::string(key) != wp::ui::label(key, language));
@@ -2014,7 +2290,7 @@ void test_phone_options() {
 
 void test_options_menu() {
     wp::settings::load("");
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         wp::ui::set_language(language);
         for (size_t tab = 0; tab < wp::options::kTabCount; tab++) {
             CHECK(std::string(wp::options::tab_label(tab)).rfind("tab.", 0) != 0);
@@ -2035,7 +2311,7 @@ void test_options_menu() {
             }
         }
     }
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         wp::ui::set_language(language);
         wp::options::Menu controls;
         controls.set_open(true);
@@ -2055,7 +2331,7 @@ void test_options_menu() {
         }
     }
     wp::ui::set_language(wp::ui::Language::English);
-    CHECK(wp::options::kTabCount == 8);
+    CHECK(wp::options::kTabCount == 9);
     CHECK(std::strcmp(wp::ui::label("tab.screen", wp::ui::Language::French), "Écran") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.advanced", wp::ui::Language::English), "Advanced") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.controls", wp::ui::Language::Galician), "Controls") != 0);
@@ -2107,7 +2383,7 @@ void test_options_menu() {
     CHECK(wp::options::shown_value("keys.up", "Up,W") == "Up, W");
     CHECK(wp::options::shown_value("pad.a", "auto") == "A, RB");
     CHECK(wp::options::shown_value("pad.a", "south") == "A");
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         wp::ui::set_language(language);
         for (size_t i = 0; i < wp::padmap::kActionCount; i++) {
             std::string shown = wp::options::shown_value(wp::padmap::setting_key(i), "auto");
@@ -2624,7 +2900,7 @@ void test_frame_pacing() {
         CHECK((wp::options::choices("video.fps") == std::vector<std::string>{"30", "45", "60"}));
     }
 #endif
-    for (auto language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+    for (auto language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
         std::string help = wp::ui::label("help.video.fps_without_between", language);
         CHECK(help.find("45") != std::string::npos && help.find("90") == std::string::npos);
     }
@@ -2632,7 +2908,8 @@ void test_frame_pacing() {
     CHECK(std::string(wp::ui::label("help.video.fps", wp::ui::Language::French)).find("90") != std::string::npos);
     const std::pair<wp::ui::Language, const char*> experimental[] = {
         {wp::ui::Language::English, "experimental"}, {wp::ui::Language::French, "expérimentaux"},
-        {wp::ui::Language::Spanish, "experimentales"}, {wp::ui::Language::Galician, "experimentais"}};
+        {wp::ui::Language::Spanish, "experimentales"}, {wp::ui::Language::Galician, "experimentais"},
+        {wp::ui::Language::German, "experimentell"}, {wp::ui::Language::Italian, "sperimental"}, {wp::ui::Language::Dutch, "experimente"}};
     for (const auto& [language, word] : experimental) {
         std::string help = wp::ui::label("help.video.fps", language);
         CHECK(help.find(word) != std::string::npos && help.find("60") != std::string::npos && help.find("240") != std::string::npos);
@@ -2744,7 +3021,7 @@ void test_options_render() {
             menu.handle(wp::options::Action::Accept);
         }
         for (int height : {480, 720, 1080}) {
-            for (wp::ui::Language language : {wp::ui::Language::French, wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician}) {
+            for (wp::ui::Language language : {wp::ui::Language::French, wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
                 wp::ui::set_language(language);
                 wp::options::Image image = wp::options::render(menu, height);
                 wp::options::Layout frame = wp::options::layout(height, menu.rows().size(), menu.scroll());
@@ -3011,6 +3288,12 @@ int main() {
     test_quantization();
     test_disc_drive();
     test_save_backups();
+    test_presence();
+    test_presence_session();
+    test_discord_invite();
+    test_ghost_projection();
+    test_snapshot_blend();
+    test_online_menu();
     test_save_cloud();
     test_adopt_root_files();
     test_title_data_directory();

@@ -7,6 +7,7 @@
 #include "attractions.h"
 #include "modifiers.h"
 #include "prompts.h"
+#include "puppets.h"
 #include "wp/audio.h"
 #include "wp/cpu.h"
 #include "wp/game.h"
@@ -191,7 +192,15 @@ void retrace() {
     }
 }
 
+void keep_remote_connected(Cpu& c) {
+    log::write("input", "kept Wii Remote %u connected when the game asked to drop it", c.r[3] + 1);
+    c.r[3] = 0;
+}
+
 HleFunction replacement(const char* name) {
+    if (std::strcmp(name, "WPADDisconnect") == 0) {
+        return keep_remote_connected;
+    }
     return std::strcmp(name, "SequencerBootUpdate") == 0 ? boot_sequence : nullptr;
 }
 
@@ -426,6 +435,7 @@ void field_camera(Cpu& c, HleFunction original) {
     static std::chrono::steady_clock::time_point last;
     uint32_t camera = c.r[3];
     auto now = std::chrono::steady_clock::now();
+    note_field_camera(camera);
     bool fresh = camera != owner || now - last > kCameraIdle;
     if (wrote && !fresh && same_vector(camera + kCameraEye, our_eye) && same_vector(camera + kCameraTarget, our_target)) {
         write_vector(camera + kCameraEye, game_eye);
@@ -1039,12 +1049,13 @@ HookFunction hook(const char* name) {
                    {"FindResourceByName", find_resource_by_name},
                    {"FindResourceByNameOther", find_resource_by_name},
                    {"FindResourceByNumber", find_resource_by_number},
-                   {"AddSceneParameter", add_scene_parameter}, {"PickScene", pick_scene}, {"SceneManagerRunBegin", scene_manager_run_begin},
+                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"PickScene", pick_scene}, {"SceneManagerRunBegin", scene_manager_run_begin},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
+                   {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
                    {"DanceJudge", dance_judge}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
-                   {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"LifeDamage", life_damage},
+                   {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},
                    {"AudioSystemInit", audio_hardware_setup}, {"AudioRateConverterInit", audio_hardware_setup}, {"MixerDspInit", audio_hardware_setup},
                    {"DspCheckMailToDsp", dsp_mail_taken}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},
                    {"AuxBInput", aux_buffer<1, false>}, {"AuxBOutput", aux_buffer<1, true>}, {"AuxCInput", aux_buffer<2, false>},

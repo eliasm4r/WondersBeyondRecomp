@@ -23,12 +23,14 @@
 #include "wp/free_camera.h"
 #include "wp/game.h"
 #include "wp/gx.h"
+#include "wp/ghosts.h"
 #include "wp/gx_render.h"
 #include "wp/input.h"
 #include "wp/keymap.h"
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/nand.h"
+#include "wp/online.h"
 #include "wp/options_window.h"
 #include "wp/perf_overlay.h"
 #include "wp/play_time.h"
@@ -157,6 +159,9 @@ void note_press(int code, int side = 0) {
     if (keys.has(keymap::Action::FlyCamera, code) || (side != 0 && keys.has(keymap::Action::FlyCamera, side))) {
         free_camera::toggle_fly();
     }
+    if (keys.has(keymap::Action::PlayerList, code) || (side != 0 && keys.has(keymap::Action::PlayerList, side))) {
+        ghosts::toggle_list();
+    }
 }
 
 bool toggle_overlay(HWND window, WPARAM key, LPARAM lparam) {
@@ -197,6 +202,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     switch (message) {
     case WM_CLOSE:
     case WM_DESTROY:
+        online::say_goodbye();
         play_time::save();
         log::flush();
         std::_Exit(0);
@@ -226,6 +232,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         if (toggle_overlay(window, wparam, lparam)) {
             return 0;
         }
+        if (wparam == 'V' && GetKeyState(VK_CONTROL) < 0 && options::menu_open() && options::text_field_open()) {
+            options::paste_text(clipboard());
+            options::refresh_menu(window);
+            return 0;
+        }
         if (options::menu_open()) {
             apply_option(window, options::menu_key(window, static_cast<unsigned>(wparam), repeat));
             return 0;
@@ -233,6 +244,14 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         note_key(wparam, lparam);
         return DefWindowProc(window, message, wparam, lparam);
     }
+    case WM_CHAR:
+        if (options::menu_open() && options::name_field_open() && wparam >= 0x20 && wparam < 0x7F && GetKeyState(VK_CONTROL) >= 0) {
+            const char typed[2] = {static_cast<char>(wparam), 0};
+            options::type_code(typed);
+            options::refresh_menu(window);
+            return 0;
+        }
+        return DefWindowProc(window, message, wparam, lparam);
     case WM_SYSKEYDOWN:
     case WM_SYSKEYUP:
         // F10 alone would open the window's system menu and freeze the game until the next key.
@@ -473,6 +492,40 @@ bool client_size(int& width, int& height) {
 
 bool key_down(int key) {
     return (GetAsyncKeyState(key) & 0x8000) != 0;
+}
+
+void set_clipboard(const std::string& text) {
+    if (!OpenClipboard(static_cast<HWND>(window_handle()))) {
+        return;
+    }
+    EmptyClipboard();
+    if (HGLOBAL memory = GlobalAlloc(GMEM_MOVEABLE, text.size() + 1)) {
+        if (void* bytes = GlobalLock(memory)) {
+            std::memcpy(bytes, text.c_str(), text.size() + 1);
+            GlobalUnlock(memory);
+            if (!SetClipboardData(CF_TEXT, memory)) {
+                GlobalFree(memory);
+            }
+        } else {
+            GlobalFree(memory);
+        }
+    }
+    CloseClipboard();
+}
+
+std::string clipboard() {
+    std::string text;
+    if (!OpenClipboard(static_cast<HWND>(window_handle()))) {
+        return text;
+    }
+    if (HANDLE memory = GetClipboardData(CF_TEXT)) {
+        if (const char* bytes = static_cast<const char*>(GlobalLock(memory))) {
+            text.assign(bytes, strnlen(bytes, 256));
+            GlobalUnlock(memory);
+        }
+    }
+    CloseClipboard();
+    return text;
 }
 
 bool cursor_position(long& x, long& y) {

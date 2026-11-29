@@ -312,6 +312,37 @@
       "defaults": { "audio/volume": "100" }
     },
     {
+      "id": "online_names", "label": "Show player names",
+      "help": "Multiplayer: shows the names above the other players.",
+      "choices": [
+        { "label": "Off", "set": { "online/names": "0" } },
+        { "label": "On", "set": { "online/names": "1" } }
+      ],
+      "defaults": { "online/names": "1" }
+    },
+    {
+      "id": "online_color", "label": "Name color",
+      "help": "Multiplayer: color of your name for the other players. Auto picks one for each player.",
+      "choices": [
+        { "label": "Auto", "set": { "online/color": "auto" } },
+        { "label": "Yellow", "set": { "online/color": "yellow" } },
+        { "label": "Blue", "set": { "online/color": "blue" } },
+        { "label": "Green", "set": { "online/color": "green" } },
+        { "label": "Red", "set": { "online/color": "red" } },
+        { "label": "Purple", "set": { "online/color": "purple" } },
+        { "label": "Orange", "set": { "online/color": "orange" } },
+        { "label": "Pink", "set": { "online/color": "pink" } },
+        { "label": "White", "set": { "online/color": "white" } }
+      ],
+      "defaults": { "online/color": "auto" }
+    },
+    {
+      "id": "online_volume", "label": "Other players' volume",
+      "help": "Multiplayer: volume of the sounds made by the other players, in percent.",
+      "slider": { "key": "online/volume", "min": 0, "max": 100, "step": 5, "format": "%d" },
+      "defaults": { "online/volume": "100" }
+    },
+    {
       "id": "mute", "label": "Mute",
       "help": "Silences the game without changing the volume.",
       "choices": [
@@ -413,7 +444,10 @@
         { "label": "English", "set": { "system/interface_language": "en" } },
         { "label": "Français", "set": { "system/interface_language": "fr" } },
         { "label": "Español", "set": { "system/interface_language": "es" } },
-        { "label": "Galego", "set": { "system/interface_language": "gl" } }
+        { "label": "Galego", "set": { "system/interface_language": "gl" } },
+        { "label": "Deutsch", "set": { "system/interface_language": "de" } },
+        { "label": "Italiano", "set": { "system/interface_language": "it" } },
+        { "label": "Nederlands", "set": { "system/interface_language": "nl" } }
       ],
       "defaults": { "system/interface_language": "en" }
     },

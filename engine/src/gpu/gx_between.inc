@@ -7,16 +7,6 @@ bool close_enough(const std::array<float, 4>& a, const std::array<float, 4>& b) 
     return std::fabs(b[0] / b[3] - a[0] / a[3]) <= kMaxStep && std::fabs(b[1] / b[3] - a[1] / a[3]) <= kMaxStep;
 }
 
-bool close_draw(const RecordedDraw& before, const RecordedDraw& draw) {
-    uint32_t step = std::max(1u, draw.positions / 8);
-    for (uint32_t i = 0; i < draw.positions; i += step) {
-        if (!close_enough(g_previous.positions[before.first_position + i], g_record.positions[draw.first_position + i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
 constexpr uint32_t kUnmatched = ~0u;
 constexpr uint32_t kRejected = ~0u - 1;
 constexpr uint32_t kByCamera = 0xFFFFFF00u;
@@ -120,13 +110,49 @@ struct RunCamera {
     float move[3][4] = {};
     bool known = false;
     uint32_t id = 0;
+    uint32_t mover = 0;
     float back[4][4] = {};
 };
 
 RunCamera g_run_camera;
+
+bool close_draw(const RecordedDraw& before, const RecordedDraw& draw) {
+    uint32_t step = std::max(1u, draw.positions / 8);
+    bool raw = true;
+    for (uint32_t i = 0; i < draw.positions && raw; i += step) {
+        raw = close_enough(g_previous.positions[before.first_position + i], g_record.positions[draw.first_position + i]);
+    }
+    if (raw || !g_run_camera.known || draw.camera != g_run_camera.id || before.camera != g_run_camera.id) {
+        return raw;
+    }
+    for (uint32_t i = 0; i < draw.positions; i += step) {
+        const std::array<float, 4>& b = g_record.positions[draw.first_position + i];
+        std::array<float, 4> back = b;
+        if (!std::isnan(b[0])) {
+            for (int r = 0; r < 4; r++) {
+                back[r] = g_run_camera.back[r][0] * b[0] + g_run_camera.back[r][1] * b[1] + g_run_camera.back[r][2] * b[2] + g_run_camera.back[r][3] * b[3];
+            }
+        }
+        if (!close_enough(g_previous.positions[before.first_position + i], back)) {
+            return false;
+        }
+    }
+    return true;
+}
 bool g_run_cut = false;
 std::array<std::string, 256> g_pair_notes;
 bool g_pair_notes_wanted = false;
+std::string g_copy_notes;
+
+template <typename... Values>
+void note_copy(const char* format, Values... values) {
+    if (!g_pair_notes_wanted || g_copy_notes.size() > 4000) {
+        return;
+    }
+    char part[200];
+    std::snprintf(part, sizeof part, format, values...);
+    g_copy_notes += part;
+}
 uint32_t g_run_counts[6] = {};
 std::vector<Row> g_replay_rows;
 std::vector<RunDraw> g_replay_draws;
@@ -202,6 +228,19 @@ bool texture_jumped(const Row* a, const Row* b) {
     return false;
 }
 
+constexpr float kTextureSlide = 1e-4f;
+
+bool texture_slid(const Row* a, const Row* b) {
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            if (a[i][j] != b[i][j]) {
+                return false;
+            }
+        }
+    }
+    return std::fabs(b[0][3] - a[0][3]) > kTextureSlide || std::fabs(b[1][3] - a[1][3]) > kTextureSlide;
+}
+
 struct TextureScroll {
     uint64_t frame = 0;
     float now[2] = {};
@@ -249,7 +288,7 @@ void blend_texture_matrix(Row* out, const Row* a, const Row* b, float t, bool fr
         }
         return;
     }
-    MatrixChange change = from_coordinates && texture_jumped(a, b) ? kOtherMatrix : matrix_change(a, b);
+    MatrixChange change = from_coordinates && (texture_jumped(a, b) || (!steady && texture_slid(a, b))) ? kOtherMatrix : matrix_change(a, b);
     if (change == kNearMatrix) {
         lerp_rows(out, a, b, 3, t);
     } else if (change == kOtherMatrix && t < 0.5f) {
@@ -277,11 +316,22 @@ bool same_shape(const RunDraw& before, const RunDraw& now, const Row* a, const R
     return !lit || a[light] == b[light];
 }
 
-void blend_run(Row* out, const Row* a, const Row* b, float t, uint64_t key) {
+bool blend_turn(Row* out, const Row* a, const Row* b, float t);
+
+bool turns_wanted() {
+    static const settings::LiveFlag turns("video.between_turns", "WP_BETWEEN_TURNS");
+    return turns();
+}
+
+void blend_run(Row* out, const Row* a, const Row* b, float t, uint64_t key, bool skinned, bool sure) {
     lerp_rows(out, a, b, 2, t);
     bool own = b[1][3] != 0.0f;
     if (own) {
-        blend_matrix(out + 4, a + 4, b + 4, t);
+        MatrixChange change = matrix_change(a + 4, b + 4);
+        bool turn = turns_wanted() && change != kSameMatrix && (skinned || (change == kOtherMatrix && sure));
+        if (!turn || !blend_turn(out + 4, a + 4, b + 4, t)) {
+            blend_matrix(out + 4, a + 4, b + 4, t);
+        }
     }
     uint32_t setup = static_cast<uint32_t>(b[3][3]);
     uint32_t units = std::min(setup & 15u, 8u);
@@ -304,46 +354,67 @@ void blend_run(Row* out, const Row* a, const Row* b, float t, uint64_t key) {
     }
 }
 
-bool split_matrix(const Row* m, float (&q)[4], float (&scale)[3]) {
-    float r[3][3];
-    for (int j = 0; j < 3; j++) {
-        scale[j] = std::sqrt(m[0][j] * m[0][j] + m[1][j] * m[1][j] + m[2][j] * m[2][j]);
-        if (!std::isfinite(scale[j]) || scale[j] < 1e-6f) {
+bool polar_split(const Row* m, float (&q)[4], float (&stretch)[3][3]) {
+    double r[3][3];
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            r[i][j] = m[i][j];
+            if (!std::isfinite(m[i][j])) {
+                return false;
+            }
+        }
+    }
+    for (int round = 0; round < 30; round++) {
+        double c[3][3];
+        for (int i = 0; i < 3; i++) {
+            for (int j = 0; j < 3; j++) {
+                int i1 = (i + 1) % 3, i2 = (i + 2) % 3, j1 = (j + 1) % 3, j2 = (j + 2) % 3;
+                c[i][j] = r[i1][j1] * r[i2][j2] - r[i1][j2] * r[i2][j1];
+            }
+        }
+        double det = r[0][0] * c[0][0] + r[0][1] * c[0][1] + r[0][2] * c[0][2];
+        if (!(det > 1e-12)) {
             return false;
         }
+        double change = 0.0;
         for (int i = 0; i < 3; i++) {
-            r[i][j] = m[i][j] / scale[j];
+            for (int j = 0; j < 3; j++) {
+                double next = 0.5 * (r[i][j] + c[i][j] / det);
+                change = std::max(change, std::fabs(next - r[i][j]));
+                r[i][j] = next;
+            }
+        }
+        if (change < 1e-7) {
+            break;
         }
     }
-    float det = r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1]) - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0]) + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0]);
-    if (det < 0.9f || det > 1.1f) {
-        return false;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            stretch[i][j] = static_cast<float>(r[0][i] * m[0][j] + r[1][i] * m[1][j] + r[2][i] * m[2][j]);
+        }
     }
-    float w = std::sqrt(std::max(0.0f, 1.0f + r[0][0] + r[1][1] + r[2][2])) / 2;
-    float x = std::copysign(std::sqrt(std::max(0.0f, 1.0f + r[0][0] - r[1][1] - r[2][2])) / 2, r[2][1] - r[1][2]);
-    float y = std::copysign(std::sqrt(std::max(0.0f, 1.0f - r[0][0] + r[1][1] - r[2][2])) / 2, r[0][2] - r[2][0]);
-    float z = std::copysign(std::sqrt(std::max(0.0f, 1.0f - r[0][0] - r[1][1] + r[2][2])) / 2, r[1][0] - r[0][1]);
-    float length = std::sqrt(w * w + x * x + y * y + z * z);
-    q[0] = w / length;
-    q[1] = x / length;
-    q[2] = y / length;
-    q[3] = z / length;
+    double w = std::sqrt(std::max(0.0, 1.0 + r[0][0] + r[1][1] + r[2][2])) / 2;
+    double x = std::copysign(std::sqrt(std::max(0.0, 1.0 + r[0][0] - r[1][1] - r[2][2])) / 2, r[2][1] - r[1][2]);
+    double y = std::copysign(std::sqrt(std::max(0.0, 1.0 - r[0][0] + r[1][1] - r[2][2])) / 2, r[0][2] - r[2][0]);
+    double z = std::copysign(std::sqrt(std::max(0.0, 1.0 - r[0][0] - r[1][1] + r[2][2])) / 2, r[1][0] - r[0][1]);
+    double length = std::sqrt(w * w + x * x + y * y + z * z);
+    q[0] = static_cast<float>(w / length);
+    q[1] = static_cast<float>(x / length);
+    q[2] = static_cast<float>(y / length);
+    q[3] = static_cast<float>(z / length);
     return true;
 }
 
 constexpr float kLargestBoneTurn = 1.6f;
 
 bool blend_turn(Row* out, const Row* a, const Row* b, float t) {
-    float qa[4], qb[4], sa[3], sb[3];
-    if (!split_matrix(a, qa, sa) || !split_matrix(b, qb, sb)) {
+    float qa[4], qb[4], sa[3][3], sb[3][3];
+    if (!polar_split(a, qa, sa) || !polar_split(b, qb, sb)) {
         return false;
     }
     float step = 0.0f;
     float length = 0.0f;
     for (int i = 0; i < 3; i++) {
-        if (std::fabs(sa[i] - sb[i]) > 0.1f * std::max(sa[i], sb[i])) {
-            return false;
-        }
         step += (b[i][3] - a[i][3]) * (b[i][3] - a[i][3]);
         length += b[i][3] * b[i][3];
     }
@@ -370,9 +441,15 @@ bool blend_turn(Row* out, const Row* a, const Row* b, float t) {
     float r[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)},
                      {2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x)},
                      {2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)}};
+    float stretch[3][3];
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
-            out[i][j] = r[i][j] * (sa[j] + (sb[j] - sa[j]) * t);
+            stretch[i][j] = sa[i][j] + (sb[i][j] - sa[i][j]) * t;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            out[i][j] = r[i][0] * stretch[0][j] + r[i][1] * stretch[1][j] + r[i][2] * stretch[2][j];
         }
         out[i][3] = a[i][3] + (b[i][3] - a[i][3]) * t;
     }
@@ -381,7 +458,7 @@ bool blend_turn(Row* out, const Row* a, const Row* b, float t) {
 
 void blend_palette(Row* out, const Row* a, const Row* b, float t) {
     for (uint32_t m = 0; m + 3 <= 64; m += 3) {
-        if (matrix_change(a + m, b + m) != kOtherMatrix || !blend_turn(out + m, a + m, b + m, t)) {
+        if (matrix_change(a + m, b + m) == kSameMatrix || !turns_wanted() || !blend_turn(out + m, a + m, b + m, t)) {
             blend_matrix(out + m, a + m, b + m, t);
         }
     }
@@ -531,6 +608,7 @@ void find_run_camera(const std::vector<uint32_t>& unique) {
     }
     std::memcpy(g_run_camera.move, moves[best], sizeof g_run_camera.move);
     const RecordedRun& run = g_record.runs[sampled[best]];
+    g_run_camera.mover = run.draw.camera;
     const RecordedRun& before = g_previous.runs[unique[sampled[best]]];
     float now[4][4];
     float then[4][4];
@@ -551,21 +629,376 @@ void find_run_camera(const std::vector<uint32_t>& unique) {
     }
 }
 
+struct CameraTurn {
+    bool ready = false;
+    float inverse[3][4] = {};
+    float axis[3] = {};
+    float angle = 0.0f;
+    float pivot[3] = {};
+    float slide = 0.0f;
+    float at = -1.0f;
+    float now[3][4] = {};
+};
+
+CameraTurn g_turn;
+
+void compose_affine(const float (&a)[3][4], const float (&b)[3][4], float (&out)[3][4]) {
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            out[r][c] = a[r][0] * b[0][c] + a[r][1] * b[1][c] + a[r][2] * b[2][c] + (c == 3 ? a[r][3] : 0.0f);
+        }
+    }
+}
+
+constexpr float kSmallestTurn = 0.1f;
+constexpr float kTurnMiss = 0.01f;
+
+const float (&turn_at(float t))[3][4];
+
+void prepare_turn() {
+    g_turn.ready = false;
+    g_turn.at = -1.0f;
+    if (!g_run_camera.valid) {
+        return;
+    }
+    const float (&m)[3][4] = g_run_camera.move;
+    for (int j = 0; j < 3; j++) {
+        float length = std::sqrt(m[0][j] * m[0][j] + m[1][j] * m[1][j] + m[2][j] * m[2][j]);
+        if (!std::isfinite(length) || std::fabs(length - 1.0f) > 0.02f) {
+            return;
+        }
+    }
+    if (!invert_affine(m, g_turn.inverse)) {
+        return;
+    }
+    float x = m[2][1] - m[1][2];
+    float y = m[0][2] - m[2][0];
+    float z = m[1][0] - m[0][1];
+    float sine = std::sqrt(x * x + y * y + z * z);
+    float shift[3] = {m[0][3], m[1][3], m[2][3]};
+    g_turn.angle = std::atan2(sine, m[0][0] + m[1][1] + m[2][2] - 1.0f);
+    if (!std::isfinite(g_turn.angle) || g_turn.angle > 3.0f) {
+        return;
+    }
+    if (g_turn.angle < kSmallestTurn) {
+        return;
+    }
+    float u[3] = {x / sine, y / sine, z / sine};
+    float slide = u[0] * shift[0] + u[1] * shift[1] + u[2] * shift[2];
+    float flat[3] = {shift[0] - slide * u[0], shift[1] - slide * u[1], shift[2] - slide * u[2]};
+    float cross[3] = {u[1] * flat[2] - u[2] * flat[1], u[2] * flat[0] - u[0] * flat[2], u[0] * flat[1] - u[1] * flat[0]};
+    float cotangent = 1.0f / std::tan(g_turn.angle / 2.0f);
+    for (int i = 0; i < 3; i++) {
+        g_turn.axis[i] = u[i];
+        g_turn.pivot[i] = 0.5f * (flat[i] + cotangent * cross[i]);
+    }
+    g_turn.slide = slide;
+    g_turn.ready = std::isfinite(g_turn.pivot[0]) && std::isfinite(g_turn.pivot[1]) && std::isfinite(g_turn.pivot[2]);
+    if (!g_turn.ready) {
+        return;
+    }
+    const float (&whole)[3][4] = turn_at(1.0f);
+    float reach = std::max(1.0f, std::sqrt(shift[0] * shift[0] + shift[1] * shift[1] + shift[2] * shift[2]));
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            float off = std::fabs(whole[r][c] - (r == c ? 1.0f : 0.0f));
+            if (!(off <= (c == 3 ? kTurnMiss * reach : kTurnMiss))) {
+                g_turn.ready = false;
+            }
+        }
+    }
+    g_turn.at = -1.0f;
+}
+
+const float (&turn_at(float t))[3][4] {
+    if (t == g_turn.at) {
+        return g_turn.now;
+    }
+    float moved[3][4];
+    const float* u = g_turn.axis;
+    float angle = g_turn.angle * t;
+    float cosine = std::cos(angle);
+    float sine = std::sin(angle);
+    float rest = 1.0f - cosine;
+    float r[3][3] = {{cosine + u[0] * u[0] * rest, u[0] * u[1] * rest - u[2] * sine, u[0] * u[2] * rest + u[1] * sine},
+                     {u[1] * u[0] * rest + u[2] * sine, cosine + u[1] * u[1] * rest, u[1] * u[2] * rest - u[0] * sine},
+                     {u[2] * u[0] * rest - u[1] * sine, u[2] * u[1] * rest + u[0] * sine, cosine + u[2] * u[2] * rest}};
+    const float* c = g_turn.pivot;
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            moved[i][j] = r[i][j];
+        }
+        moved[i][3] = c[i] - (r[i][0] * c[0] + r[i][1] * c[1] + r[i][2] * c[2]) + t * g_turn.slide * u[i];
+    }
+    compose_affine(moved, g_turn.inverse, g_turn.now);
+    g_turn.at = t;
+    return g_turn.now;
+}
+
+constexpr uint32_t kLastPositionMatrix = 27;
+
+void move_matrix(const float (&m)[3][4], Row* rows) {
+    float a[3][4];
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            a[r][c] = rows[r][c];
+        }
+    }
+    float out[3][4];
+    compose_affine(m, a, out);
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            rows[r][c] = out[r][c];
+        }
+    }
+}
+
+void turn_normal(const float (&m)[3][4], float* n) {
+    float out[9];
+    for (int i = 0; i < 3; i++) {
+        for (int j = 0; j < 3; j++) {
+            out[i * 3 + j] = m[i][0] * n[j] + m[i][1] * n[3 + j] + m[i][2] * n[6 + j];
+        }
+    }
+    std::copy(out, out + 9, n);
+}
+
+void move_point(const float (&m)[3][4], float* x, float* y, float* z, bool direction) {
+    float p[3] = {*x, *y, *z};
+    float q[3];
+    for (int i = 0; i < 3; i++) {
+        q[i] = m[i][0] * p[0] + m[i][1] * p[1] + m[i][2] * p[2] + (direction ? 0.0f : m[i][3]);
+    }
+    *x = q[0];
+    *y = q[1];
+    *z = q[2];
+}
+
+void move_run(const float (&m)[3][4], Row* rows) {
+    bool own = rows[1][3] != 0.0f;
+    uint32_t setup = static_cast<uint32_t>(rows[3][3]);
+    uint32_t units = std::min(setup & 15u, 8u);
+    if (own) {
+        move_matrix(m, rows + 4);
+    }
+    if ((setup & 32u) == 0) {
+        return;
+    }
+    Row* light = rows + kRunHeaderRows + kRunUnitRows * units;
+    if (own) {
+        turn_normal(m, light[5].data());
+    }
+    for (uint32_t n = 0; n < 8; n++) {
+        Row* at = light + 9 + n * 4;
+        move_point(m, &at[1][2], &at[1][3], &at[2][0], false);
+        move_point(m, &at[2][1], &at[2][2], &at[2][3], true);
+    }
+}
+
+void move_palette(const float (&m)[3][4], Row* palette) {
+    for (uint32_t row = 0; row <= kLastPositionMatrix; row += 3) {
+        move_matrix(m, palette + row);
+        turn_normal(m, palette[kPaletteRows].data() + row * 3);
+    }
+}
+
+bool turn_scores(const RecordedRun& before, const RecordedRun& run, float& still, float& turned) {
+    if (!g_turn.ready || before.draw.camera != g_run_camera.mover || run.draw.camera != g_run_camera.mover || !run_perspective(g_previous, before) ||
+        !run_perspective(g_record, run)) {
+        return false;
+    }
+    if ((run.draw.palette != kNoPalette && run.draw.matrix - run.draw.palette > kLastPositionMatrix) ||
+        (before.draw.palette != kNoPalette && before.draw.matrix - before.draw.palette > kLastPositionMatrix)) {
+        return false;
+    }
+    const Row* a = &g_previous.rows[before.draw.matrix];
+    const Row* b = &g_record.rows[run.draw.matrix];
+    const float (&m)[3][4] = g_run_camera.move;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            float moved = m[r][0] * a[0][c] + m[r][1] * a[1][c] + m[r][2] * a[2][c] + (c == 3 ? m[r][3] : 0.0f);
+            still += std::fabs(b[r][c] - a[r][c]);
+            turned += std::fabs(b[r][c] - moved);
+        }
+    }
+    return true;
+}
+
+bool turn_applies(const RecordedRun& before, const RecordedRun& run) {
+    float still = 0.0f;
+    float turned = 0.0f;
+    return turn_scores(before, run, still, turned) && turned < still;
+}
+
+std::vector<uint8_t> g_run_turns;
+
+constexpr float kSameObject = 0.15f;
+constexpr float kOrderSlack = 0.05f;
+constexpr float kTwinsApart = 0.1f;
+constexpr float kOrderShare = 0.5f;
+
+bool same_object(const RecordedRun& first, const RecordedRun& run) {
+    if (first.draw.camera != run.draw.camera) {
+        return false;
+    }
+    const Row* a = &g_record.rows[first.draw.matrix];
+    const Row* b = &g_record.rows[run.draw.matrix];
+    float dx = a[0][3] - b[0][3];
+    float dy = a[1][3] - b[1][3];
+    float dz = a[2][3] - b[2][3];
+    float reach = kSameObject * std::max(std::fabs(a[2][3]), std::fabs(b[2][3]));
+    return dx * dx + dy * dy + dz * dz <= reach * reach;
+}
+
+void decide_turns() {
+    const std::vector<RecordedRun>& runs = g_record.runs;
+    g_run_turns.assign(runs.size(), 0);
+    if (!g_turn.ready) {
+        return;
+    }
+    uint32_t explained = 0;
+    uint32_t unexplained = 0;
+    size_t start = 0;
+    while (start < runs.size()) {
+        size_t end = start + 1;
+        while (end < runs.size() && same_object(runs[start], runs[end])) {
+            end++;
+        }
+        float still = 0.0f;
+        float turned = 0.0f;
+        bool scored = false;
+        for (size_t i = start; i < end; i++) {
+            if (runs[i].match != kUnmatched && turn_scores(g_previous.runs[runs[i].match], runs[i], still, turned)) {
+                scored = true;
+            }
+        }
+        if (scored && turned < still) {
+            explained++;
+            for (size_t i = start; i < end; i++) {
+                g_run_turns[i] = 1;
+            }
+        } else if (scored) {
+            unexplained++;
+        }
+        start = end;
+    }
+    if (explained < 2 || explained <= unexplained) {
+        std::fill(g_run_turns.begin(), g_run_turns.end(), 0);
+    }
+}
+
+constexpr float kStillShare = 1e-4f;
+
+bool turns_with_camera(size_t index, const RecordedRun& before, const RecordedRun& run) {
+    float still = 0.0f;
+    float turned = 0.0f;
+    if (index >= g_run_turns.size() || !g_run_turns[index] || !turn_scores(before, run, still, turned)) {
+        return false;
+    }
+    const Row* a = &g_previous.rows[before.draw.matrix];
+    float size = 0.0f;
+    for (int r = 0; r < 3; r++) {
+        for (int c = 0; c < 4; c++) {
+            size += std::fabs(a[r][c]);
+        }
+    }
+    return still > kStillShare * size;
+}
+
+bool run_rejected(const RecordedRun& before, const RecordedRun& run) {
+    const Row* a = &g_previous.rows[before.draw.matrix];
+    const Row* b = &g_record.rows[run.draw.matrix];
+    if (!turn_applies(before, run)) {
+        return matrix_change(a, b) == kOtherMatrix;
+    }
+    Row moved[3] = {a[0], a[1], a[2]};
+    move_matrix(g_run_camera.move, moved);
+    return matrix_change(moved, b) == kOtherMatrix;
+}
+
 constexpr float kFarthestStep = 0.1f;
 constexpr float kTeleportStep = 0.75f;
+constexpr uint32_t kMostCopies = 4;
 
-float run_distance(const RecordedRun& before, const RecordedRun& run) {
+constexpr uint32_t kShiftCopies = 16;
+constexpr uint32_t kShiftGroups = 4;
+constexpr uint32_t kOrderCopies = 64;
+constexpr float kSameShift = 1e-3f;
+constexpr float kStillCopy = 1e-5f;
+constexpr float kOnShift = 2e-4f;
+constexpr float kRunShiftShare = 0.25f;
+
+bool screen_point(const std::array<float, 4>& p, float* out) {
+    if (std::isnan(p[0]) || !(p[3] > 0.0f)) {
+        return false;
+    }
+    out[0] = p[0] / p[3];
+    out[1] = p[1] / p[3];
+    return true;
+}
+
+template <typename NowOf, typename BeforeOf>
+bool shared_shift(uint32_t now_count, NowOf now_at, uint32_t before_count, BeforeOf before_at, float tolerance, int axes, float (&shift)[3]) {
+    float now[kShiftCopies][3];
+    float before[kShiftCopies][3];
+    uint32_t n = 0;
+    uint32_t m = 0;
+    for (uint32_t i = 0; i < now_count && n < kShiftCopies; i++) {
+        n += now_at(i, now[n]);
+    }
+    for (uint32_t i = 0; i < before_count && m < kShiftCopies; i++) {
+        m += before_at(i, before[m]);
+    }
+    if (n < 2 || m < 2) {
+        return false;
+    }
+    uint32_t best = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        for (uint32_t j = 0; j < m; j++) {
+            float delta[3] = {};
+            for (int a = 0; a < axes; a++) {
+                delta[a] = now[i][a] - before[j][a];
+            }
+            uint32_t support = 0;
+            for (uint32_t k = 0; k < n; k++) {
+                for (uint32_t l = 0; l < m; l++) {
+                    bool fits = true;
+                    for (int a = 0; a < axes && fits; a++) {
+                        fits = std::fabs(now[k][a] - before[l][a] - delta[a]) <= tolerance;
+                    }
+                    if (fits) {
+                        support++;
+                        break;
+                    }
+                }
+            }
+            if (support > best) {
+                best = support;
+                std::copy(delta, delta + 3, shift);
+            }
+        }
+    }
+    return best >= 2 && best * 2 > std::min(n, m);
+}
+
+std::vector<std::array<float, 3>> g_run_shift;
+std::vector<uint8_t> g_run_sure;
+constexpr float kSurePairShare = 0.5f;
+
+float run_distance(const RecordedRun& before, const RecordedRun& run, bool with_camera = true) {
     const Row* a = &g_previous.rows[before.draw.matrix];
     const Row* b = &g_record.rows[run.draw.matrix];
     float distance = 0.0f;
-    if (g_run_camera.valid && run_perspective(g_previous, before) && run_perspective(g_record, run)) {
+    if (with_camera && g_run_camera.valid && run_perspective(g_previous, before) && run_perspective(g_record, run)) {
         for (int i = 0; i < 3; i++) {
             const float* r = g_run_camera.move[i];
             distance += std::fabs(r[0] * a[0][3] + r[1] * a[1][3] + r[2] * a[2][3] + r[3] - b[i][3]);
         }
     } else {
+        size_t index = static_cast<size_t>(&run - g_record.runs.data());
+        const float* shift = with_camera && index < g_run_shift.size() ? g_run_shift[index].data() : nullptr;
         for (int i = 0; i < 3; i++) {
-            distance += std::fabs(b[i][3] - a[i][3]);
+            distance += std::fabs(b[i][3] - a[i][3] - (shift ? shift[i] : 0.0f));
         }
     }
     return std::isfinite(distance) ? distance : 1e30f;
@@ -580,6 +1013,96 @@ bool same_object(const RecordedRun& before, const RecordedRun& run, float distan
     return distance <= step * away;
 }
 
+float copy_distance(const RecordedRun& before, const RecordedRun& run) {
+    return std::min(run_distance(before, run), run_distance(before, run, false));
+}
+
+struct Twin {
+    uint32_t now[2];
+    uint32_t then[2];
+};
+
+constexpr float kTwinGroup = 0.2f;
+
+float run_away(const RecordedRun& run) {
+    const Row* b = &g_record.rows[run.draw.matrix];
+    return std::sqrt(b[0][3] * b[0][3] + b[1][3] * b[1][3] + b[2][3] * b[2][3]);
+}
+
+float now_apart(const RecordedRun& x, const RecordedRun& y) {
+    const Row* a = &g_record.rows[x.draw.matrix];
+    const Row* b = &g_record.rows[y.draw.matrix];
+    return std::fabs(a[0][3] - b[0][3]) + std::fabs(a[1][3] - b[1][3]) + std::fabs(a[2][3] - b[2][3]);
+}
+
+void pair_twins(const Twin* twins, size_t count, std::vector<RecordedRun>& runs, const std::vector<RecordedRun>& before, uint32_t& paired, uint32_t& rejected) {
+    static std::vector<uint32_t> group;
+    group.resize(count);
+    for (size_t i = 0; i < count; i++) {
+        group[i] = static_cast<uint32_t>(i);
+    }
+    auto root = [&](uint32_t k) {
+        while (group[k] != k) {
+            group[k] = group[group[k]];
+            k = group[k];
+        }
+        return k;
+    };
+    for (size_t i = 0; i < count; i++) {
+        float reach = kTwinGroup * run_away(runs[twins[i].now[0]]);
+        for (size_t j = i + 1; j < count; j++) {
+            bool touching = false;
+            for (int a = 0; a < 2 && !touching; a++) {
+                for (int b = 0; b < 2 && !touching; b++) {
+                    touching = now_apart(runs[twins[i].now[a]], runs[twins[j].now[b]]) <= reach;
+                }
+            }
+            if (touching && root(static_cast<uint32_t>(i)) != root(static_cast<uint32_t>(j))) {
+                group[root(static_cast<uint32_t>(i))] = root(static_cast<uint32_t>(j));
+            }
+        }
+    }
+    static std::vector<float> straight;
+    static std::vector<float> crossed;
+    static std::vector<uint8_t> close;
+    straight.assign(count, 0.0f);
+    crossed.assign(count, 0.0f);
+    close.assign(count, 1);
+    for (size_t i = 0; i < count; i++) {
+        const Twin& twin = twins[i];
+        uint32_t r = root(static_cast<uint32_t>(i));
+        float s = run_distance(before[twin.then[0]], runs[twin.now[0]]) + run_distance(before[twin.then[1]], runs[twin.now[1]]);
+        float c = run_distance(before[twin.then[1]], runs[twin.now[0]]) + run_distance(before[twin.then[0]], runs[twin.now[1]]);
+        float away = run_away(runs[twin.now[0]]);
+        straight[r] += s;
+        crossed[r] += c;
+        float apart = now_apart(runs[twin.now[0]], runs[twin.now[1]]);
+        bool twins_close = apart <= kTwinsApart * away && s - std::min(s, c) <= std::min(kOrderSlack * away * 2.0f, kOrderShare * apart);
+        close[r] = close[r] && twins_close;
+    }
+    for (size_t i = 0; i < count; i++) {
+        const Twin& twin = twins[i];
+        uint32_t r = root(static_cast<uint32_t>(i));
+        bool swap = !close[r] && crossed[r] < straight[r];
+        if (crossed[r] < straight[r] || swap) {
+            const Row* x = &g_record.rows[runs[twin.now[0]].draw.matrix];
+            note_copy(" | twins %04x at %.1f %.1f %.1f apart %.1f straight %.1f crossed %.1f %s", static_cast<unsigned>(runs[twin.now[0]].draw.key & 0xFFFF), x[0][3], x[1][3], x[2][3],
+                      now_apart(runs[twin.now[0]], runs[twin.now[1]]), straight[r], crossed[r], swap ? "swapped" : "kept");
+        }
+        for (int k = 0; k < 2; k++) {
+            RecordedRun& run = runs[twin.now[k]];
+            uint32_t then = twin.then[swap ? 1 - k : k];
+            if (!same_object(before[then], run, copy_distance(before[then], run), kFarthestStep)) {
+                g_run_counts[4]++;
+                continue;
+            }
+            run.match = then;
+            paired++;
+            rejected += run_rejected(before[then], run);
+        }
+    }
+}
+
 void pair_runs() {
     auto started = std::chrono::steady_clock::now();
     std::vector<RecordedRun>& runs = g_record.runs;
@@ -587,6 +1110,8 @@ void pair_runs() {
     g_run_cut = false;
     g_run_camera.valid = false;
     g_run_camera.known = false;
+    g_turn.ready = false;
+    g_run_turns.clear();
     for (RecordedRun& run : runs) {
         run.match = kUnmatched;
     }
@@ -622,6 +1147,10 @@ void pair_runs() {
         next[i] = head[slot];
         head[slot] = static_cast<uint32_t>(i);
     }
+    static std::vector<uint32_t> first_copy;
+    static std::vector<uint32_t> next_copy;
+    first_copy = head;
+    next_copy = next;
     unique.assign(runs.size(), kUnmatched);
     static std::vector<uint32_t> last;
     static std::vector<uint32_t> later;
@@ -642,13 +1171,147 @@ void pair_runs() {
             unique[i] = head[slot];
         }
     }
+    g_copy_notes.clear();
     find_run_camera(unique);
+    prepare_turn();
+    g_run_shift.assign(runs.size(), {0.0f, 0.0f, 0.0f});
+    for (size_t i = 0; i < runs.size(); i++) {
+        uint64_t key = runs[i].draw.key;
+        size_t slot = key != 0 ? slot_of(key) : 0;
+        if (key == 0 || keys[slot] != key || last[slot] != i || later[i] == kUnmatched || head[slot] == kUnmatched || next[head[slot]] == kUnmatched) {
+            continue;
+        }
+        if (g_run_camera.valid && run_perspective(g_record, runs[i])) {
+            continue;
+        }
+        uint32_t nows[kShiftCopies];
+        uint32_t thens[kShiftCopies];
+        uint32_t n = 0;
+        uint32_t m = 0;
+        for (uint32_t k = static_cast<uint32_t>(i); k != kUnmatched && n < kShiftCopies; k = later[k]) {
+            nows[n++] = k;
+        }
+        for (uint32_t k = head[slot]; k != kUnmatched && m < kShiftCopies; k = next[k]) {
+            thens[m++] = k;
+        }
+        float spacing = 1e30f;
+        for (uint32_t a = 0; a < n; a++) {
+            for (uint32_t b = a + 1; b < n; b++) {
+                spacing = std::min(spacing, now_apart(runs[nows[a]], runs[nows[b]]));
+            }
+        }
+        auto place = [](const FrameRecord& record, const RecordedRun& run, float (&out)[3]) {
+            const Row* r = &record.rows[run.draw.matrix];
+            for (int a = 0; a < 3; a++) {
+                out[a] = r[a][3];
+            }
+            return std::isfinite(out[0]) && std::isfinite(out[1]) && std::isfinite(out[2]);
+        };
+        float found[3] = {};
+        if (spacing > 0.0f && shared_shift(
+                                  n, [&](uint32_t k, float (&out)[3]) { return place(g_record, runs[nows[k]], out); }, m,
+                                  [&](uint32_t k, float (&out)[3]) { return place(g_previous, before[thens[k]], out); }, kRunShiftShare * spacing, 3, found)) {
+            for (uint32_t k = 0; k < n; k++) {
+                g_run_shift[nows[k]] = {found[0], found[1], found[2]};
+            }
+        }
+    }
     uint32_t paired = 0;
     uint32_t rejected = 0;
+    static std::vector<uint8_t> settled;
+    settled.assign(runs.size(), 0);
+    static std::vector<Twin> twins;
+    twins.clear();
+    for (size_t i = 0; i < runs.size(); i++) {
+        uint64_t key = runs[i].draw.key;
+        size_t slot = key != 0 ? slot_of(key) : 0;
+        if (key == 0 || keys[slot] != key || last[slot] != i || later[i] == kUnmatched) {
+            continue;
+        }
+        std::array<uint32_t, kMostCopies> now_copies{};
+        std::array<uint32_t, kMostCopies> then_copies{};
+        uint32_t count = 0;
+        uint32_t then_count = 0;
+        for (uint32_t k = static_cast<uint32_t>(i); k != kUnmatched && count <= kMostCopies; k = later[k]) {
+            if (count < kMostCopies) {
+                now_copies[count] = k;
+            }
+            count++;
+        }
+        for (uint32_t k = head[slot]; k != kUnmatched && then_count <= kMostCopies; k = next[k]) {
+            if (then_count < kMostCopies) {
+                then_copies[then_count] = k;
+            }
+            then_count++;
+        }
+        if (count != then_count || count > kMostCopies) {
+            continue;
+        }
+        if (count == 2) {
+            twins.push_back({{now_copies[0], now_copies[1]}, {then_copies[0], then_copies[1]}});
+            settled[now_copies[0]] = 1;
+            settled[now_copies[1]] = 1;
+            head[slot] = kUnmatched;
+            continue;
+        }
+        std::array<uint32_t, kMostCopies> order{};
+        std::array<uint32_t, kMostCopies> best_order{};
+        for (uint32_t k = 0; k < count; k++) {
+            order[k] = k;
+        }
+        float best_total = -1.0f;
+        float drawn_total = 0.0f;
+        do {
+            float total = 0.0f;
+            for (uint32_t k = 0; k < count; k++) {
+                total += run_distance(before[then_copies[order[k]]], runs[now_copies[k]]);
+            }
+            if (best_total < 0.0f) {
+                drawn_total = total;
+            }
+            if (best_total < 0.0f || total < best_total) {
+                best_total = total;
+                best_order = order;
+            }
+        } while (std::next_permutation(order.begin(), order.begin() + count));
+        const Row* first_rows = &g_record.rows[runs[now_copies[0]].draw.matrix];
+        float away = std::sqrt(first_rows[0][3] * first_rows[0][3] + first_rows[1][3] * first_rows[1][3] + first_rows[2][3] * first_rows[2][3]);
+        float apart = 1e30f;
+        for (uint32_t a = 0; a < count; a++) {
+            for (uint32_t b = a + 1; b < count; b++) {
+                const Row* x = &g_record.rows[runs[now_copies[a]].draw.matrix];
+                const Row* y = &g_record.rows[runs[now_copies[b]].draw.matrix];
+                apart = std::min(apart, std::fabs(x[0][3] - y[0][3]) + std::fabs(x[1][3] - y[1][3]) + std::fabs(x[2][3] - y[2][3]));
+            }
+        }
+        bool keep_order = apart <= kTwinsApart * away && drawn_total - best_total <= std::min(kOrderSlack * away * static_cast<float>(count), kOrderShare * apart);
+        if (drawn_total > best_total) {
+            note_copy(" | %u copies %04x apart %.1f drawn %.1f best %.1f %s", count, static_cast<unsigned>(key & 0xFFFF), apart, drawn_total, best_total, keep_order ? "kept" : "reordered");
+        }
+        if (keep_order) {
+            for (uint32_t k = 0; k < count; k++) {
+                best_order[k] = k;
+            }
+        }
+        for (uint32_t k = 0; k < count; k++) {
+            RecordedRun& run = runs[now_copies[k]];
+            uint32_t then = then_copies[best_order[k]];
+            settled[now_copies[k]] = 1;
+            if (!same_object(before[then], run, copy_distance(before[then], run), kFarthestStep)) {
+                g_run_counts[4]++;
+                continue;
+            }
+            run.match = then;
+            paired++;
+            rejected += run_rejected(before[then], run);
+        }
+        head[slot] = kUnmatched;
+    }
+    pair_twins(twins.data(), twins.size(), runs, before, paired, rejected);
     for (size_t i = 0; i < runs.size(); i++) {
         RecordedRun& run = runs[i];
         uint64_t key = run.draw.key;
-        if (key == 0) {
+        if (key == 0 || settled[i]) {
             continue;
         }
         size_t slot = slot_of(key);
@@ -681,7 +1344,7 @@ void pair_runs() {
         run.match = *best;
         *best = next[*best];
         paired++;
-        rejected += matrix_change(&g_previous.rows[before[run.match].draw.matrix], &g_record.rows[run.draw.matrix]) == kOtherMatrix;
+        rejected += run_rejected(before[run.match], run);
     }
     static std::vector<uint8_t> used;
     static std::vector<uint32_t> left;
@@ -715,7 +1378,7 @@ void pair_runs() {
                 best_distance = distance;
             }
         }
-        if (best == left.size() || !same_object(before[left[best]], run, best_distance, kFarthestStep)) {
+        if (best == left.size() || !same_object(before[left[best]], run, copy_distance(before[left[best]], run), kFarthestStep)) {
             continue;
         }
         run.match = left[best];
@@ -723,12 +1386,138 @@ void pair_runs() {
         left.pop_back();
         paired++;
     }
+    static std::vector<uint8_t> viewed;
+    viewed.assign(runs.size(), 0);
+    for (size_t i = 0; i < runs.size(); i++) {
+        uint64_t key = runs[i].draw.key;
+        size_t slot = key != 0 ? slot_of(key) : 0;
+        if (key == 0 || keys[slot] != key || last[slot] != i || later[i] == kUnmatched || run_perspective(g_record, runs[i])) {
+            continue;
+        }
+        constexpr uint32_t kViewCopies = 32;
+        uint32_t nows[kViewCopies];
+        uint32_t thens[kViewCopies];
+        float now_m[kViewCopies][3][4];
+        float then_m[kViewCopies][3][4];
+        float then_inverse[kViewCopies][3][4];
+        uint32_t n = 0;
+        uint32_t m = 0;
+        uint32_t jumped = 0;
+        bool loaded = true;
+        for (uint32_t k = static_cast<uint32_t>(i); k != kUnmatched && n < kViewCopies && loaded; k = later[k]) {
+            jumped += runs[k].match != kUnmatched && run_rejected(before[runs[k].match], runs[k]);
+            loaded = load_matrix(&g_record.rows[runs[k].draw.matrix], now_m[n]);
+            nows[n++] = k;
+        }
+        for (uint32_t k = first_copy[slot]; k != kUnmatched && m < kViewCopies && loaded; k = next_copy[k]) {
+            loaded = load_matrix(&g_previous.rows[before[k].draw.matrix], then_m[m]) && invert_affine(then_m[m], then_inverse[m]);
+            thens[m++] = k;
+        }
+        if (!loaded || n < 3 || m < 3 || jumped * 2 <= n) {
+            continue;
+        }
+        auto support_of = [&](const float (&view)[3][4]) {
+            uint32_t support = 0;
+            for (uint32_t k = 0; k < n; k++) {
+                for (uint32_t l = 0; l < m; l++) {
+                    float motion[3][4];
+                    compose_affine(now_m[k], then_inverse[l], motion);
+                    if (close_motion(motion, view)) {
+                        support++;
+                        break;
+                    }
+                }
+            }
+            return support;
+        };
+        uint32_t best = 0;
+        float view[3][4] = {};
+        for (uint32_t anchor = 0; anchor < 2; anchor++) {
+            for (uint32_t l = 0; l < m; l++) {
+                float motion[3][4];
+                compose_affine(now_m[anchor], then_inverse[l], motion);
+                uint32_t support = support_of(motion);
+                if (support > best) {
+                    best = support;
+                    std::memcpy(view, motion, sizeof view);
+                }
+            }
+        }
+        if (best < 3 || best * 2 <= n) {
+            continue;
+        }
+        bool used[kViewCopies] = {};
+        for (uint32_t k = 0; k < n; k++) {
+            runs[nows[k]].match = kUnmatched;
+        }
+        for (uint32_t k = 0; k < n; k++) {
+            for (uint32_t l = 0; l < m; l++) {
+                float motion[3][4];
+                compose_affine(now_m[k], then_inverse[l], motion);
+                if (!used[l] && close_motion(motion, view)) {
+                    used[l] = true;
+                    runs[nows[k]].match = thens[l];
+                    viewed[nows[k]] = 1;
+                    break;
+                }
+            }
+        }
+        auto size_of = [](const float (&x)[3][4]) { return std::sqrt(x[0][0] * x[0][0] + x[1][0] * x[1][0] + x[2][0] * x[2][0]); };
+        for (uint32_t k = 0; k < n; k++) {
+            if (runs[nows[k]].match != kUnmatched) {
+                continue;
+            }
+            float size = size_of(now_m[k]);
+            float reach = 2.0f + 0.05f * std::sqrt(now_m[k][0][3] * now_m[k][0][3] + now_m[k][1][3] * now_m[k][1][3] + now_m[k][2][3] * now_m[k][2][3]);
+            uint32_t closest = kViewCopies;
+            for (uint32_t l = 0; l < m; l++) {
+                if (used[l] || std::fabs(size_of(then_m[l]) - size) > 0.05f * size) {
+                    continue;
+                }
+                float gap = 0.0f;
+                for (int r = 0; r < 3; r++) {
+                    float at = view[r][0] * then_m[l][0][3] + view[r][1] * then_m[l][1][3] + view[r][2] * then_m[l][2][3] + view[r][3];
+                    gap += (at - now_m[k][r][3]) * (at - now_m[k][r][3]);
+                }
+                if (std::sqrt(gap) < reach) {
+                    reach = std::sqrt(gap);
+                    closest = l;
+                }
+            }
+            if (closest < kViewCopies) {
+                used[closest] = true;
+                runs[nows[k]].match = thens[closest];
+                viewed[nows[k]] = 1;
+            }
+        }
+    }
+    g_run_sure.assign(runs.size(), 0);
+    for (size_t i = 0; i < runs.size(); i++) {
+        const RecordedRun& run = runs[i];
+        if (run.match == kUnmatched || run.draw.palette != kNoPalette || viewed[i]) {
+            continue;
+        }
+        float mine = run_distance(before[run.match], run);
+        float other = 1e30f;
+        uint32_t looked = 0;
+        for (uint32_t k = first_copy[slot_of(run.draw.key)]; k != kUnmatched; k = next_copy[k]) {
+            if (++looked > kCandidates) {
+                other = 0.0f;
+                break;
+            }
+            if (k != run.match) {
+                other = std::min(other, run_distance(before[k], run));
+            }
+        }
+        g_run_sure[i] = mine < kSurePairShare * other;
+    }
     g_run_cut = rejected > 8 && rejected * 3 > paired;
     if (g_pair_notes_wanted) {
         std::string& note = g_pair_notes[g_frame % g_pair_notes.size()];
         char part[160];
         std::snprintf(part, sizeof part, "frame %llu runs %zu paired %u far %u cut %d:", static_cast<unsigned long long>(g_frame), runs.size(), paired, rejected, g_run_cut);
         note = part;
+        note += g_copy_notes;
         for (size_t i = 0; i < runs.size() && note.size() < 6000; i++) {
             uint64_t key = runs[i].draw.key;
             size_t slot = key != 0 ? slot_of(key) : 0;
@@ -752,6 +1541,7 @@ void pair_runs() {
             note += part;
         }
     }
+    decide_turns();
     g_run_counts[0] += static_cast<uint32_t>(runs.size());
     g_run_counts[1] += paired;
     g_run_counts[2] += rejected;
@@ -780,10 +1570,43 @@ void adopt_run_camera() {
     }
 }
 
+struct PaletteBlend {
+    uint32_t before = kNoPalette;
+    bool turning = false;
+};
+
+std::unordered_map<uint32_t, PaletteBlend> g_palette_blends;
+uint64_t g_palette_blends_frame = ~0ull;
+
+const PaletteBlend* palette_blend(uint32_t palette) {
+    if (g_palette_blends_frame != g_frame) {
+        g_palette_blends_frame = g_frame;
+        g_palette_blends.clear();
+        for (size_t i = 0; i < g_record.runs.size(); i++) {
+            const RecordedRun& run = g_record.runs[i];
+            if (run.draw.palette == kNoPalette || run.match == kUnmatched) {
+                continue;
+            }
+            const RecordedRun& before = g_previous.runs[run.match];
+            if (before.draw.palette == kNoPalette || !same_shape(before.draw, run.draw, &g_previous.rows[before.draw.row], &g_record.rows[run.draw.row])) {
+                continue;
+            }
+            auto entry = g_palette_blends.try_emplace(run.draw.palette, PaletteBlend{before.draw.palette, false}).first;
+            if (entry->second.before == before.draw.palette) {
+                entry->second.turning = entry->second.turning || turns_with_camera(i, before, run);
+            }
+        }
+    }
+    auto found = g_palette_blends.find(palette);
+    return found == g_palette_blends.end() ? nullptr : &found->second;
+}
+
 bool replay_runs(const RecordedCommand& command, float t) {
     uint32_t palette_at = kNoPalette;
     uint32_t palette_now = kNoPalette;
     uint32_t palette_before = kNoPalette;
+    bool palette_turned = false;
+    static std::vector<Row> moved;
     for (size_t i = command.begin; i < command.end; i++) {
         const RecordedRun& run = g_record.runs[i];
         const Row* now = &g_record.rows[run.draw.row];
@@ -792,6 +1615,8 @@ bool replay_runs(const RecordedCommand& command, float t) {
         if (before && !same_shape(before->draw, run.draw, then, now)) {
             before = nullptr;
         }
+        bool turning = before && turns_with_camera(i, *before, run);
+        bool sure = i < g_run_sure.size() && g_run_sure[i];
         if (g_replay_rows.size() + run.draw.rows + kPaletteRows + kNormalRows > kRunRowBatch) {
             if (!send_replayed()) {
                 return false;
@@ -800,13 +1625,24 @@ bool replay_runs(const RecordedCommand& command, float t) {
         }
         if (run.draw.palette != kNoPalette) {
             uint32_t other = before ? before->draw.palette : kNoPalette;
-            if (palette_at == kNoPalette || palette_now != run.draw.palette || palette_before != other) {
+            bool palette_turning = turning;
+            if (const PaletteBlend* shared = palette_blend(run.draw.palette)) {
+                other = shared->before;
+                palette_turning = shared->turning;
+            }
+            if (palette_at == kNoPalette || palette_now != run.draw.palette || palette_before != other || palette_turned != palette_turning) {
                 palette_at = static_cast<uint32_t>(g_replay_rows.size());
                 palette_now = run.draw.palette;
                 palette_before = other;
+                palette_turned = palette_turning;
                 const Row* palette = &g_record.rows[run.draw.palette];
                 g_replay_rows.insert(g_replay_rows.end(), palette, palette + kPaletteRows + kNormalRows);
-                if (other != kNoPalette) {
+                if (other != kNoPalette && palette_turning) {
+                    moved.assign(&g_previous.rows[other], &g_previous.rows[other] + kPaletteRows + kNormalRows);
+                    move_palette(g_run_camera.move, moved.data());
+                    blend_palette(&g_replay_rows[palette_at], moved.data(), palette, t);
+                    move_palette(turn_at(t), &g_replay_rows[palette_at]);
+                } else if (other != kNoPalette) {
                     blend_palette(&g_replay_rows[palette_at], &g_previous.rows[other], palette, t);
                 }
             }
@@ -814,8 +1650,13 @@ bool replay_runs(const RecordedCommand& command, float t) {
         uint32_t at = static_cast<uint32_t>(g_replay_rows.size());
         g_replay_rows.insert(g_replay_rows.end(), now, now + run.draw.rows);
         Row* out = &g_replay_rows[at];
-        if (before) {
-            blend_run(out, then, now, t, run.draw.key);
+        if (turning) {
+            moved.assign(then, then + run.draw.rows);
+            move_run(g_run_camera.move, moved.data());
+            blend_run(out, moved.data(), now, t, run.draw.key, run.draw.palette != kNoPalette, sure);
+            move_run(turn_at(t), out);
+        } else if (before) {
+            blend_run(out, then, now, t, run.draw.key, run.draw.palette != kNoPalette, sure);
         }
         if (run.draw.palette != kNoPalette) {
             out[3][2] = static_cast<float>(static_cast<int>(palette_at) - static_cast<int>(at));
@@ -896,6 +1737,104 @@ void parallel_for(size_t count, const Body& body) {
     pool->done.wait(lock, [&] { return pool->working == 0; });
 }
 
+constexpr uint32_t kCopyCandidates = 8;
+
+float draw_gap(const RecordedDraw& before, const RecordedDraw& draw, const float (&move)[4] = {1.0f, 1.0f, 0.0f, 0.0f}) {
+    if (before.positions != draw.positions || draw.positions == 0) {
+        return 1e30f;
+    }
+    float gap = 0.0f;
+    uint32_t samples[3] = {0, draw.positions / 2, draw.positions - 1};
+    for (uint32_t i : samples) {
+        const std::array<float, 4>& a = g_previous.positions[before.first_position + i];
+        const std::array<float, 4>& b = g_record.positions[draw.first_position + i];
+        if (std::isnan(a[0]) || std::isnan(b[0]) || a[3] <= 0.0f || b[3] <= 0.0f) {
+            return 1e29f;
+        }
+        gap += std::fabs(a[0] / a[3] * move[0] + move[2] - b[0] / b[3]) + std::fabs(a[1] / a[3] * move[1] + move[3] - b[1] / b[3]);
+    }
+    return gap;
+}
+
+float point_gap(const RecordedDraw& before, const RecordedDraw& draw, const float (&move)[4]) {
+    float a[3];
+    float b[3];
+    if (before.positions == 0 || before.positions != draw.positions || !screen_point(g_previous.positions[before.first_position], a) ||
+        !screen_point(g_record.positions[draw.first_position], b)) {
+        return 1e30f;
+    }
+    return std::max(std::fabs(a[0] * move[0] + move[2] - b[0]), std::fabs(a[1] * move[1] + move[3] - b[1]));
+}
+
+bool follows_neighbor(const RecordedDraw& neighbor_before, const RecordedDraw& neighbor, const RecordedDraw& before, const RecordedDraw& draw) {
+    constexpr float kSlack = 2e-3f;
+    constexpr float kSpacingShare = 0.5f;
+    constexpr float kMostStep = 0.01f;
+    float a[3];
+    float b[3];
+    float c[3];
+    float e[3];
+    if (before.positions != draw.positions || draw.positions == 0 || neighbor_before.positions == 0 || neighbor.positions == 0 ||
+        !screen_point(g_previous.positions[neighbor_before.first_position], a) || !screen_point(g_record.positions[neighbor.first_position], b) ||
+        !screen_point(g_previous.positions[before.first_position], c) || !screen_point(g_record.positions[draw.first_position], e)) {
+        return false;
+    }
+    for (int k = 0; k < 2; k++) {
+        if (std::fabs(e[k] - c[k] - (b[k] - a[k])) > std::min(kMostStep, kSlack + kSpacingShare * std::fabs(e[k] - b[k]))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool order_move(const float (*now)[3], const float (*then)[3], uint32_t n, float (&move)[4]) {
+    constexpr double kFlat = 1e-6;
+    constexpr double kLeastScale = 0.5;
+    constexpr double kMostScale = 2.0;
+    double now_mean[2] = {};
+    double then_mean[2] = {};
+    for (uint32_t i = 0; i < n; i++) {
+        for (int a = 0; a < 2; a++) {
+            now_mean[a] += now[i][a] / static_cast<double>(n);
+            then_mean[a] += then[i][a] / static_cast<double>(n);
+        }
+    }
+    double spread[2] = {};
+    double along[2] = {};
+    for (uint32_t i = 0; i < n; i++) {
+        for (int a = 0; a < 2; a++) {
+            spread[a] += (then[i][a] - then_mean[a]) * (then[i][a] - then_mean[a]);
+            along[a] += (then[i][a] - then_mean[a]) * (now[i][a] - now_mean[a]);
+        }
+    }
+    bool flat[2] = {spread[0] < kFlat, spread[1] < kFlat};
+    if (flat[0] && flat[1]) {
+        return false;
+    }
+    double scale[2] = {flat[0] ? 0.0 : along[0] / spread[0], flat[1] ? 0.0 : along[1] / spread[1]};
+    scale[0] = flat[0] ? scale[1] : scale[0];
+    scale[1] = flat[1] ? scale[0] : scale[1];
+    constexpr double kUnevenScale = 0.1;
+    if (n < 3 && std::fabs(scale[0] - scale[1]) > kUnevenScale * std::fabs(scale[1])) {
+        return false;
+    }
+    for (int a = 0; a < 2; a++) {
+        if (!(scale[a] > kLeastScale && scale[a] < kMostScale)) {
+            return false;
+        }
+        move[a] = static_cast<float>(scale[a]);
+        move[2 + a] = static_cast<float>(now_mean[a] - scale[a] * then_mean[a]);
+    }
+    for (uint32_t i = 0; i < n; i++) {
+        for (int a = 0; a < 2; a++) {
+            if (std::fabs(then[i][a] * move[a] + move[2 + a] - now[i][a]) > kOnShift) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
 void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::vector<uint8_t>& taken, std::vector<uint8_t>& kind,
               uint32_t& moved_too_far) {
     static std::vector<std::pair<uint32_t, uint32_t>> candidates;
@@ -906,8 +1845,14 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
         uint32_t next = ~0u;
         uint32_t before = 0;
         uint32_t now = 0;
+        uint32_t first_now = ~0u;
+        bool looked = false;
+        uint32_t shift_count = 0;
+        float shifts[kShiftGroups][4] = {};
     };
     static std::vector<Slot> table;
+    static std::vector<uint32_t> next_now;
+    next_now.assign(g_record.draws.size(), ~0u);
     static std::vector<uint32_t> next_same;
     size_t size = 1;
     while (size < (g_previous.draws.size() + g_record.draws.size()) * 2) {
@@ -923,6 +1868,10 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
         return table[i];
     };
     next_same.assign(g_previous.draws.size(), ~0u);
+    static std::vector<uint8_t> claimed;
+    claimed.assign(g_previous.draws.size(), 0);
+    static std::vector<uint32_t> chosen;
+    chosen.assign(g_record.draws.size(), kUnmatched);
     for (size_t i = g_previous.draws.size(); i-- > 0;) {
         uint64_t value = g_previous.draws[i].*key;
         if (value == 0 || taken[i]) {
@@ -933,23 +1882,224 @@ void match_by(uint64_t RecordedDraw::*key, std::vector<uint32_t>& partner, std::
         entry.next = static_cast<uint32_t>(i);
         entry.before++;
     }
-    for (size_t d = 0; d < g_record.draws.size(); d++) {
+    for (size_t d = g_record.draws.size(); d-- > 0;) {
         if (partner[d] == kUnmatched && g_record.draws[d].*key != 0) {
-            slot(g_record.draws[d].*key).now++;
+            Slot& entry = slot(g_record.draws[d].*key);
+            entry.now++;
+            next_now[d] = entry.first_now;
+            entry.first_now = static_cast<uint32_t>(d);
         }
     }
+    auto copy_by_neighbors = [&](size_t d, uint32_t first) -> uint32_t {
+        constexpr size_t kLookBack = 16;
+        constexpr float kApart = 0.02f;
+        constexpr float kFits = 3e-3f;
+        constexpr float kClearShare = 3.0f;
+        const RecordedDraw& draw = g_record.draws[d];
+        float now[2][3];
+        float then[2][3];
+        uint32_t anchors = 0;
+        for (size_t k = d; k-- > 0 && d - k <= kLookBack && anchors < 2;) {
+            uint32_t q = partner[k] < kRejected ? partner[k] : chosen[k];
+            const RecordedDraw& other = g_record.draws[k];
+            if (kind[k] != kOnly || q >= g_previous.draws.size() || other.camera != draw.camera || other.positions == 0 || g_previous.draws[q].positions == 0 ||
+                !screen_point(g_record.positions[other.first_position], now[anchors]) || !screen_point(g_previous.positions[g_previous.draws[q].first_position], then[anchors])) {
+                continue;
+            }
+            anchors += anchors == 0 || std::hypot(now[1][0] - now[0][0], now[1][1] - now[0][1]) > kApart;
+        }
+        float spot[3];
+        if (anchors < 2 || draw.positions == 0 || !screen_point(g_record.positions[draw.first_position], spot)) {
+            return kUnmatched;
+        }
+        float span = std::hypot(then[1][0] - then[0][0], then[1][1] - then[0][1]);
+        float scale = std::hypot(now[1][0] - now[0][0], now[1][1] - now[0][1]) / span;
+        if (!(span > kApart) || !(scale > 0.5f && scale < 2.0f)) {
+            return kUnmatched;
+        }
+        float seen[2];
+        for (int a = 0; a < 2; a++) {
+            if (std::fabs(now[1][a] - now[0][a] - scale * (then[1][a] - then[0][a])) > kFits) {
+                return kUnmatched;
+            }
+            seen[a] = then[0][a] + (spot[a] - now[0][a]) / scale;
+        }
+        uint32_t best = kUnmatched;
+        float best_gap = 1e30f;
+        float second_gap = 1e30f;
+        uint32_t looked = 0;
+        for (uint32_t other = first; other != ~0u && looked < kOrderCopies; other = next_same[other]) {
+            float at[3];
+            if (claimed[other] || g_previous.draws[other].positions != draw.positions || !screen_point(g_previous.positions[g_previous.draws[other].first_position], at)) {
+                continue;
+            }
+            looked++;
+            float gap = std::max(std::fabs(at[0] - seen[0]), std::fabs(at[1] - seen[1]));
+            second_gap = gap < best_gap ? best_gap : std::min(second_gap, gap);
+            best = gap < best_gap ? other : best;
+            best_gap = std::min(best_gap, gap);
+        }
+        return best_gap <= kFits && second_gap > kClearShare * std::max(best_gap, kFits) ? best : kUnmatched;
+    };
     for (size_t d = 0; d < g_record.draws.size(); d++) {
         const RecordedDraw& draw = g_record.draws[d];
         if (partner[d] != kUnmatched || draw.*key == 0) {
             continue;
         }
         Slot& entry = slot(draw.*key);
+        while (entry.next != ~0u && claimed[entry.next]) {
+            entry.next = next_same[entry.next];
+        }
         uint32_t p = entry.next;
         if (p == ~0u) {
             continue;
         }
-        entry.next = next_same[p];
-        kind[d] = entry.before != entry.now ? kCountChanged : (entry.now == 1 ? kOnly : kSameCount);
+        if ((entry.before > 1 || entry.now > 1) && !entry.looked) {
+            entry.looked = true;
+            uint32_t nows[kOrderCopies];
+            uint32_t thens[kOrderCopies];
+            uint32_t n = 0;
+            uint32_t m = 0;
+            for (uint32_t other = entry.first_now; other != ~0u && n < kOrderCopies; other = next_now[other]) {
+                nows[n++] = other;
+            }
+            for (uint32_t other = p; other != ~0u && m < kOrderCopies; other = next_same[other]) {
+                if (!claimed[other]) {
+                    thens[m++] = other;
+                }
+            }
+            bool now_used[kOrderCopies] = {};
+            bool then_used[kOrderCopies] = {};
+            auto now_point = [&](uint32_t i, float (&out)[3]) {
+                return !now_used[i] && g_record.draws[nows[i]].positions != 0 && screen_point(g_record.positions[g_record.draws[nows[i]].first_position], out);
+            };
+            auto then_point = [&](uint32_t i, float (&out)[3]) {
+                return !then_used[i] && g_previous.draws[thens[i]].positions != 0 && screen_point(g_previous.positions[g_previous.draws[thens[i]].first_position], out);
+            };
+            auto pair_up = [&](float x, float y, float tolerance) {
+                bool any = false;
+                for (uint32_t i = 0; i < n; i++) {
+                    float a[3];
+                    if (!now_point(i, a)) {
+                        continue;
+                    }
+                    for (uint32_t j = 0; j < m; j++) {
+                        float b[3];
+                        if (then_point(j, b) && std::fabs(a[0] - b[0] - x) <= tolerance && std::fabs(a[1] - b[1] - y) <= tolerance) {
+                            now_used[i] = true;
+                            then_used[j] = true;
+                            any = true;
+                            break;
+                        }
+                    }
+                }
+                return any;
+            };
+            if (pair_up(0.0f, 0.0f, kStillCopy)) {
+                float* move = entry.shifts[entry.shift_count++];
+                move[0] = 1.0f;
+                move[1] = 1.0f;
+                move[2] = 0.0f;
+                move[3] = 0.0f;
+            }
+            bool ordered = false;
+            if (n == entry.now && m == entry.before) {
+                float now_at[kOrderCopies][3];
+                float then_at[kOrderCopies][3];
+                uint32_t rest_now = 0;
+                uint32_t rest_then = 0;
+                bool valid = true;
+                for (uint32_t i = 0; i < n && valid; i++) {
+                    valid = now_used[i] || now_point(i, now_at[rest_now++]);
+                }
+                for (uint32_t j = 0; j < m && valid; j++) {
+                    valid = then_used[j] || then_point(j, then_at[rest_then++]);
+                }
+                float (&move)[4] = entry.shifts[entry.shift_count];
+                if (valid && rest_now == 1 && rest_then == 1) {
+                    move[0] = 1.0f;
+                    move[1] = 1.0f;
+                    move[2] = now_at[0][0] - then_at[0][0];
+                    move[3] = now_at[0][1] - then_at[0][1];
+                    ordered = true;
+                } else {
+                    ordered = valid && rest_now >= 2 && rest_now == rest_then && order_move(now_at, then_at, rest_now, move);
+                }
+                entry.shift_count += ordered;
+            }
+            float found[3] = {};
+            while (!ordered && entry.shift_count < kShiftGroups && shared_shift(n, now_point, m, then_point, kSameShift, 2, found)) {
+                float* move = entry.shifts[entry.shift_count++];
+                move[0] = 1.0f;
+                move[1] = 1.0f;
+                move[2] = found[0];
+                move[3] = found[1];
+                pair_up(found[0], found[1], kSameShift);
+            }
+        }
+        auto shifted_gap = [&entry](const RecordedDraw& before, const RecordedDraw& now) {
+            if (entry.shift_count == 0) {
+                return draw_gap(before, now);
+            }
+            float best = 1e30f;
+            for (uint32_t c = 0; c < entry.shift_count; c++) {
+                best = std::min(best, draw_gap(before, now, entry.shifts[c]));
+            }
+            return best;
+        };
+        uint32_t follow = d > 0 && kind[d - 1] == kOnly ? (partner[d - 1] < kRejected ? partner[d - 1] : chosen[d - 1]) : kUnmatched;
+        bool follows = follow != kUnmatched && follow + 1 < g_previous.draws.size() && !claimed[follow + 1] && !taken[follow + 1] &&
+                       g_previous.draws[follow + 1].*key == draw.*key && follows_neighbor(g_previous.draws[follow], g_record.draws[d - 1], g_previous.draws[follow + 1], draw);
+        if (follows) {
+            p = follow + 1;
+        }
+        if (!follows && (entry.before > 1 || entry.now > 1)) {
+            uint32_t fitted = copy_by_neighbors(d, p);
+            follows = fitted != kUnmatched;
+            p = follows ? fitted : p;
+        }
+        if (!follows && (entry.before > 1 || entry.now > 1)) {
+            float best = shifted_gap(g_previous.draws[p], draw);
+            uint32_t looked = 1;
+            for (uint32_t other = next_same[p]; other != ~0u && looked < kCopyCandidates && best > 0.0f; other = next_same[other]) {
+                if (claimed[other]) {
+                    continue;
+                }
+                looked++;
+                float gap = shifted_gap(g_previous.draws[other], draw);
+                if (gap < best) {
+                    best = gap;
+                    p = other;
+                }
+            }
+        }
+        if (!follows && entry.now > 1) {
+            float mine = shifted_gap(g_previous.draws[p], draw);
+            bool closer = false;
+            uint32_t looked = 0;
+            for (uint32_t other = entry.first_now; other != ~0u && !closer && looked < kCopyCandidates; other = next_now[other]) {
+                if (other == d || partner[other] != kUnmatched) {
+                    continue;
+                }
+                looked++;
+                closer = shifted_gap(g_previous.draws[p], g_record.draws[other]) < mine;
+            }
+            if (closer) {
+                note_copy(" | free %04x left alone, gap %.3f", static_cast<unsigned>(draw.*key & 0xFFFF), mine);
+                continue;
+            }
+        }
+        if (p != entry.next) {
+            note_copy(" | free %04x took copy %u over %u, gap %.3f instead of %.3f", static_cast<unsigned>(draw.*key & 0xFFFF), p, entry.next, draw_gap(g_previous.draws[p], draw),
+                      draw_gap(g_previous.draws[entry.next], draw));
+        }
+        claimed[p] = 1;
+        chosen[d] = p;
+        bool on_shift = false;
+        for (uint32_t c = 0; c < entry.shift_count && !on_shift; c++) {
+            on_shift = point_gap(g_previous.draws[p], draw, entry.shifts[c]) <= kOnShift;
+        }
+        kind[d] = (entry.now == 1 && entry.before == 1) || on_shift || follows ? kOnly : entry.before != entry.now ? kCountChanged : kSameCount;
         const RecordedDraw& before = g_previous.draws[p];
         if (before.positions != draw.positions || draw.vertices == 0) {
             continue;
@@ -1093,17 +2243,35 @@ size_t camera_of(uint32_t id) {
 }
 
 bool near_camera_path(const RecordedDraw& draw, const RecordedDraw& before, const CameraMotion& camera) {
-    const std::array<float, 4>& a = g_previous.positions[before.first_position];
-    const std::array<float, 4>& b = g_record.positions[draw.first_position];
-    if (std::isnan(a[0]) || std::isnan(b[0])) {
+    if (before.positions != draw.positions || draw.positions == 0) {
         return false;
     }
-    float p[4];
-    for (int r = 0; r < 4; r++) {
-        p[r] = camera.back[r][0] * b[0] + camera.back[r][1] * b[1] + camera.back[r][2] * b[2] + camera.back[r][3] * b[3];
-    }
     constexpr float kNear = 0.05f;
-    return p[3] > 0.0f && a[3] > 0.0f && std::fabs(p[0] / p[3] - a[0] / a[3]) <= kNear && std::fabs(p[1] / p[3] - a[1] / a[3]) <= kNear;
+    constexpr float kFarCorner = 0.1f;
+    uint32_t samples[3] = {0, draw.positions / 2, draw.positions - 1};
+    for (uint32_t i : samples) {
+        const std::array<float, 4>& a = g_previous.positions[before.first_position + i];
+        const std::array<float, 4>& b = g_record.positions[draw.first_position + i];
+        if (std::isnan(a[0]) || std::isnan(b[0])) {
+            if (i == 0) {
+                return false;
+            }
+            continue;
+        }
+        float p[4];
+        for (int r = 0; r < 4; r++) {
+            p[r] = camera.back[r][0] * b[0] + camera.back[r][1] * b[1] + camera.back[r][2] * b[2] + camera.back[r][3] * b[3];
+        }
+        bool seen = p[3] > 0.0f && a[3] > 0.0f;
+        if (i == 0 && !seen) {
+            return false;
+        }
+        float reach = i == 0 ? kNear : kFarCorner;
+        if (seen && (std::fabs(p[0] / p[3] - a[0] / a[3]) > reach || std::fabs(p[1] / p[3] - a[1] / a[3]) > reach)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool camera_moves_sanely(const RecordedDraw& draw, const CameraMotion& camera, float least = 0.04f) {
@@ -1225,8 +2393,12 @@ void pair_frame() {
     uint32_t moved_too_far = 0;
     static std::vector<uint8_t> kind;
     kind.assign(g_record.draws.size(), kNoPair);
+    g_copy_notes.clear();
     match_by(&RecordedDraw::exact, partner, taken, kind, moved_too_far);
     match_by(&RecordedDraw::key, partner, taken, kind, moved_too_far);
+    if (g_pair_notes_wanted && !g_copy_notes.empty()) {
+        g_pair_notes[g_frame % g_pair_notes.size()] += g_copy_notes;
+    }
     find_cameras(partner, kind);
     adopt_run_camera();
     static bool forward[kMaxCameras];
@@ -1270,6 +2442,40 @@ void pair_frame() {
         }
     });
     follow_decals(partner, kind, column, target);
+    if (g_pair_notes_wanted) {
+        std::string& note = g_pair_notes[g_frame % g_pair_notes.size()];
+        char part[200];
+        for (size_t k = 0; k < kMaxCameras; k++) {
+            const CameraMotion& camera = g_cameras[k];
+            if (camera.known) {
+                std::snprintf(part, sizeof part, " | camera %zu id %u reach %.4f second %d moves %.4f %.4f", k, camera.id, camera.reach, camera.is_second, camera.back[0][3], camera.back[1][3]);
+                note += part;
+            }
+        }
+        for (size_t d = 0; d < partner.size() && note.size() < 14000; d++) {
+            const RecordedDraw& draw = g_record.draws[d];
+            if (draw.positions != 4) {
+                continue;
+            }
+            const std::array<float, 4>& b = g_record.positions[draw.first_position];
+            if (!(b[3] > 0.0f) || std::fabs(b[0] / b[3]) > 1.2f || std::fabs(b[1] / b[3]) > 1.2f) {
+                continue;
+            }
+            float ax = NAN;
+            float ay = NAN;
+            if (partner[d] < kRejected) {
+                const std::array<float, 4>& a = g_previous.positions[g_previous.draws[partner[d]].first_position];
+                ax = a[0] / a[3];
+                ay = a[1] / a[3];
+                if (ax == b[0] / b[3] && ay == b[1] / b[3]) {
+                    continue;
+                }
+            }
+            std::snprintf(part, sizeof part, " | quad %zu %04x cam %u kind %u partner %d column %u world %u moving %u at %.3f %.3f from %.3f %.3f", d, static_cast<unsigned>(draw.key & 0xFFFF),
+                          draw.camera, kind[d], partner[d] < kRejected ? static_cast<int>(partner[d]) : -1, column[d], g_world_camera[d], g_world_moving[d], b[0] / b[3], b[1] / b[3], ax, ay);
+            note += part;
+        }
+    }
     g_matches.clear();
     for (size_t d = 0; d < partner.size(); d++) {
         if (column[d] == kNoDraw) {
@@ -1301,6 +2507,27 @@ void motion_matrices(float t, float (&motion)[kMaxCameras][4][4]) {
             }
         }
     }
+}
+
+bool between_ends(const std::array<float, 4>& a, const std::array<float, 4>& b, const double (&p)[4]) {
+    constexpr double kSlack = 0.02;
+    if (!(a[3] > 0.0f) || !(b[3] > 0.0f)) {
+        return true;
+    }
+    if (!(p[3] > 0.0)) {
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        double from = a[i] / a[3];
+        double to = b[i] / b[3];
+        double room = 0.5 * std::fabs(to - from) + kSlack;
+        double at = p[i] / p[3];
+        if (!(at >= std::min(from, to) - room && at <= std::max(from, to) + room)) {
+            return false;
+        }
+    }
+    double room = 0.5 * std::fabs(b[3] - a[3]) + kSlack * std::max(a[3], b[3]);
+    return p[3] >= std::min(a[3], b[3]) - room && p[3] <= std::max(a[3], b[3]) + room;
 }
 
 void fill_moved(MovedVertex* moved, const std::vector<std::pair<uint32_t, uint32_t>>& matches, float t, const float (&motion)[kMaxCameras][4][4]) {
@@ -1339,10 +2566,15 @@ void fill_moved(MovedVertex* moved, const std::vector<std::pair<uint32_t, uint32
                     double seen = forward[r][0] * (*a)[0] + forward[r][1] * (*a)[1] + forward[r][2] * (*a)[2] + forward[r][3] * (*a)[3];
                     world[r] = seen + ((*b)[r] - seen) * t;
                 }
+                double out[4];
+                for (int r = 0; r < 4; r++) {
+                    out[r] = now[r][0] * world[0] + now[r][1] * world[1] + now[r][2] * world[2] + now[r][3] * world[3];
+                }
+                bool kept = between_ends(*a, *b, out);
                 moved[index].color[0] = kOwnColor;
                 moved[index].color[1] = kOwnColor;
                 for (int r = 0; r < 4; r++) {
-                    moved[index].position[r] = static_cast<float>(now[r][0] * world[0] + now[r][1] * world[1] + now[r][2] * world[2] + now[r][3] * world[3]);
+                    moved[index].position[r] = kept ? static_cast<float>(out[r]) : (*a)[r] + ((*b)[r] - (*a)[r]) * t;
                 }
             }
             written = draw.first_vertex + draw.vertices;

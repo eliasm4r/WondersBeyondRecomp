@@ -21,6 +21,9 @@
 #include "wp/keymap.h"
 #include "wp/padmap.h"
 #include "wp/play_time.h"
+#include "wp/ghosts.h"
+#include "wp/online.h"
+#include "wp/video.h"
 #include "wp/save_cloud.h"
 #include "wp/settings.h"
 #include "wp/ui_text.h"
@@ -51,7 +54,8 @@ struct Language {
 constexpr Language kLanguages[] = {{"auto", nullptr}, {"en", "English"},  {"de", "Deutsch"},   {"fr", "Français"},
                                    {"es", "Español"}, {"it", "Italiano"}, {"nl", "Nederlands"}};
 
-constexpr Language kInterfaceLanguages[] = {{"fr", "Français"}, {"en", "English"}, {"es", "Español"}, {"gl", "Galego"}};
+constexpr Language kInterfaceLanguages[] = {{"fr", "Français"}, {"en", "English"}, {"es", "Español"}, {"gl", "Galego"},
+                                            {"de", "Deutsch"},  {"it", "Italiano"}, {"nl", "Nederlands"}};
 
 constexpr int kMaxScale = 6;
 constexpr int kMaxPhoneScale = 3;
@@ -66,6 +70,7 @@ struct Slider {
 };
 
 constexpr Slider kSliders[] = {{"audio.volume", 0, 300, 5},
+                               {"online.volume", 0, 100, 5},
                                {"input.stick_deadzone", 10, 90, 5},
                                {"camera.mouse_speed", 10, 300, 10},
                                {"camera.stick_speed", 10, 300, 10},
@@ -77,7 +82,7 @@ constexpr Slider kSliders[] = {{"audio.volume", 0, 300, 5},
                                {color::kSaturation.key, color::kSaturation.low, color::kSaturation.high, 5},
                                {color::kGamma.key, color::kGamma.low, color::kGamma.high, 5}};
 
-constexpr const char* kTabLabels[kTabCount] = {"tab.screen", "tab.game", "tab.sound", "tab.controls", "tab.language", "tab.advanced", "tab.cheats", "tab.saves"};
+constexpr const char* kTabLabels[kTabCount] = {"tab.screen", "tab.game", "tab.sound", "tab.controls", "tab.language", "tab.advanced", "tab.cheats", "tab.saves", "tab.online"};
 
 constexpr const char* kDevice = "controls.device";
 constexpr const char* kPlayTime = "stats.play_time";
@@ -223,6 +228,191 @@ bool cloud_action(const std::string& key, Action action) {
         cloud::keep_other();
     } else if (key == kCloudOff) {
         cloud::disconnect();
+    } else {
+        return false;
+    }
+    return true;
+}
+
+constexpr const char* kOnlineStatus = "online.status";
+constexpr const char* kOnlineName = "online.name";
+constexpr const char* kOnlineAddress = "online.address";
+constexpr const char* kOnlineCode = "online.code";
+constexpr const char* kOnlineLocal = "online.local";
+constexpr const char* kOnlineHost = "online.host";
+constexpr const char* kOnlineJoin = "online.join";
+constexpr const char* kOnlineLeave = "online.leave";
+constexpr const char* kOnlineCopy = "online.copy";
+constexpr const char* kOnlinePlayers = "online.players";
+constexpr const char* kOnlineNames = "online.names";
+constexpr const char* kOnlineVolume = "online.volume";
+constexpr const char* kOnlineColor = "online.color";
+constexpr size_t kNameLength = 12;
+constexpr size_t kAddressLength = 15;
+
+const char* g_field = nullptr;
+std::string g_field_text;
+size_t g_field_letter = 0;
+bool g_field_picking = false;
+std::string g_copied_code;
+
+void close_field();
+
+const char* field_letters() {
+    return g_field == kOnlineAddress ? "0123456789ABCDEFGHJKMNPQRSTVWXYZ." : "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+}
+
+size_t field_limit() {
+    return g_field == kOnlineAddress ? kAddressLength : kNameLength;
+}
+
+std::vector<std::string> online_keys() {
+    std::vector<std::string> keys = {kOnlineStatus};
+    if (online::running()) {
+        if (g_field) {
+            close_field();
+        }
+        if (online::state() != online::State::Joined && !online::room_code().empty()) {
+            keys.push_back(kOnlineCode);
+            keys.push_back(kOnlineCopy);
+        }
+        if (online::state() == online::State::Hosting) {
+            keys.push_back(kOnlineLocal);
+        }
+        keys.push_back(kOnlinePlayers);
+        keys.push_back(kOnlineLeave);
+    } else {
+        keys.insert(keys.end(), {kOnlineName, kOnlineAddress, kOnlineHost, kOnlineJoin});
+    }
+    keys.push_back(kOnlineColor);
+    keys.push_back(kOnlineNames);
+    keys.push_back(kOnlineVolume);
+    return keys;
+}
+
+std::string online_status_text() {
+    size_t others = online::others();
+    switch (online::state()) {
+    case online::State::Off:
+        return ui::label("online.state.off");
+    case online::State::Connecting:
+        return ui::label("online.state.connecting");
+    case online::State::Failed:
+        switch (online::problem()) {
+        case online::Problem::NoInternet:
+            return ui::label("online.state.no_internet");
+        case online::Problem::NoRoom:
+            return ui::label("online.state.no_room");
+        case online::Problem::Full:
+            return ui::label("online.state.full");
+        case online::Problem::Blocked:
+            return ui::label("online.state.blocked");
+        case online::Problem::Version:
+            return std::string(ui::label("online.state.version")) + " (" + online::other_version() + ")";
+        case online::Problem::HostLeft:
+            return ui::label("online.state.host_left");
+        case online::Problem::Lost:
+            return ui::label("online.state.lost");
+        default:
+            return ui::label("online.state.failed");
+        }
+    case online::State::Hosting:
+        if (others == 0) {
+            return ui::label(online::room_code().empty() ? "online.state.local_only" : "online.state.waiting");
+        }
+        break;
+    case online::State::Joined:
+        if (online::reconnecting()) {
+            return ui::label("online.state.reconnecting");
+        }
+        if (others == 0) {
+            return ui::label("online.state.searching");
+        }
+        break;
+    }
+    return std::to_string(others + 1) + " " + ui::label("online.state.players");
+}
+
+std::string field_text() {
+    std::string shown = g_field_text;
+    if (shown.size() < field_limit() && g_field_picking) {
+        shown.push_back(field_letters()[g_field_letter]);
+    }
+    return shown + "_";
+}
+
+void close_field() {
+    g_field = nullptr;
+    g_field_picking = false;
+    g_field_text.clear();
+}
+
+void add_field_character(char character) {
+    if (g_field_text.size() < field_limit()) {
+        g_field_text.push_back(character);
+    }
+}
+
+void commit_field() {
+    if (g_field == kOnlineAddress && !online::valid_address(g_field_text) && !online::valid_code(online::clean_code(g_field_text))) {
+        return;
+    }
+    if (!g_field_text.empty()) {
+        settings::store(g_field, g_field_text);
+    }
+    close_field();
+}
+
+void leave_field() {
+    commit_field();
+    if (g_field) {
+        close_field();
+    }
+}
+
+bool online_action(const std::string& key, Action action) {
+    if (g_field && key == g_field) {
+        if (action == Action::Previous || action == Action::Next) {
+            size_t letters = std::strlen(field_letters());
+            if (g_field_picking) {
+                g_field_letter = (g_field_letter + (action == Action::Next ? 1 : letters - 1)) % letters;
+            }
+            g_field_picking = true;
+        } else if (g_field_picking) {
+            add_field_character(field_letters()[g_field_letter]);
+        } else {
+            g_keyboard_wanted = true;
+        }
+        return true;
+    }
+    if (action != Action::Accept) {
+        return false;
+    }
+    if (key == kOnlineName || key == kOnlineAddress) {
+        close_field();
+        g_field = key == kOnlineName ? kOnlineName : kOnlineAddress;
+        g_field_text = g_field == kOnlineName ? settings::text(g_field, nullptr) : "";
+        g_field_letter = 0;
+        g_keyboard_wanted = true;
+    } else if (key == kOnlineHost) {
+        online::host(settings::text(kOnlineName, nullptr));
+    } else if (key == kOnlineJoin) {
+        std::string target = settings::text(kOnlineAddress, nullptr);
+        if (target.empty()) {
+            g_field = kOnlineAddress;
+            g_field_text.clear();
+            g_field_letter = 0;
+            g_keyboard_wanted = true;
+        } else {
+            online::join(target, settings::text(kOnlineName, nullptr));
+        }
+    } else if (key == kOnlineLeave) {
+        online::leave();
+    } else if (key == kOnlineCopy) {
+        g_copied_code = online::room_code();
+        video::set_clipboard(g_copied_code);
+    } else if (key == kOnlinePlayers) {
+        ghosts::toggle_list();
     } else {
         return false;
     }
@@ -398,6 +588,8 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
         keys.push_back("saves.backups");
         return keys;
     }
+    case 8:
+        return online_keys();
     default:
         return {};
     }
@@ -405,14 +597,12 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
 
 Kind kind(const std::string& key) {
     if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kHdTextures || key == kFlyCamera || key == kCloudCreate || key == kCloudEnter ||
-        key == kCloudAdd || key == kCloudErase || key == kCloudCancel || key == kCloudKeepHere || key == kCloudKeepOther || key == kCloudOff) {
+        key == kCloudAdd || key == kCloudErase || key == kCloudCancel || key == kCloudKeepHere || key == kCloudKeepOther || key == kCloudOff || key == kOnlineName ||
+        key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
     }
-    if (key == kPlayTime || key == kUpdate || key == kCloudStatus) {
+    if (key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
         return Kind::Info;
-    }
-    if (key == kCloudCode) {
-        return Kind::Choice;
     }
     if (starts_with(key, "keys.")) {
         return Kind::Key;
@@ -423,12 +613,15 @@ Kind kind(const std::string& key) {
     if (slider_of(key)) {
         return Kind::Slider;
     }
+    if (key == kOnlineColor) {
+        return Kind::Swatches;
+    }
     std::vector<std::string> options = choices(key);
     return options.size() == 2 && options[0] == "0" && options[1] == "1" ? Kind::Toggle : Kind::Choice;
 }
 
 bool live(const std::string& key) {
-    if (starts_with(key, "keys.") || starts_with(key, "pad.")) {
+    if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.")) {
         return true;
     }
     for (const char* entry : kLiveKeys) {
@@ -507,6 +700,9 @@ std::vector<std::string> choices(const std::string& key) {
     if (key == "overlay.corner") {
         return {"top_left", "top_right", "bottom_left", "bottom_right"};
     }
+    if (key == "online.color") {
+        return std::vector<std::string>(std::begin(online::kColorNames), std::end(online::kColorNames));
+    }
     if (key == kDevice) {
         return std::vector<std::string>(std::begin(kDeviceNames), std::end(kDeviceNames));
     }
@@ -521,7 +717,11 @@ std::vector<std::string> choices(const std::string& key) {
         return values;
     }
     if (key == "system.interface_language") {
-        return {"fr", "en", "es", "gl"};
+        std::vector<std::string> codes;
+        for (const Language& language : kInterfaceLanguages) {
+            codes.push_back(language.code);
+        }
+        return codes;
     }
     if (key == "system.language") {
         std::vector<std::string> codes;
@@ -571,8 +771,8 @@ std::string shown_value(const std::string& key, const std::string& value) {
     if (key == "game.text_speed") {
         return value == "1" ? ui::label("menu.text_speed.original") : value == "0" ? ui::label("menu.text_speed.instant") : value + "x";
     }
-    if (key == "overlay.level" || key == "overlay.corner" || key == kDevice) {
-        std::string prefix = key == "overlay.level" ? "menu.level." : key == "overlay.corner" ? "menu.corner." : "menu.device.";
+    if (key == "overlay.level" || key == "overlay.corner" || key == kDevice || key == "online.color") {
+        std::string prefix = key == "overlay.level" ? "menu.level." : key == "overlay.corner" ? "menu.corner." : key == "online.color" ? "menu.color." : "menu.device.";
         return ui::label((prefix + value).c_str());
     }
     if (key == kPlayTime) {
@@ -632,6 +832,16 @@ std::string step_value(const std::string& key, const std::string& value, int ste
     }
     if (slider_of(key)) {
         return list[static_cast<size_t>(std::clamp(index + step, 0, count - 1))];
+    }
+    if (key == kOnlineColor) {
+        uint32_t taken = online::colors_taken();
+        for (int tries = 0; tries < count; tries++) {
+            index = ((index + step) % count + count) % count;
+            if (!((taken >> index) & 1u)) {
+                return list[static_cast<size_t>(index)];
+            }
+        }
+        return value;
     }
     index = ((index + step) % count + count) % count;
     return list[static_cast<size_t>(index)];
@@ -726,6 +936,29 @@ std::vector<Row> Menu::rows() const {
             row.value = play_time::format(play_time::seconds(), ui::language());
         } else if (key == kUpdate) {
             row.value = update_text();
+        } else if (key == kOnlineStatus) {
+            row.value = online_status_text();
+        } else if (key == kOnlineCode) {
+            row.value = online::room_code();
+        } else if (key == kOnlineLocal) {
+            row.value = online::local_address();
+        } else if (g_field && key == g_field) {
+            row.value = field_text();
+        } else if (key == kOnlineName || key == kOnlineAddress) {
+            row.value = settings::text(key.c_str(), nullptr);
+            if (row.value.empty()) {
+                row.value = ui::label("saves.cloud.do_enter");
+            }
+        } else if (key == kOnlineHost) {
+            row.value = ui::label("online.do_host");
+        } else if (key == kOnlineJoin) {
+            row.value = ui::label("online.do_join");
+        } else if (key == kOnlineLeave) {
+            row.value = ui::label("online.do_leave");
+        } else if (key == kOnlineCopy) {
+            row.value = ui::label(!g_copied_code.empty() && g_copied_code == online::room_code() ? "online.do_copied" : "online.do_copy");
+        } else if (key == kOnlinePlayers) {
+            row.value = ui::label(ghosts::list_open() ? "online.do_hide" : "online.do_show");
         } else if (key == kCloudStatus) {
             row.value = cloud_status_text();
         } else if (key == kCloudCode) {
@@ -754,6 +987,15 @@ std::vector<Row> Menu::rows() const {
             std::string value = settings::text(key.c_str(), nullptr);
             row.value = shown_value(key, value);
             row.on = row.kind == Kind::Toggle && enabled_text(value);
+            if (row.kind == Kind::Swatches) {
+                row.swatches_taken = online::colors_taken();
+                for (uint32_t i = 0; i < std::size(online::kColorNames); i++) {
+                    row.swatches.push_back(online::color_value(i));
+                    if (value == online::kColorNames[i]) {
+                        row.swatch = static_cast<int>(i);
+                    }
+                }
+            }
             if (const Slider* slider = slider_of(key)) {
                 row.fraction = std::clamp((std::atoi(value.c_str()) - slider->low) / static_cast<double>(slider->high - slider->low), 0.0, 1.0);
             }
@@ -802,6 +1044,23 @@ std::string Menu::set_toggle(size_t row, bool on) {
     return key;
 }
 
+std::string Menu::set_swatch(size_t row, double fraction) {
+    std::vector<std::string> list = keys();
+    if (row >= list.size() || kind(list[row]) != Kind::Swatches) {
+        return "";
+    }
+    size_t count = std::size(online::kColorNames);
+    size_t index = std::min(count - 1, static_cast<size_t>(std::clamp(fraction, 0.0, 1.0) * static_cast<double>(count)));
+    if ((online::colors_taken() >> index) & 1u) {
+        return "";
+    }
+    if (settings::text(list[row].c_str(), nullptr) == online::kColorNames[index]) {
+        return "";
+    }
+    settings::store(list[row].c_str(), online::kColorNames[index]);
+    return list[row];
+}
+
 std::string Menu::set_fraction(size_t row, double fraction) {
     std::vector<std::string> keys = this->keys();
     const Slider* slider = row < keys.size() ? slider_of(keys[row]) : nullptr;
@@ -834,9 +1093,24 @@ std::string Menu::handle(Action action) {
         update::open_page();
         return "";
     }
-    if (changes_value && starts_with(key, "saves.cloud_") && cloud_action(key, action)) {
+    if (g_field && action == Action::Close) {
+        if (g_field_text.empty()) {
+            close_field();
+        } else {
+            g_field_text.pop_back();
+        }
+        return "";
+    }
+    if (g_field && key != g_field) {
+        leave_field();
+    } else if (g_field && (action == Action::Up || action == Action::Down || action == Action::TabPrevious || action == Action::TabNext)) {
+        leave_field();
+    }
+    bool field_was_open = g_field != nullptr;
+    if (changes_value && ((starts_with(key, "saves.cloud_") && cloud_action(key, action)) || (starts_with(key, "online.") && online_action(key, action)))) {
         std::vector<std::string> updated = this->keys();
-        selection_ = std::min(selection_, updated.size() - 1);
+        auto opened = g_field ? std::find(updated.begin(), updated.end(), g_field) : updated.end();
+        selection_ = !field_was_open && opened != updated.end() ? static_cast<size_t>(opened - updated.begin()) : std::min(selection_, updated.size() - 1);
         keep_visible();
         return "";
     }
@@ -898,7 +1172,7 @@ std::string Menu::handle(Action action) {
         [[fallthrough]];
     case Action::Previous:
     case Action::Next: {
-        if (type != Kind::Choice && type != Kind::Slider && !(type == Kind::Toggle && action == Action::Accept)) {
+        if (type != Kind::Choice && type != Kind::Slider && type != Kind::Swatches && !(type == Kind::Toggle && action == Action::Accept)) {
             return "";
         }
         std::string current = settings::text(key.c_str(), nullptr);
@@ -914,6 +1188,20 @@ std::string Menu::handle(Action action) {
 }
 
 bool type_code(const char* text) {
+    if (g_field && text) {
+        for (; *text; text++) {
+            char character = *text;
+            if (g_field == kOnlineAddress) {
+                character = static_cast<char>(std::toupper(static_cast<unsigned char>(character)));
+                character = character == 'O' ? '0' : (character == 'I' || character == 'L') ? '1' : character;
+            }
+            if (character != 0 && std::strchr(field_letters(), character)) {
+                g_field_picking = false;
+                add_field_character(character);
+            }
+        }
+        return true;
+    }
     if (!g_code_entry || !text) {
         return false;
     }
@@ -927,8 +1215,30 @@ bool type_code(const char* text) {
     return true;
 }
 
+bool name_field_open() {
+    return g_field == kOnlineName;
+}
+
+bool text_field_open() {
+    return g_field != nullptr || g_code_entry;
+}
+
 bool code_entry_open() {
-    return g_code_entry;
+    return g_code_entry || g_field;
+}
+
+void paste_text(const std::string& text) {
+    if (g_field) {
+        g_field_text.clear();
+        g_field_picking = false;
+    }
+    type_code(text.c_str());
+}
+
+void cancel_text_field() {
+    if (g_field) {
+        close_field();
+    }
 }
 
 bool take_keyboard_request() {
@@ -938,6 +1248,30 @@ bool take_keyboard_request() {
 }
 
 bool code_entry_key(unsigned key) {
+    if (g_field) {
+        if (key == 0x08) {
+            if (!g_field_text.empty()) {
+                g_field_text.pop_back();
+            }
+        } else if (key == 0x1B) {
+            close_field();
+        } else if (key == 0x0D) {
+            commit_field();
+        } else if (key == 0x6E || key == 0xBC || key == 0xBE) {
+            type_code(".");
+        } else if (key >= 0x60 && key <= 0x69) {
+            const char digit[2] = {static_cast<char>('0' + (key - 0x60)), 0};
+            type_code(digit);
+        } else if ((key >= '0' && key <= '9') || (key >= 'A' && key <= 'Z')) {
+            if (g_field != kOnlineName) {
+                const char letter[2] = {static_cast<char>(key), 0};
+                type_code(letter);
+            }
+        } else if (key != 0x20 && key != 0x25 && key != 0x27) {
+            return false;
+        }
+        return true;
+    }
     if (!g_code_entry) {
         return false;
     }
@@ -951,7 +1285,7 @@ bool code_entry_key(unsigned key) {
         close_code_entry();
         return true;
     }
-    if (key == 0x20) {
+    if (key == 0x20 || key == 0x25 || key == 0x27) {
         return true;
     }
     if (key >= 0x60 && key <= 0x69) {
@@ -1014,7 +1348,7 @@ Rect place(int client_width, int client_height, int width, int height) {
 Rect tab_rect(const Layout& layout, size_t tab) {
     Rect result;
     result.x = layout.padding;
-    result.y = layout.padding + layout.title_height + static_cast<int>(tab) * (layout.tab_height + layout.unit / 3);
+    result.y = layout.padding + layout.title_height + static_cast<int>(tab) * (layout.tab_height + layout.unit / 8);
     result.width = layout.tabs_width;
     result.height = layout.tab_height;
     return result;

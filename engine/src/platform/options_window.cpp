@@ -7,6 +7,7 @@
 #include <vector>
 
 #include "wp/cloud_sync.h"
+#include "wp/online.h"
 #include "wp/game.h"
 #include "wp/gamepad.h"
 #include "wp/hd_textures.h"
@@ -158,7 +159,7 @@ std::string menu_key(void* window, unsigned key, bool repeat) {
         }
         return capture(window, name);
     }
-    if (key != kKeyUp && key != kKeyDown && key != kKeyLeft && key != kKeyRight && code_entry_key(key)) {
+    if (key != kKeyUp && key != kKeyDown && ((key != kKeyLeft && key != kKeyRight) || text_field_open()) && code_entry_key(key)) {
         sync(window);
         return "";
     }
@@ -207,6 +208,7 @@ std::string menu_click(void* window, int x, int y, bool right) {
         return capture(window, right ? "MouseRight" : "MouseLeft");
     }
     if (right) {
+        cancel_text_field();
         return act(window, Action::Close);
     }
     Layout frame;
@@ -216,6 +218,7 @@ std::string menu_click(void* window, int x, int y, bool right) {
         return "";
     }
     if (target.part == Part::Close) {
+        cancel_text_field();
         return act(window, Action::Close);
     }
     if (target.part == Part::Tab) {
@@ -240,6 +243,14 @@ std::string menu_click(void* window, int x, int y, bool right) {
     if (target.part == Part::Label) {
         sync(window);
         return "";
+    }
+    if (type == Kind::Info) {
+        return act(window, Action::Accept);
+    }
+    if (type == Kind::Swatches) {
+        std::string changed = g_menu.set_swatch(row, control_fraction(frame, placed, row - g_menu.scroll(), x));
+        sync(window);
+        return changed;
     }
     if (type == Kind::Toggle) {
         std::string changed = g_menu.set_toggle(row, control_fraction(frame, placed, row - g_menu.scroll(), x) < 0.5);
@@ -285,8 +296,13 @@ std::string poll_gamepads(void* window) {
     static Repeat repeat(kRepeating, kRepeatDelay, kRepeatInterval);
     static hd_textures::Progress shown;
     static uint64_t cloud_shown = 0;
+    static uint64_t online_shown = 0;
     if (g_menu.open() && cloud::version() != cloud_shown) {
         cloud_shown = cloud::version();
+        sync(window);
+    }
+    if (g_menu.open() && online::version() != online_shown) {
+        online_shown = online::version();
         sync(window);
     }
     hd_textures::Progress job = hd_textures::progress();
