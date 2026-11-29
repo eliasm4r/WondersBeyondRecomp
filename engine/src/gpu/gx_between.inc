@@ -1391,7 +1391,7 @@ void pair_runs() {
     for (size_t i = 0; i < runs.size(); i++) {
         uint64_t key = runs[i].draw.key;
         size_t slot = key != 0 ? slot_of(key) : 0;
-        if (key == 0 || keys[slot] != key || last[slot] != i || later[i] == kUnmatched) {
+        if (key == 0 || keys[slot] != key || last[slot] != i || later[i] == kUnmatched || run_perspective(g_record, runs[i])) {
             continue;
         }
         constexpr uint32_t kViewCopies = 32;

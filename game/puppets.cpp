@@ -192,6 +192,7 @@ struct Puppet {
     std::array<float, 3> base{};
     std::array<float, 3> pending_base{};
     std::array<float, 3> base_written{};
+    float body_height = 0.0f;
     bool base_known = false;
     int unstepped = 0;
     int off_logged = 0;
@@ -586,9 +587,10 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         distance += i == 1 ? 0.0f : gap * gap;
     }
     distance = std::sqrt(distance);
+    puppet.body_height = puppet.base_known ? puppet.base[1] : shown.position[1] + kGroundLift;
     for (uint32_t i = 0; i < 3; i++) {
         puppet.position[i] = shown.position[i];
-        wrf32(position + 4 * i, puppet.position[i] + (i == 1 ? kGroundLift : 0.0f));
+        wrf32(position + 4 * i, i == 1 ? puppet.body_height : puppet.position[i]);
         wrf32(rotation + 4 * i, shown.rotation[i]);
     }
     if (++puppet.age % kReportEvery == 1) {
@@ -654,7 +656,7 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         if (puppet.base_known) {
             puppet.wanted = shown.position;
             for (uint32_t r = 0; r < 3; r++) {
-                bool follows = std::fabs(puppet.base[r] - puppet.base_written[r]) <= kFollowSlack;
+                bool follows = r != 1 && std::fabs(puppet.base[r] - puppet.base_written[r]) <= kFollowSlack;
                 puppet.seen_local[r] = follows ? puppet.base_written[r] - puppet.base[r] : shown.position[r] - puppet.base[r];
                 wrf32(model_object + kLocalMatrix + 4 * (4 * r + 3), puppet.seen_local[r]);
             }
@@ -976,7 +978,7 @@ void puppets_visibility_step(Cpu& c, HleFunction original) {
             puppet.stepped = true;
             if (puppet.drawn_at != 0) {
                 for (uint32_t i = 0; i < 3; i++) {
-                    wrf32(puppet.drawn_at + 4 * i, puppet.position[i] + (i == 1 ? kGroundLift : 0.0f));
+                    wrf32(puppet.drawn_at + 4 * i, i == 1 ? puppet.body_height : puppet.position[i]);
                 }
             }
             if (puppet.base_known && puppet.model_object != 0) {
