@@ -2386,6 +2386,27 @@ void motion_matrices(float t, float (&motion)[kMaxCameras][4][4]) {
     }
 }
 
+bool between_ends(const std::array<float, 4>& a, const std::array<float, 4>& b, const double (&p)[4]) {
+    constexpr double kSlack = 0.02;
+    if (!(a[3] > 0.0f) || !(b[3] > 0.0f)) {
+        return true;
+    }
+    if (!(p[3] > 0.0)) {
+        return false;
+    }
+    for (int i = 0; i < 2; i++) {
+        double from = a[i] / a[3];
+        double to = b[i] / b[3];
+        double room = 0.5 * std::fabs(to - from) + kSlack;
+        double at = p[i] / p[3];
+        if (!(at >= std::min(from, to) - room && at <= std::max(from, to) + room)) {
+            return false;
+        }
+    }
+    double room = 0.5 * std::fabs(b[3] - a[3]) + kSlack * std::max(a[3], b[3]);
+    return p[3] >= std::min(a[3], b[3]) - room && p[3] <= std::max(a[3], b[3]) + room;
+}
+
 void fill_moved(MovedVertex* moved, const std::vector<std::pair<uint32_t, uint32_t>>& matches, float t, const float (&motion)[kMaxCameras][4][4]) {
     size_t written = 0;
     for (const auto& [d, p] : matches) {
@@ -2422,10 +2443,15 @@ void fill_moved(MovedVertex* moved, const std::vector<std::pair<uint32_t, uint32
                     double seen = forward[r][0] * (*a)[0] + forward[r][1] * (*a)[1] + forward[r][2] * (*a)[2] + forward[r][3] * (*a)[3];
                     world[r] = seen + ((*b)[r] - seen) * t;
                 }
+                double out[4];
+                for (int r = 0; r < 4; r++) {
+                    out[r] = now[r][0] * world[0] + now[r][1] * world[1] + now[r][2] * world[2] + now[r][3] * world[3];
+                }
+                bool kept = between_ends(*a, *b, out);
                 moved[index].color[0] = kOwnColor;
                 moved[index].color[1] = kOwnColor;
                 for (int r = 0; r < 4; r++) {
-                    moved[index].position[r] = static_cast<float>(now[r][0] * world[0] + now[r][1] * world[1] + now[r][2] * world[2] + now[r][3] * world[3]);
+                    moved[index].position[r] = kept ? static_cast<float>(out[r]) : (*a)[r] + ((*b)[r] - (*a)[r]) * t;
                 }
             }
             written = draw.first_vertex + draw.vertices;
