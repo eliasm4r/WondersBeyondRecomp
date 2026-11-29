@@ -492,15 +492,23 @@ void test_achievement_rules() {
     slots[4 * 4 + 3] = 10;
     slots[4 * 5 + 3] = 11;
     auto has = [&](const char* name) {
-        for (const char* earned : wp::game::earned_achievements(save.data(), slots.data(), groups.data())) {
-            if (std::strcmp(earned, name) == 0) {
-                return true;
+        for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
+            if (std::strcmp(state.name, name) == 0) {
+                return state.earned;
             }
         }
         return false;
     };
+    auto none = [&]() {
+        for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
+            if (state.earned) {
+                return false;
+            }
+        }
+        return true;
+    };
     save[1] = 90;
-    CHECK(wp::game::earned_achievements(save.data(), slots.data(), groups.data()).empty());
+    CHECK(none());
     save[0] = 0x04;
     save[1] = 0xba;
     CHECK(has("story_start") && has("hero_oshawott") && !has("boss_1"));
@@ -2372,7 +2380,7 @@ void test_options_menu() {
         }
     }
     wp::ui::set_language(wp::ui::Language::English);
-    CHECK(wp::options::kTabCount == 9);
+    CHECK(wp::options::kTabCount == 10);
     CHECK(std::strcmp(wp::ui::label("tab.screen", wp::ui::Language::French), "Écran") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.advanced", wp::ui::Language::English), "Advanced") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.controls", wp::ui::Language::Galician), "Controls") != 0);

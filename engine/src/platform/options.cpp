@@ -9,6 +9,7 @@
 #include <mutex>
 #include <utility>
 
+#include "wp/achievements.h"
 #include "wp/cloud_sync.h"
 #include "wp/color.h"
 #include "wp/control_names.h"
@@ -82,8 +83,10 @@ constexpr Slider kSliders[] = {{"audio.volume", 0, 300, 5},
                                {color::kSaturation.key, color::kSaturation.low, color::kSaturation.high, 5},
                                {color::kGamma.key, color::kGamma.low, color::kGamma.high, 5}};
 
-constexpr const char* kTabLabels[kTabCount] = {"tab.screen", "tab.game", "tab.sound", "tab.controls", "tab.language", "tab.advanced", "tab.cheats", "tab.saves", "tab.online"};
+constexpr const char* kTabLabels[kTabCount] = {"tab.screen", "tab.game", "tab.sound", "tab.controls", "tab.language", "tab.advanced", "tab.cheats", "tab.saves", "tab.online", "tab.achievements"};
 
+constexpr const char* kAchievementCount = "achievements.count";
+constexpr const char* kAchievementPrefix = "ach.";
 constexpr const char* kDevice = "controls.device";
 constexpr const char* kPlayTime = "stats.play_time";
 #ifdef __ANDROID__
@@ -590,6 +593,13 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
     }
     case 8:
         return online_keys();
+    case 9: {
+        std::vector<std::string> keys = {kAchievementCount};
+        for (const achievements::State& state : achievements::states()) {
+            keys.push_back(kAchievementPrefix + state.name);
+        }
+        return keys;
+    }
     default:
         return {};
     }
@@ -601,7 +611,7 @@ Kind kind(const std::string& key) {
         key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
     }
-    if (key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
+    if (key == kAchievementCount || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
         return Kind::Info;
     }
     if (starts_with(key, "keys.")) {
@@ -621,7 +631,7 @@ Kind kind(const std::string& key) {
 }
 
 bool live(const std::string& key) {
-    if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.")) {
+    if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.") || starts_with(key, kAchievementPrefix) || key == kAchievementCount) {
         return true;
     }
     for (const char* entry : kLiveKeys) {
@@ -936,6 +946,16 @@ std::vector<Row> Menu::rows() const {
             row.value = play_time::format(play_time::seconds(), ui::language());
         } else if (key == kUpdate) {
             row.value = update_text();
+        } else if (key == kAchievementCount) {
+            std::vector<achievements::State> states = achievements::states();
+            size_t earned = std::count_if(states.begin(), states.end(), [](const achievements::State& state) { return state.earned; });
+            row.value = std::to_string(earned) + " / " + std::to_string(states.size());
+        } else if (starts_with(key, kAchievementPrefix)) {
+            bool earned = false;
+            for (const achievements::State& state : achievements::states()) {
+                earned = earned || (kAchievementPrefix + state.name == key && state.earned);
+            }
+            row.value = ui::label(earned ? "menu.achievement.unlocked" : "menu.achievement.locked");
         } else if (key == kOnlineStatus) {
             row.value = online_status_text();
         } else if (key == kOnlineCode) {
@@ -1321,8 +1341,10 @@ Layout layout(int client_height, size_t total_rows, size_t scroll) {
     result.padding = unit * 3;
     result.title_height = unit * 3;
     result.tabs_width = unit * 11;
-    result.tab_height = unit * 2;
     result.row_height = unit * 2;
+    int tab_gap = unit / 8;
+    int rows_height = static_cast<int>(kVisibleRows) * result.row_height + unit;
+    result.tab_height = std::min(unit * 2, (rows_height - static_cast<int>(kTabCount - 1) * tab_gap) / static_cast<int>(kTabCount));
     result.help_height = unit * 3;
     result.hints_height = unit * 2;
     result.total = total_rows;

@@ -86,13 +86,9 @@ int hero_flags(const uint8_t* save, int first, int last) {
 
 }
 
-std::vector<const char*> earned_achievements(const uint8_t* save, const uint8_t* species_slots, const uint8_t* species_groups) {
-    std::vector<const char*> earned;
-    auto add = [&](bool done, const char* name) {
-        if (done) {
-            earned.push_back(name);
-        }
-    };
+std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* species_slots, const uint8_t* species_groups) {
+    std::vector<Achievement> earned;
+    auto add = [&](bool done, const char* name) { earned.push_back({name, done}); };
 
     int chapter = save[0] << 8 | save[1];
     for (const Milestone& milestone : kStory) {
@@ -156,7 +152,7 @@ std::vector<const char*> earned_achievements(const uint8_t* save, const uint8_t*
     add(wallet >= 10000, "berries_10000");
     add(wallet >= 99999, "berries_max");
 
-    const char* attractions[] = {"attraction_1_first", "attraction_2_first", "attraction_3_first", "attraction_4_first"};
+    const char* attractions[] = {"attraction_cake", "attraction_dance", "attraction_bash", "attraction_flight"};
     for (int i = 0; i < 4; i++) {
         add(hero_flag(save, kFirstAttraction + i), attractions[i]);
     }

@@ -4,6 +4,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <deque>
 #include <mutex>
 #include <string>
 #include <utility>
@@ -28,8 +29,12 @@ constexpr int kBusySteps = 96;
 constexpr double kBusySeconds = 1.2;
 constexpr double kBusyWidth = 0.3;
 constexpr double kMargin = 0.04;
+constexpr uint32_t kStar = 0xFF3CC8FF;
+constexpr double kToastSeconds = 5.0;
+constexpr double kSlideSeconds = 0.35;
+constexpr double kPi = 3.14159265358979323846;
 
-enum class Motion { Still, Timed, Busy };
+enum class Motion { Still, Timed, Busy, Toast };
 
 struct Entry {
     bool on = false;
@@ -51,6 +56,8 @@ bool g_visible = false;
 uint64_t g_version = 0;
 Entry g_hint;
 Entry g_note;
+Entry g_toast;
+std::deque<std::vector<std::string>> g_toasts;
 Entry g_drawn;
 int g_drawn_height = -1;
 
@@ -68,20 +75,39 @@ options::Image render(const Entry& entry, int client_height) {
     int padding = std::max(5, text_height * 3 / 5);
     int bar = std::max(3, text_height / 5);
     int gap = std::max(3, text_height / 3);
+    bool toast = entry.motion == Motion::Toast;
+    int body = line_height + small_height * static_cast<int>(entry.lines.size() - 1);
+    int icon = toast ? body + padding : 0;
     int width = 0;
     for (size_t i = 0; i < entry.lines.size(); i++) {
         width = std::max(width, static_cast<int>(std::ceil(canvas::text_width(i == 0 ? face : small, entry.lines[i]))));
     }
-    width += padding * 2;
-    int body = line_height + small_height * static_cast<int>(entry.lines.size() - 1);
-    int height = padding + body + gap + bar + padding;
+    width += padding * 2 + icon;
+    int height = padding + body + (toast ? 0 : gap + bar) + padding;
     canvas::Canvas canvas{width, height, std::vector<uint32_t>(static_cast<size_t>(width) * height, 0)};
     canvas.fill_round(0, 0, width, height, std::max(3, line_height / 3), kBox);
+    if (toast) {
+        float cx = padding + body / 2.0f;
+        float cy = height / 2.0f;
+        std::vector<std::array<float, 2>> star;
+        for (int i = 0; i < 10; i++) {
+            double angle = -kPi / 2 + i * kPi / 5;
+            float radius = body / 2.0f * (i % 2 == 0 ? 1.0f : 0.45f);
+            star.push_back({cx + radius * static_cast<float>(std::cos(angle)), cy + radius * static_cast<float>(std::sin(angle))});
+        }
+        canvas.fill_polygon(star, kStar);
+    }
     int top = padding;
     for (size_t i = 0; i < entry.lines.size(); i++) {
         int next = top + (i == 0 ? line_height : small_height);
-        canvas.text(i == 0 ? face : small, i == 0 ? kWhite : kDim, entry.lines[i], padding, top, width - padding, next, canvas::Align::Left, false);
+        canvas.text(i == 0 ? face : small, i == 0 ? kWhite : kDim, entry.lines[i], padding + icon, top, width - padding, next, canvas::Align::Left, false);
         top = next;
+    }
+    if (toast) {
+        image.width = static_cast<uint32_t>(width);
+        image.height = static_cast<uint32_t>(height);
+        image.pixels = std::move(canvas.pixels);
+        return image;
     }
     top += gap;
     canvas.fill_round(padding, top, width - padding, top + bar, bar / 2, kTrack);
@@ -105,9 +131,13 @@ options::Image render(const Entry& entry, int client_height) {
     return image;
 }
 
+const Entry& shown() {
+    return g_hint.on ? g_hint : g_toast.on ? g_toast : g_note;
+}
+
 void refresh(std::unique_lock<std::mutex>& lock) {
     while (true) {
-        Entry wanted = g_hint.on ? g_hint : g_note;
+        Entry wanted = shown();
         if (!wanted.on) {
             if (g_visible) {
                 g_visible = false;
@@ -127,7 +157,7 @@ void refresh(std::unique_lock<std::mutex>& lock) {
         lock.unlock();
         options::Image image = render(wanted, client_height);
         lock.lock();
-        if (!(wanted == (g_hint.on ? g_hint : g_note))) {
+        if (!(wanted == shown())) {
             continue;
         }
         g_image = std::move(image);
@@ -143,8 +173,28 @@ int step_of(double progress, int steps) {
     return std::clamp(static_cast<int>(progress * steps), 0, steps);
 }
 
+double age(const Entry& entry) {
+    return std::chrono::duration<double>(std::chrono::steady_clock::now() - entry.started).count();
+}
+
+bool next_toast() {
+    bool was = g_toast.on;
+    if (g_toast.on && age(g_toast) < kToastSeconds) {
+        return false;
+    }
+    g_toast = Entry{};
+    if (!g_toasts.empty()) {
+        g_toast.on = true;
+        g_toast.motion = Motion::Toast;
+        g_toast.lines = std::move(g_toasts.front());
+        g_toast.started = std::chrono::steady_clock::now();
+        g_toasts.pop_front();
+    }
+    return was || g_toast.on;
+}
+
 bool advance(Entry& entry) {
-    if (!entry.on || entry.motion == Motion::Still) {
+    if (!entry.on || entry.motion == Motion::Still || entry.motion == Motion::Toast) {
         return false;
     }
     double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - entry.started).count();
@@ -220,9 +270,17 @@ void clear_note() {
     refresh(lock);
 }
 
+void toast(const std::string& title, const std::string& text) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    g_toasts.push_back({title, text});
+    if (next_toast()) {
+        refresh(lock);
+    }
+}
+
 bool take(uint64_t& version, options::Image& image, bool& visible) {
     std::unique_lock<std::mutex> lock(g_mutex);
-    if (advance(g_hint) || (!g_hint.on && advance(g_note))) {
+    if (advance(g_hint) || next_toast() || (!g_hint.on && !g_toast.on && advance(g_note))) {
         refresh(lock);
     }
     if (version == g_version) {
@@ -246,6 +304,12 @@ options::Rect place(int client_width, int client_height, int width, int height) 
     result.height = std::max(1, static_cast<int>(height * scale));
     result.x = client_width - margin - result.width;
     result.y = client_height - margin - result.height;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_visible && g_drawn.motion == Motion::Toast) {
+        double seconds = age(g_drawn);
+        double hidden = std::clamp(std::max(1.0 - seconds / kSlideSeconds, (seconds - kToastSeconds + kSlideSeconds) / kSlideSeconds), 0.0, 1.0);
+        result.x += static_cast<int>((result.width + margin) * hidden * hidden);
+    }
     return result;
 }
 

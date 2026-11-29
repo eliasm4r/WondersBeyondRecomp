@@ -11,8 +11,10 @@
 #include <vector>
 
 #include "wp/achievements.h"
+#include "wp/hint.h"
 #include "wp/memory.h"
 #include "wp/settings.h"
+#include "wp/ui_text.h"
 
 namespace wp::game {
 
@@ -38,6 +40,22 @@ bool cheating() {
     return false;
 }
 
+void publish(const std::vector<Achievement>& states) {
+    std::vector<achievements::State> shown;
+    for (const Achievement& state : states) {
+        shown.push_back({state.name, state.earned});
+    }
+    achievements::publish(std::move(shown));
+}
+
+void announce(const char* name) {
+    if (achievements::quiet()) {
+        return;
+    }
+    std::string key = std::string("ach.") + name;
+    hint::toast(ui::label(key.c_str()), ui::label(("help." + key).c_str()));
+}
+
 }
 
 void achievements_frame(Cpu& c, bool park) {
@@ -47,8 +65,14 @@ void achievements_frame(Cpu& c, bool park) {
     static bool casual = false;
     if (frame++ == 0) {
         achievements::start("wii", "wondersbeyondrecomp");
+        std::vector<uint8_t> empty(kSaveDataSize + 4 * kSpecies, 0);
+        publish(achievement_states(empty.data(), empty.data(), empty.data()));
     }
-    if (!park || frame % kCheckFrames != 0) {
+    if (frame % kCheckFrames != 0) {
+        return;
+    }
+    achievements::poll();
+    if (!park) {
         return;
     }
     uint32_t data = save_data(c);
@@ -72,16 +96,21 @@ void achievements_frame(Cpu& c, bool park) {
         casual = true;
         achievements::casual("cheats");
     }
+    std::vector<Achievement> states = achievement_states(now.data(), host(kSpeciesSlots), host(kSpeciesGroups));
+    publish(states);
     bool told = false;
-    for (const char* name : earned_achievements(now.data(), host(kSpeciesSlots), host(kSpeciesGroups))) {
-        if (!sent.insert(name).second) {
+    for (const Achievement& state : states) {
+        if (!state.earned || !sent.insert(state.name).second) {
             continue;
         }
         if (loaded && !told) {
             told = true;
             achievements::save_loaded(frame);
         }
-        achievements::event(name, frame);
+        achievements::event(state.name, frame);
+        if (!loaded) {
+            announce(state.name);
+        }
     }
 }
 

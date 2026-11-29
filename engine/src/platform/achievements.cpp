@@ -1,5 +1,6 @@
 #include "wp/achievements.h"
 
+#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,8 +22,29 @@ namespace wp::achievements {
 
 namespace {
 
+constexpr size_t kLongestLine = 256 * 1024;
+
 std::mutex g_lock;
 bool g_started = false;
+std::atomic<bool> g_quiet{false};
+std::mutex g_states_lock;
+std::vector<State> g_states;
+std::string g_incoming;
+
+void take(const char* data, size_t size) {
+    g_incoming.append(data, size);
+    size_t end;
+    while ((end = g_incoming.find('\n')) != std::string::npos) {
+        std::string line = g_incoming.substr(0, end);
+        g_incoming.erase(0, end + 1);
+        if (line.find("\"t\":\"quiet\"") != std::string::npos) {
+            g_quiet = true;
+        }
+    }
+    if (g_incoming.size() > kLongestLine) {
+        g_incoming.clear();
+    }
+}
 
 #ifdef _WIN32
 HANDLE g_pipe = INVALID_HANDLE_VALUE;
@@ -50,6 +72,7 @@ void drain() {
         if (!ReadFile(g_pipe, buffer, available < sizeof buffer ? available : sizeof buffer, &got, nullptr) || got == 0) {
             return;
         }
+        take(buffer, got);
     }
 }
 
@@ -89,7 +112,9 @@ bool connected() {
 
 void drain() {
     char buffer[4096];
-    while (::recv(g_socket, buffer, sizeof buffer, MSG_DONTWAIT) > 0) {
+    ssize_t got;
+    while ((got = ::recv(g_socket, buffer, sizeof buffer, MSG_DONTWAIT)) > 0) {
+        take(buffer, static_cast<size_t>(got));
     }
 }
 
@@ -128,6 +153,27 @@ void start(const char* console, const char* game) {
     log::write("achievements", "connected to the launcher's achievements channel");
     send(std::string("{\"t\":\"hello\",\"sdk\":1,\"console\":\"") + console + "\",\"memory\":false,\"game\":\"" + game + "\",\"version\":\"" +
          update::version() + "\"}");
+}
+
+void poll() {
+    std::lock_guard<std::mutex> lock(g_lock);
+    if (connected()) {
+        drain();
+    }
+}
+
+bool quiet() {
+    return g_quiet;
+}
+
+void publish(std::vector<State> states) {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    g_states = std::move(states);
+}
+
+std::vector<State> states() {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    return g_states;
 }
 
 void event(const char* name, uint64_t frame) {
