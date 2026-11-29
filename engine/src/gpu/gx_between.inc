@@ -323,12 +323,12 @@ bool turns_wanted() {
     return turns();
 }
 
-void blend_run(Row* out, const Row* a, const Row* b, float t, uint64_t key, bool skinned) {
+void blend_run(Row* out, const Row* a, const Row* b, float t, uint64_t key, bool skinned, bool sure) {
     lerp_rows(out, a, b, 2, t);
     bool own = b[1][3] != 0.0f;
     if (own) {
         MatrixChange change = matrix_change(a + 4, b + 4);
-        bool turn = turns_wanted() && change != kSameMatrix && (skinned || change == kOtherMatrix);
+        bool turn = turns_wanted() && change != kSameMatrix && (skinned || (change == kOtherMatrix && sure));
         if (!turn || !blend_turn(out + 4, a + 4, b + 4, t)) {
             blend_matrix(out + 4, a + 4, b + 4, t);
         }
@@ -978,6 +978,8 @@ bool shared_shift(uint32_t now_count, NowOf now_at, uint32_t before_count, Befor
 }
 
 std::vector<std::array<float, 3>> g_run_shift;
+std::vector<uint8_t> g_run_sure;
+constexpr float kSurePairShare = 0.5f;
 
 float run_distance(const RecordedRun& before, const RecordedRun& run, bool with_camera = true) {
     const Row* a = &g_previous.rows[before.draw.matrix];
@@ -1141,6 +1143,10 @@ void pair_runs() {
         next[i] = head[slot];
         head[slot] = static_cast<uint32_t>(i);
     }
+    static std::vector<uint32_t> first_copy;
+    static std::vector<uint32_t> next_copy;
+    first_copy = head;
+    next_copy = next;
     unique.assign(runs.size(), kUnmatched);
     static std::vector<uint32_t> last;
     static std::vector<uint32_t> later;
@@ -1376,6 +1382,26 @@ void pair_runs() {
         left.pop_back();
         paired++;
     }
+    g_run_sure.assign(runs.size(), 0);
+    for (size_t i = 0; i < runs.size(); i++) {
+        const RecordedRun& run = runs[i];
+        if (run.match == kUnmatched || run.draw.palette != kNoPalette) {
+            continue;
+        }
+        float mine = run_distance(before[run.match], run);
+        float other = 1e30f;
+        uint32_t looked = 0;
+        for (uint32_t k = first_copy[slot_of(run.draw.key)]; k != kUnmatched; k = next_copy[k]) {
+            if (++looked > kCandidates) {
+                other = 0.0f;
+                break;
+            }
+            if (k != run.match) {
+                other = std::min(other, run_distance(before[k], run));
+            }
+        }
+        g_run_sure[i] = mine < kSurePairShare * other;
+    }
     g_run_cut = rejected > 8 && rejected * 3 > paired;
     if (g_pair_notes_wanted) {
         std::string& note = g_pair_notes[g_frame % g_pair_notes.size()];
@@ -1481,6 +1507,7 @@ bool replay_runs(const RecordedCommand& command, float t) {
             before = nullptr;
         }
         bool turning = before && turns_with_camera(i, *before, run);
+        bool sure = i < g_run_sure.size() && g_run_sure[i];
         if (g_replay_rows.size() + run.draw.rows + kPaletteRows + kNormalRows > kRunRowBatch) {
             if (!send_replayed()) {
                 return false;
@@ -1517,10 +1544,10 @@ bool replay_runs(const RecordedCommand& command, float t) {
         if (turning) {
             moved.assign(then, then + run.draw.rows);
             move_run(g_run_camera.move, moved.data());
-            blend_run(out, moved.data(), now, t, run.draw.key, run.draw.palette != kNoPalette);
+            blend_run(out, moved.data(), now, t, run.draw.key, run.draw.palette != kNoPalette, sure);
             move_run(turn_at(t), out);
         } else if (before) {
-            blend_run(out, then, now, t, run.draw.key, run.draw.palette != kNoPalette);
+            blend_run(out, then, now, t, run.draw.key, run.draw.palette != kNoPalette, sure);
         }
         if (run.draw.palette != kNoPalette) {
             out[3][2] = static_cast<float>(static_cast<int>(palette_at) - static_cast<int>(at));
