@@ -94,6 +94,7 @@ constexpr float kTeleport = 30.0f;
 constexpr float kRunning = 0.06f;
 constexpr float kGroundLift = 0.5f;
 constexpr float kBaseAgree = 0.5f;
+constexpr float kBodyNear = 4.0f;
 constexpr float kModelOff = 3.0f;
 constexpr uint32_t kNameSpace = 0x200;
 constexpr uint32_t kHitSlot = 0x68;
@@ -628,12 +629,16 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
             std::array<float, 3> sample{};
             float change = 0.0f;
             float agree = 0.0f;
+            float body_now = 0.0f;
+            float body_before = 0.0f;
             for (uint32_t r = 0; r < 3; r++) {
                 sample[r] = world[r] - local[r];
                 change += std::fabs(sample[r] - puppet.base[r]);
                 agree += std::fabs(sample[r] - puppet.pending_base[r]);
+                body_now += std::fabs(sample[r] - shown.position[r]);
+                body_before += std::fabs(sample[r] - puppet.wanted[r]);
             }
-            if (!puppet.base_known || change <= kBaseAgree || agree <= kBaseAgree) {
+            if (!puppet.base_known || change <= kBaseAgree || agree <= kBaseAgree || std::min(body_now, body_before) <= kBodyNear) {
                 puppet.base = sample;
                 puppet.base_known = true;
             }
