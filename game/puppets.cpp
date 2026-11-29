@@ -95,6 +95,7 @@ constexpr float kRunning = 0.06f;
 constexpr float kGroundLift = 0.5f;
 constexpr float kBaseAgree = 0.5f;
 constexpr float kBodyNear = 4.0f;
+constexpr float kFollowSlack = 0.25f;
 constexpr float kModelOff = 3.0f;
 constexpr uint32_t kNameSpace = 0x200;
 constexpr uint32_t kHitSlot = 0x68;
@@ -190,6 +191,7 @@ struct Puppet {
     uint32_t accessor = 0;
     std::array<float, 3> base{};
     std::array<float, 3> pending_base{};
+    std::array<float, 3> base_written{};
     bool base_known = false;
     int unstepped = 0;
     int off_logged = 0;
@@ -639,6 +641,9 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
                 body_before += std::fabs(sample[r] - puppet.wanted[r]);
             }
             if (!puppet.base_known || change <= kBaseAgree || agree <= kBaseAgree || std::min(body_now, body_before) <= kBodyNear) {
+                for (uint32_t r = 0; r < 3; r++) {
+                    puppet.base_written[r] = puppet.base_known ? puppet.wanted[r] : shown.position[r];
+                }
                 puppet.base = sample;
                 puppet.base_known = true;
             }
@@ -649,7 +654,8 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         if (puppet.base_known) {
             puppet.wanted = shown.position;
             for (uint32_t r = 0; r < 3; r++) {
-                puppet.seen_local[r] = shown.position[r] - puppet.base[r];
+                bool follows = std::fabs(puppet.base[r] - puppet.base_written[r]) <= kFollowSlack;
+                puppet.seen_local[r] = follows ? puppet.base_written[r] - puppet.base[r] : shown.position[r] - puppet.base[r];
                 wrf32(model_object + kLocalMatrix + 4 * (4 * r + 3), puppet.seen_local[r]);
             }
         } else {
