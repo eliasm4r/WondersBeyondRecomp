@@ -171,6 +171,7 @@ struct Buffer {
     VkDeviceMemory memory = VK_NULL_HANDLE;
     uint8_t* mapped = nullptr;
     VkDeviceSize size = 0;
+    bool coherent = true;
 };
 
 struct Image {
@@ -709,8 +710,12 @@ bool make_buffer(Buffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage, bo
     }
     VkMemoryRequirements needs{};
     vkGetBufferMemoryRequirements(device(), buffer.buffer, &needs);
-    int type = memory_type(needs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
-                           readback ? VK_MEMORY_PROPERTY_HOST_CACHED_BIT : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    int type = readback ? memory_type(needs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_HOST_COHERENT_BIT)
+                        : -1;
+    if (type < 0) {
+        type = memory_type(needs.memoryTypeBits, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT,
+                           readback ? 0 : VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+    }
     if (type < 0) {
         vkDestroyBuffer(device(), buffer.buffer, nullptr);
         buffer.buffer = VK_NULL_HANDLE;
@@ -739,7 +744,18 @@ bool make_buffer(Buffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage, bo
     }
     buffer.mapped = static_cast<uint8_t*>(mapped);
     buffer.size = size;
+    buffer.coherent = (g_vk.memory.memoryTypes[allocate.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     return true;
+}
+
+const uint8_t* fresh(const Buffer& buffer) {
+    if (!buffer.coherent) {
+        VkMappedMemoryRange range{VK_STRUCTURE_TYPE_MAPPED_MEMORY_RANGE};
+        range.memory = buffer.memory;
+        range.size = VK_WHOLE_SIZE;
+        vkInvalidateMappedMemoryRanges(device(), 1, &range);
+    }
+    return buffer.mapped;
 }
 
 void drop_buffer(Buffer& buffer) {
@@ -3398,7 +3414,7 @@ bool write_back(const PendingWriteBack& pending, bool wait) {
     uint32_t blocks_y = (pending.logical_height + layout.block_height - 1) / layout.block_height;
     uint32_t bytes = block_bytes(pending.texture_format);
     size_t pitch = static_cast<size_t>(pending.logical_width) * 4;
-    const uint8_t* pixels = pending.buffer->mapped;
+    const uint8_t* pixels = fresh(*pending.buffer);
     g_write_back_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - wait_start).count();
     g_write_backs++;
     uint8_t block[64];
@@ -3449,7 +3465,7 @@ bool read_target(Image* image, uint32_t width, uint32_t height, std::vector<uint
     }
     read_back(*image, width, height, buffer.buffer);
     wait_serial(current_serial());
-    const uint8_t* bytes = buffer.mapped;
+    const uint8_t* bytes = fresh(buffer);
     pixels.resize(static_cast<size_t>(width) * height);
     for (size_t i = 0; i < pixels.size(); i++) {
         pixels[i] = (static_cast<uint32_t>(bytes[i * 4]) << 16) | (static_cast<uint32_t>(bytes[i * 4 + 1]) << 8) | bytes[i * 4 + 2];
@@ -5077,7 +5093,7 @@ FlashMeter g_meter;
 void collect_flashes() {
     FlashMeter& meter = g_meter;
     while (meter.busy > 0 && serial_done(meter.slots[meter.oldest].serial)) {
-        const uint8_t* pixels = meter.slots[meter.oldest].buffer.mapped;
+        const uint8_t* pixels = fresh(meter.slots[meter.oldest].buffer);
         std::vector<int> luma(FlashMeter::kColumns * FlashMeter::kRows);
         for (size_t i = 0; i < luma.size(); i++) {
             luma[i] = (pixels[i * 4] * 54 + pixels[i * 4 + 1] * 183 + pixels[i * 4 + 2] * 19) >> 8;
