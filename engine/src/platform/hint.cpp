@@ -1,6 +1,7 @@
 #include "wp/hint.h"
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -9,6 +10,7 @@
 #include <string>
 #include <utility>
 
+#include "wp/audio.h"
 #include "wp/canvas.h"
 #include "wp/ui_text.h"
 #include "wp/video.h"
@@ -29,9 +31,28 @@ constexpr int kBusySteps = 96;
 constexpr double kBusySeconds = 1.2;
 constexpr double kBusyWidth = 0.3;
 constexpr double kMargin = 0.04;
-constexpr uint32_t kStar = 0xFF3CC8FF;
-constexpr double kToastSeconds = 5.0;
-constexpr double kSlideSeconds = 0.35;
+constexpr double kToastSeconds = 6.0;
+constexpr double kEnterSeconds = 0.55;
+constexpr double kLeaveSeconds = 0.35;
+constexpr double kOvershoot = 1.70158;
+
+constexpr uint32_t rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a = 0xFF) {
+    return a << 24 | b << 16 | g << 8 | r;
+}
+
+constexpr uint32_t kToastBorder = rgba(232, 178, 48);
+constexpr uint32_t kToastBack = rgba(24, 27, 44, 0xF4);
+constexpr uint32_t kToastSheen = rgba(255, 255, 255, 0x0A);
+constexpr uint32_t kToastKicker = rgba(255, 204, 72);
+constexpr uint32_t kToastTitle = rgba(255, 255, 255);
+constexpr uint32_t kToastText = rgba(196, 204, 222);
+constexpr uint32_t kHalo = rgba(255, 196, 60, 0x38);
+constexpr uint32_t kCoinEdge = rgba(176, 112, 14);
+constexpr uint32_t kCoin = rgba(246, 190, 58);
+constexpr uint32_t kCoinFace = rgba(255, 216, 104);
+constexpr uint32_t kCup = rgba(255, 255, 255);
+constexpr uint32_t kCupShadow = rgba(150, 88, 6, 0x90);
+constexpr uint32_t kSparkle = rgba(255, 236, 170);
 constexpr double kPi = 3.14159265358979323846;
 
 enum class Motion { Still, Timed, Busy, Toast };
@@ -61,7 +82,69 @@ std::deque<std::vector<std::string>> g_toasts;
 Entry g_drawn;
 int g_drawn_height = -1;
 
+options::Image render_toast(const Entry& entry, int client_height) {
+    options::Image image;
+    if (!canvas::font_ok(canvas::FontId::Heavy) || entry.lines.size() < 3) {
+        return image;
+    }
+    int unit = std::max(12, client_height / 34);
+    canvas::Face kicker = canvas::make_face(canvas::FontId::Heavy, unit * 7 / 10, 0.14f);
+    canvas::Face title = canvas::make_face(canvas::FontId::Heavy, unit * 23 / 20, 0.02f);
+    canvas::Face text = canvas::make_face(canvas::FontId::Body, unit * 17 / 20, 0.01f);
+    int pad = unit * 4 / 5;
+    int border = std::max(2, unit / 9);
+    int coin = unit * 7 / 2;
+    int kicker_height = unit;
+    int title_height = unit * 3 / 2;
+    int text_height = unit * 23 / 20;
+    int widest = unit * 17;
+    std::vector<std::string> lines = canvas::wrap(text, entry.lines[2], widest, 3);
+    float measured = std::max(canvas::text_width(kicker, entry.lines[0]), canvas::text_width(title, entry.lines[1]));
+    for (const std::string& line : lines) {
+        measured = std::max(measured, canvas::text_width(text, line));
+    }
+    int text_width = std::clamp(static_cast<int>(std::ceil(measured)), unit * 9, widest);
+    int content = kicker_height + title_height + text_height * static_cast<int>(lines.size());
+    int height = std::max(coin, content) + pad * 2;
+    int width = pad + coin + pad + text_width + pad * 3 / 2;
+    canvas::Canvas canvas{width, height, std::vector<uint32_t>(static_cast<size_t>(width) * height, 0)};
+    int radius = unit * 3 / 4;
+    canvas.fill_round(0, 0, width, height, radius, kToastBorder);
+    canvas.fill_round(border, border, width - border, height - border, radius - border, kToastBack);
+    canvas.fill_round(border, border, width - border, height / 2, radius - border, kToastSheen);
+    float cx = pad + coin / 2.0f;
+    float cy = height / 2.0f;
+    canvas.circle(cx, cy, coin * 0.5f + unit * 0.22f, kHalo);
+    canvas.circle(cx, cy, coin * 0.5f, kCoinEdge);
+    canvas.circle(cx, cy, coin * 0.44f, kCoin);
+    canvas.circle(cx, cy, coin * 0.36f, kCoinFace);
+    float s = coin * 0.46f;
+    float shadow = std::max(1.0f, unit * 0.07f);
+    canvas.trophy(cx + shadow, cy + shadow, s, kCupShadow, kCoinFace);
+    canvas.trophy(cx, cy, s, kCup, kCoinFace);
+    canvas.sparkle(cx + coin * 0.44f, cy - coin * 0.4f, unit * 0.36f, kSparkle);
+    canvas.sparkle(cx - coin * 0.47f, cy + coin * 0.3f, unit * 0.24f, kSparkle);
+    canvas.sparkle(cx + coin * 0.52f, cy + coin * 0.2f, unit * 0.18f, kSparkle);
+    int left = pad + coin + pad;
+    int top = (height - content) / 2;
+    canvas.text(kicker, kToastKicker, entry.lines[0], left, top, width - pad, top + kicker_height, canvas::Align::Left, true);
+    top += kicker_height;
+    canvas.text(title, kToastTitle, entry.lines[1], left, top, width - pad, top + title_height, canvas::Align::Left, true);
+    top += title_height;
+    for (const std::string& line : lines) {
+        canvas.text(text, kToastText, line, left, top, width - pad, top + text_height, canvas::Align::Left, true);
+        top += text_height;
+    }
+    image.width = static_cast<uint32_t>(width);
+    image.height = static_cast<uint32_t>(height);
+    image.pixels = std::move(canvas.pixels);
+    return image;
+}
+
 options::Image render(const Entry& entry, int client_height) {
+    if (entry.motion == Motion::Toast) {
+        return render_toast(entry, client_height);
+    }
     options::Image image;
     if (!canvas::font_ok(canvas::FontId::Body) || entry.lines.empty()) {
         return image;
@@ -75,39 +158,20 @@ options::Image render(const Entry& entry, int client_height) {
     int padding = std::max(5, text_height * 3 / 5);
     int bar = std::max(3, text_height / 5);
     int gap = std::max(3, text_height / 3);
-    bool toast = entry.motion == Motion::Toast;
     int body = line_height + small_height * static_cast<int>(entry.lines.size() - 1);
-    int icon = toast ? body + padding : 0;
     int width = 0;
     for (size_t i = 0; i < entry.lines.size(); i++) {
         width = std::max(width, static_cast<int>(std::ceil(canvas::text_width(i == 0 ? face : small, entry.lines[i]))));
     }
-    width += padding * 2 + icon;
-    int height = padding + body + (toast ? 0 : gap + bar) + padding;
+    width += padding * 2;
+    int height = padding + body + gap + bar + padding;
     canvas::Canvas canvas{width, height, std::vector<uint32_t>(static_cast<size_t>(width) * height, 0)};
     canvas.fill_round(0, 0, width, height, std::max(3, line_height / 3), kBox);
-    if (toast) {
-        float cx = padding + body / 2.0f;
-        float cy = height / 2.0f;
-        std::vector<std::array<float, 2>> star;
-        for (int i = 0; i < 10; i++) {
-            double angle = -kPi / 2 + i * kPi / 5;
-            float radius = body / 2.0f * (i % 2 == 0 ? 1.0f : 0.45f);
-            star.push_back({cx + radius * static_cast<float>(std::cos(angle)), cy + radius * static_cast<float>(std::sin(angle))});
-        }
-        canvas.fill_polygon(star, kStar);
-    }
     int top = padding;
     for (size_t i = 0; i < entry.lines.size(); i++) {
         int next = top + (i == 0 ? line_height : small_height);
-        canvas.text(i == 0 ? face : small, i == 0 ? kWhite : kDim, entry.lines[i], padding + icon, top, width - padding, next, canvas::Align::Left, false);
+        canvas.text(i == 0 ? face : small, i == 0 ? kWhite : kDim, entry.lines[i], padding, top, width - padding, next, canvas::Align::Left, false);
         top = next;
-    }
-    if (toast) {
-        image.width = static_cast<uint32_t>(width);
-        image.height = static_cast<uint32_t>(height);
-        image.pixels = std::move(canvas.pixels);
-        return image;
     }
     top += gap;
     canvas.fill_round(padding, top, width - padding, top + bar, bar / 2, kTrack);
@@ -189,6 +253,7 @@ bool next_toast() {
         g_toast.lines = std::move(g_toasts.front());
         g_toast.started = std::chrono::steady_clock::now();
         g_toasts.pop_front();
+        audio::chime();
     }
     return was || g_toast.on;
 }
@@ -272,7 +337,7 @@ void clear_note() {
 
 void toast(const std::string& title, const std::string& text) {
     std::unique_lock<std::mutex> lock(g_mutex);
-    g_toasts.push_back({title, text});
+    g_toasts.push_back({ui::label("achievements.unlocked"), title, text});
     if (next_toast()) {
         refresh(lock);
     }
@@ -306,9 +371,13 @@ options::Rect place(int client_width, int client_height, int width, int height) 
     result.y = client_height - margin - result.height;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_visible && g_drawn.motion == Motion::Toast) {
+        result.y = margin;
         double seconds = age(g_drawn);
-        double hidden = std::clamp(std::max(1.0 - seconds / kSlideSeconds, (seconds - kToastSeconds + kSlideSeconds) / kSlideSeconds), 0.0, 1.0);
-        result.x += static_cast<int>((result.width + margin) * hidden * hidden);
+        double enter = std::clamp(seconds / kEnterSeconds, 0.0, 1.0) - 1.0;
+        double shown = 1.0 + (kOvershoot + 1.0) * enter * enter * enter + kOvershoot * enter * enter;
+        double leave = std::clamp((seconds - kToastSeconds + kLeaveSeconds) / kLeaveSeconds, 0.0, 1.0);
+        double hidden = std::max(1.0 - shown, leave * leave);
+        result.x += static_cast<int>(std::lround((result.width + margin) * hidden));
     }
     return result;
 }

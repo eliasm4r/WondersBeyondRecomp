@@ -1,5 +1,6 @@
 #include "achievement_rules.h"
 
+#include <algorithm>
 #include <array>
 
 namespace wp::game {
@@ -88,7 +89,10 @@ int hero_flags(const uint8_t* save, int first, int last) {
 
 std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* species_slots, const uint8_t* species_groups) {
     std::vector<Achievement> earned;
-    auto add = [&](bool done, const char* name) { earned.push_back({name, done}); };
+    auto add = [&](bool done, const char* name) { earned.push_back({name, done, 0, 0}); };
+    auto count = [&](int64_t value, int64_t goal, const char* name) {
+        earned.push_back({name, value >= goal, static_cast<int>(std::clamp<int64_t>(value, 0, goal)), static_cast<int>(goal)});
+    };
 
     int chapter = save[0] << 8 | save[1];
     for (const Milestone& milestone : kStory) {
@@ -108,68 +112,68 @@ std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* 
         }
     }
     add(friends >= 1, "friends_1");
-    add(friends >= 10, "friends_10");
-    add(friends >= 50, "friends_50");
-    add(friends >= 100, "friends_100");
-    add(befriendable > 0 && friends == befriendable, "friends_all");
+    count(friends, 10, "friends_10");
+    count(friends, 50, "friends_50");
+    count(friends, 100, "friends_100");
+    count(befriendable > 0 ? friends : -1, befriendable, "friends_all");
 
     int quills = 0;
     for (int i = 0; i < kQuillCount; i++) {
         quills += bit(save + kQuills, i);
     }
     add(quills >= 1, "quill_first");
-    add(quills == kQuillCount, "quills_all");
+    count(quills, kQuillCount, "quills_all");
 
     int items = 0;
     for (int i = 0; i < kCollectionItems; i++) {
         items += save[kCollection + 2 * i] != 0;
     }
-    add(items == kCollectionItems, "collection_all");
+    count(items, kCollectionItems, "collection_all");
 
     bool one_highest = false;
-    bool all_highest = true;
+    int highest_count = 0;
     for (int hero = 0; hero < kHeroes; hero++) {
         for (size_t kind = 0; kind < kHighestPower.size(); kind++) {
             bool highest = save[kPower + hero * kHighestPower.size() + kind] >= kHighestPower[kind];
             one_highest = one_highest || highest;
-            all_highest = all_highest && highest;
+            highest_count += highest;
         }
     }
     add(one_highest, "attack_max");
-    add(all_highest, "attacks_all_max");
+    count(highest_count, kHeroes * static_cast<int>(kHighestPower.size()), "attacks_all_max");
 
     add(counter(save, kPhotos) >= 1, "photo_first");
-    add(counter(save, kPhotos) >= 100, "photos_100");
-    add(counter(save, kBerriesCollected) >= 50000, "berries_collected_50000");
-    add(counter(save, kPlantsScattered) >= 100, "plants_100");
-    add(counter(save, kDashHits) >= 500, "dash_hits_500");
-    add(counter(save, kObjectsBroken) >= 100, "objects_broken_100");
-    add(counter(save, kObjectHits) >= 100, "object_hits_100");
-    add(counter(save, kGoals) >= 100, "goals_100");
-    add(counter(save, kGreetings) >= 100, "greetings_100");
+    count(counter(save, kPhotos), 100, "photos_100");
+    count(counter(save, kBerriesCollected), 50000, "berries_collected_50000");
+    count(counter(save, kPlantsScattered), 100, "plants_100");
+    count(counter(save, kDashHits), 500, "dash_hits_500");
+    count(counter(save, kObjectsBroken), 100, "objects_broken_100");
+    count(counter(save, kObjectHits), 100, "object_hits_100");
+    count(counter(save, kGoals), 100, "goals_100");
+    count(counter(save, kGreetings), 100, "greetings_100");
 
     int32_t wallet = static_cast<int32_t>(be32(save + kWallet));
-    add(wallet >= 10000, "berries_10000");
-    add(wallet >= 99999, "berries_max");
+    count(wallet, 10000, "berries_10000");
+    count(wallet, 99999, "berries_max");
 
     const char* attractions[] = {"attraction_cake", "attraction_dance", "attraction_bash", "attraction_flight"};
     for (int i = 0; i < 4; i++) {
         add(hero_flag(save, kFirstAttraction + i), attractions[i]);
     }
-    add(hero_flags(save, kFirstAttraction, kFirstAttraction + 3) == 4, "attractions_all_first");
+    count(hero_flags(save, kFirstAttraction, kFirstAttraction + 3), 4, "attractions_all_first");
 
     int chases = hero_flags(save, kFirstChase, kLastChase);
     add(chases >= 1, "chase_win");
-    add(chases == kLastChase - kFirstChase + 1, "chases_all");
+    count(chases, kLastChase - kFirstChase + 1, "chases_all");
     int battles = hero_flags(save, kFirstBattle, kTournament);
     add(battles >= 1, "battle_win");
-    add(battles == kTournament - kFirstBattle + 1, "battles_all");
+    count(battles, kTournament - kFirstBattle + 1, "battles_all");
     add(hero_flag(save, kTournament), "tournament");
-    add(hero_flags(save, kFirstExplorer, kLastExplorer) == kLastExplorer - kFirstExplorer + 1, "explorer");
+    count(hero_flags(save, kFirstExplorer, kLastExplorer), kLastExplorer - kFirstExplorer + 1, "explorer");
 
     const char* portals[] = {"portal_cove", "portal_arbor", "portal_crag", "portal_tech"};
     for (int i = 0; i < 4; i++) {
-        add(static_cast<int32_t>(be32(save + kPortals + 4 * i)) >= 50000, portals[i]);
+        count(static_cast<int32_t>(be32(save + kPortals + 4 * i)), 50000, portals[i]);
     }
     return earned;
 }

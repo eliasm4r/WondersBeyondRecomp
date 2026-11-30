@@ -26,6 +26,7 @@ Face make_face(FontId font, int pixel_height, float spacing_em = 0.0f);
 std::u32string decode(const std::string& text);
 float text_width(const Face& face, const std::u32string& text);
 float text_width(const Face& face, const std::string& utf8);
+std::vector<std::string> wrap(const Face& face, const std::string& text, int width, size_t max_lines);
 
 struct Canvas {
     int width = 0;
@@ -39,6 +40,10 @@ struct Canvas {
     void dot(int x, int y, int stroke, uint32_t color);
     void cross(int cx, int cy, int half, int stroke, uint32_t color);
     void chevron(int cx, int cy, int half, int direction, int stroke, uint32_t color);
+    void circle(float cx, float cy, float radius, uint32_t color);
+    void sparkle(float cx, float cy, float size, uint32_t color);
+    void trophy(float cx, float cy, float size, uint32_t color, uint32_t hole);
+    void padlock(float cx, float cy, float size, uint32_t color, uint32_t hole);
     void text(const Face& face, uint32_t color, const std::string& value, int left, int top, int right, int bottom, Align align, bool ellipsis);
 };
 

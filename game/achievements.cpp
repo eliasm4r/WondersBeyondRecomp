@@ -43,7 +43,7 @@ bool cheating() {
 void publish(const std::vector<Achievement>& states) {
     std::vector<achievements::State> shown;
     for (const Achievement& state : states) {
-        shown.push_back({state.name, state.earned});
+        shown.push_back({state.name, state.earned, state.progress, state.goal});
     }
     achievements::publish(std::move(shown));
 }

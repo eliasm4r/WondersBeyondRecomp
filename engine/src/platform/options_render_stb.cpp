@@ -4,9 +4,11 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <string>
 #include <vector>
 
+#include "wp/achievements.h"
 #include "wp/canvas.h"
 #include "wp/control_names.h"
 #include "wp/gamepad.h"
@@ -83,35 +85,93 @@ void dashes(Canvas& canvas, int left, int right, int y, int unit) {
     }
 }
 
-std::vector<std::string> wrap(const Face& face, const std::string& text, int width, size_t max_lines) {
-    std::vector<std::string> lines;
-    std::string line;
-    size_t start = 0;
-    while (start <= text.size()) {
-        size_t end = text.find(' ', start);
-        std::string word = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
-        std::string candidate = line.empty() ? word : line + " " + word;
-        if (!line.empty() && canvas::text_width(face, candidate) > width) {
-            lines.push_back(line);
-            line = word;
-            if (lines.size() + 1 == max_lines) {
-                if (end != std::string::npos) {
-                    line += text.substr(end);
-                }
-                break;
-            }
-        } else {
-            line = candidate;
-        }
-        if (end == std::string::npos) {
-            break;
-        }
-        start = end + 1;
+constexpr uint32_t rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a = 0xFF) {
+    return a << 24 | b << 16 | g << 8 | r;
+}
+
+constexpr uint32_t kGoldEdge = rgba(176, 112, 14);
+constexpr uint32_t kGold = rgba(246, 190, 58);
+constexpr uint32_t kGoldFace = rgba(255, 216, 104);
+constexpr uint32_t kGoldTint = rgba(255, 248, 226);
+constexpr uint32_t kGoldInk = rgba(122, 74, 0);
+constexpr uint32_t kCupShadow = rgba(150, 88, 6, 0x90);
+constexpr uint32_t kLockedEdge = rgba(196, 196, 202);
+constexpr uint32_t kLockedFace = rgba(232, 232, 236);
+constexpr uint32_t kLockedIcon = rgba(150, 150, 160);
+constexpr uint32_t kLockedInk = rgba(118, 112, 108);
+constexpr uint32_t kTrack = rgba(226, 222, 216);
+
+void medal(Canvas& canvas, float cx, float cy, float diameter, bool earned) {
+    float radius = diameter / 2;
+    if (earned) {
+        canvas.circle(cx, cy, radius, kGoldEdge);
+        canvas.circle(cx, cy, radius * 0.86f, kGold);
+        canvas.circle(cx, cy, radius * 0.7f, kGoldFace);
+        float shadow = std::max(1.0f, diameter * 0.03f);
+        canvas.trophy(cx + shadow, cy + shadow, diameter * 0.46f, kCupShadow, kGoldFace);
+        canvas.trophy(cx, cy, diameter * 0.46f, kWhite, kGoldFace);
+    } else {
+        canvas.circle(cx, cy, radius, kLockedEdge);
+        canvas.circle(cx, cy, radius * 0.84f, kLockedFace);
+        canvas.padlock(cx, cy, diameter * 0.5f, kLockedIcon, kLockedFace);
     }
-    if (!line.empty()) {
-        lines.push_back(line);
+}
+
+void progress_bar(Canvas& canvas, int left, int top, int right, int bottom, double fraction, uint32_t fill) {
+    int radius = (bottom - top) / 2;
+    canvas.fill_round(left, top, right, bottom, radius, kTrack);
+    int filled = left + static_cast<int>(std::lround((right - left) * std::clamp(fraction, 0.0, 1.0)));
+    if (filled - left >= bottom - top) {
+        canvas.fill_round(left, top, filled, bottom, radius, fill);
     }
-    return lines;
+}
+
+void draw_achievement(Canvas& canvas, const Row& row, const achievements::State& state, Rect r, int unit, bool lit) {
+    if (state.earned && !lit) {
+        canvas.fill_round(r.x, r.y + 2, r.x + r.width, r.y + r.height - 2, unit / 3, kGoldTint);
+    }
+    float diameter = r.height * 0.8f;
+    float cx = r.x + unit * 1.3f + diameter / 2;
+    float cy = r.y + r.height / 2.0f;
+    medal(canvas, cx, cy, diameter, state.earned);
+    int left = static_cast<int>(cx + diameter / 2 + unit * 0.6f);
+    int status = unit * 8;
+    int right = r.x + r.width - unit / 2;
+    int text_right = right - status - unit / 2;
+    Face title = canvas::make_face(FontId::Body, unit * 19 / 20, kRowSpacing);
+    Face text = canvas::make_face(FontId::Body, unit * 7 / 10);
+    Face small = canvas::make_face(FontId::Body, unit * 3 / 4);
+    int middle = r.y + r.height * 11 / 20;
+    canvas.text(title, state.earned ? kInk : kLockedInk, row.label, left, r.y + r.height / 20, text_right, middle, Align::Left, true);
+    canvas.text(text, kHelpInk, row.help, left, middle, text_right, r.y + r.height * 19 / 20, Align::Left, true);
+    if (state.earned) {
+        int pill_height = unit * 6 / 5;
+        int pill_top = r.y + (r.height - pill_height) / 2;
+        canvas.fill_round(right - status, pill_top, right, pill_top + pill_height, pill_height / 2, kGold);
+        canvas.text(small, kGoldInk, row.value, right - status, pill_top, right, pill_top + pill_height, Align::Center, true);
+    } else if (state.goal > 1) {
+        char count[48];
+        std::snprintf(count, sizeof count, "%d / %d", state.progress, state.goal);
+        canvas.text(small, kInkMuted, count, right - status, r.y + r.height / 10, right, middle, Align::Right, true);
+        int bar = std::max(4, unit * 2 / 5);
+        int top = middle + unit / 6;
+        progress_bar(canvas, right - status, top, right, top + bar, static_cast<double>(state.progress) / state.goal, kOrange);
+    } else {
+        canvas.text(small, kInkMuted, row.value, right - status, r.y, right, r.y + r.height, Align::Right, true);
+    }
+}
+
+void draw_achievement_total(Canvas& canvas, const std::vector<achievements::State>& states, Rect control, int unit) {
+    int earned = static_cast<int>(std::count_if(states.begin(), states.end(), [](const achievements::State& state) { return state.earned; }));
+    int total = static_cast<int>(states.size());
+    char count[64];
+    std::snprintf(count, sizeof count, "%d / %d  \xC2\xB7  %d %%", earned, total, total > 0 ? earned * 100 / total : 0);
+    Face small = canvas::make_face(FontId::Body, unit * 3 / 4);
+    int middle = control.y + control.height / 2;
+    canvas.text(small, kInk, count, control.x, control.y - unit / 4, control.x + control.width, middle, Align::Right, true);
+    int bar = std::max(5, unit / 2);
+    progress_bar(canvas, control.x, middle + unit / 8, control.x + control.width, middle + unit / 8 + bar, total > 0 ? static_cast<double>(earned) / total : 0.0,
+                 kGold);
 }
 
 struct Hint {
@@ -346,6 +406,7 @@ Image render(const Menu& menu, int client_height) {
     }
 
     Face label_face = canvas::make_face(FontId::Body, unit, kRowSpacing);
+    std::vector<achievements::State> states = menu.tab() == kTabCount - 1 ? achievements::states() : std::vector<achievements::State>{};
     Face note_face = canvas::make_face(FontId::Body, unit * 3 / 4);
     size_t first = frame.scroll;
     size_t last = std::min(rows.size(), first + kVisibleRows);
@@ -367,8 +428,20 @@ Image render(const Menu& menu, int client_height) {
         if (index + 1 < last && !selected && index + 1 != menu.selection()) {
             dashes(canvas, r.x + unit / 2, r.x + r.width - unit / 2, r.y + r.height - 1, unit);
         }
+        if (row.key.rfind("ach.", 0) == 0) {
+            auto state = std::find_if(states.begin(), states.end(), [&](const achievements::State& item) { return "ach." + item.name == row.key; });
+            if (state != states.end()) {
+                draw_achievement(canvas, row, *state, r, unit, selected || hovered);
+                continue;
+            }
+        }
         int label_left = r.x + unit + unit / 2;
         int label_right = control.x - unit / 2;
+        if (row.key == "achievements.count") {
+            canvas.text(label_face, kInk, row.label, label_left, r.y, label_right, r.y + r.height, Align::Left, true);
+            draw_achievement_total(canvas, states, control, unit);
+            continue;
+        }
         if (!row.live) {
             int note_width = static_cast<int>(std::ceil(canvas::text_width(note_face, std::string(strings.menu_restart))));
             int note_left = std::max(label_left + unit * 4, label_right - note_width);
@@ -400,7 +473,7 @@ Image render(const Menu& menu, int client_height) {
         int text_left = help.x + unit + unit / 3;
         int text_top = help.y + unit * 2 / 3;
         triangle(canvas, help.x + unit * 0.4f, text_top + line_height / 2.0f, unit * 0.32f, 1, kOrange);
-        std::vector<std::string> lines = wrap(help_face, rows[described].help, help.x + help.width - text_left, 2);
+        std::vector<std::string> lines = canvas::wrap(help_face, rows[described].help, help.x + help.width - text_left, 2);
         for (size_t i = 0; i < lines.size(); i++) {
             int top = text_top + static_cast<int>(i) * line_height;
             canvas.text(help_face, kHelpInk, lines[i], text_left, top, help.x + help.width, top + line_height, Align::Left, true);

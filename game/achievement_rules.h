@@ -12,6 +12,8 @@ constexpr int kSpecies = 198;
 struct Achievement {
     const char* name;
     bool earned;
+    int progress;
+    int goal;
 };
 
 std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* species_slots, const uint8_t* species_groups);

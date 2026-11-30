@@ -529,6 +529,18 @@ void test_achievement_rules() {
     CHECK(has("tournament") && has("battle_win"));
     save[0x1491 + 6] = 2;
     CHECK(has("attack_max") && !has("attacks_all_max"));
+    save[0x1190 + 0x0d * 4 + 3] = 37;
+    for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
+        if (std::strcmp(state.name, "greetings_100") == 0) {
+            CHECK(!state.earned && state.progress == 37 && state.goal == 100);
+        }
+        if (std::strcmp(state.name, "photos_100") == 0) {
+            CHECK(state.earned && state.progress == 100 && state.goal == 100);
+        }
+        if (std::strcmp(state.name, "story_start") == 0) {
+            CHECK(state.goal == 0);
+        }
+    }
 }
 
 void test_discord_invite() {

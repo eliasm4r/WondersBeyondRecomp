@@ -8,6 +8,7 @@ namespace wp::ui {
 namespace {
 
 constexpr Label kEnglishLabels[] = {
+    {"achievements.unlocked", "ACHIEVEMENT UNLOCKED"},
     {"video.scale", "Internal resolution"},
     {"video.fullscreen", "Full screen"},
     {"video.copy_filter", "Anti-flicker filter"},
@@ -529,6 +530,7 @@ constexpr Label kEnglishLabels[] = {
 };
 
 constexpr Label kFrenchLabels[] = {
+    {"achievements.unlocked", "SUCCÈS DÉBLOQUÉ"},
     {"video.scale", "Résolution interne"},
     {"video.fullscreen", "Plein écran"},
     {"video.copy_filter", "Filtre anti-scintillement"},
@@ -1050,6 +1052,7 @@ constexpr Label kFrenchLabels[] = {
 };
 
 constexpr Label kSpanishLabels[] = {
+    {"achievements.unlocked", "LOGRO DESBLOQUEADO"},
     {"video.scale", "Resolución interna"},
     {"video.fullscreen", "Pantalla completa"},
     {"video.copy_filter", "Filtro anti-parpadeo"},
@@ -1543,6 +1546,7 @@ constexpr Label kSpanishLabels[] = {
 };
 
 constexpr Label kGalicianLabels[] = {
+    {"achievements.unlocked", "LOGRO DESBLOQUEADO"},
     {"video.scale", "Resolución interna"},
     {"video.fullscreen", "Pantalla completa"},
     {"video.copy_filter", "Filtro antiparpadeo"},
@@ -2096,6 +2100,7 @@ constexpr Text kGalician{"FPS",
                          sizeof(kGalicianLabels) / sizeof(kGalicianLabels[0])};
 
 constexpr Label kGermanLabels[] = {
+    {"achievements.unlocked", "ERFOLG FREIGESCHALTET"},
     {"video.scale", "Interne Auflösung"},
     {"video.fullscreen", "Vollbild"},
     {"video.copy_filter", "Anti-Flacker-Filter"},
@@ -2632,6 +2637,7 @@ constexpr Text kGerman{"FPS",
                        sizeof(kGermanLabels) / sizeof(kGermanLabels[0])};
 
 constexpr Label kItalianLabels[] = {
+    {"achievements.unlocked", "OBIETTIVO SBLOCCATO"},
     {"video.scale", "Risoluzione interna"},
     {"video.fullscreen", "Schermo intero"},
     {"video.copy_filter", "Filtro anti-sfarfallio"},
@@ -3168,6 +3174,7 @@ constexpr Text kItalian{"FPS",
                         sizeof(kItalianLabels) / sizeof(kItalianLabels[0])};
 
 constexpr Label kDutchLabels[] = {
+    {"achievements.unlocked", "PRESTATIE ONTGRENDELD"},
     {"video.scale", "Interne resolutie"},
     {"video.fullscreen", "Volledig scherm"},
     {"video.copy_filter", "Anti-flikkerfilter"},

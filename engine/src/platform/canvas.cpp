@@ -5,6 +5,7 @@
 #include <stb_truetype.h>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -15,6 +16,8 @@
 #include "wp/log.h"
 
 namespace wp::canvas {
+
+constexpr double kQuarterTurn = 1.57079632679489661923;
 
 namespace {
 
@@ -206,6 +209,37 @@ float text_width(const Face& face, const std::u32string& text) {
     return width;
 }
 
+std::vector<std::string> wrap(const Face& face, const std::string& text, int width, size_t max_lines) {
+    std::vector<std::string> lines;
+    std::string line;
+    size_t start = 0;
+    while (start <= text.size()) {
+        size_t end = text.find(' ', start);
+        std::string word = text.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        std::string candidate = line.empty() ? word : line + " " + word;
+        if (!line.empty() && text_width(face, candidate) > width) {
+            lines.push_back(line);
+            line = word;
+            if (lines.size() + 1 == max_lines) {
+                if (end != std::string::npos) {
+                    line += text.substr(end);
+                }
+                break;
+            }
+        } else {
+            line = candidate;
+        }
+        if (end == std::string::npos) {
+            break;
+        }
+        start = end + 1;
+    }
+    if (!line.empty()) {
+        lines.push_back(line);
+    }
+    return lines;
+}
+
 float text_width(const Face& face, const std::string& utf8) {
     return text_width(face, decode(utf8));
 }
@@ -252,6 +286,46 @@ void Canvas::fill(int left, int top, int right, int bottom, uint32_t color) {
             blend(x, y, color, 255);
         }
     }
+}
+
+void Canvas::circle(float cx, float cy, float radius, uint32_t color) {
+    fill_round(static_cast<int>(std::lround(cx - radius)), static_cast<int>(std::lround(cy - radius)), static_cast<int>(std::lround(cx + radius)),
+               static_cast<int>(std::lround(cy + radius)), static_cast<int>(std::lround(radius)), color);
+}
+
+void Canvas::sparkle(float cx, float cy, float size, uint32_t color) {
+    std::vector<std::array<float, 2>> points;
+    for (int i = 0; i < 8; i++) {
+        double angle = i * kQuarterTurn / 2;
+        float radius = i % 2 == 0 ? size : size * 0.28f;
+        points.push_back({cx + radius * static_cast<float>(std::cos(angle)), cy + radius * static_cast<float>(std::sin(angle))});
+    }
+    fill_polygon(points, color);
+}
+
+void Canvas::trophy(float cx, float cy, float s, uint32_t color, uint32_t hole) {
+    circle(cx - 0.42f * s, cy - 0.24f * s, 0.19f * s, color);
+    circle(cx + 0.42f * s, cy - 0.24f * s, 0.19f * s, color);
+    circle(cx - 0.42f * s, cy - 0.24f * s, 0.09f * s, hole);
+    circle(cx + 0.42f * s, cy - 0.24f * s, 0.09f * s, hole);
+    std::vector<std::array<float, 2>> bowl = {{cx - 0.44f * s, cy - 0.5f * s}, {cx + 0.44f * s, cy - 0.5f * s}};
+    for (int i = 0; i <= 16; i++) {
+        double angle = kQuarterTurn * 2 * i / 16;
+        bowl.push_back({cx + 0.44f * s * static_cast<float>(std::cos(angle)), cy - 0.36f * s + 0.5f * s * static_cast<float>(std::sin(angle))});
+    }
+    fill_polygon(bowl, color);
+    fill_polygon({{cx - 0.08f * s, cy + 0.1f * s}, {cx + 0.08f * s, cy + 0.1f * s}, {cx + 0.08f * s, cy + 0.4f * s}, {cx - 0.08f * s, cy + 0.4f * s}}, color);
+    fill_round(static_cast<int>(std::lround(cx - 0.32f * s)), static_cast<int>(std::lround(cy + 0.36f * s)), static_cast<int>(std::lround(cx + 0.32f * s)),
+               static_cast<int>(std::lround(cy + 0.54f * s)), static_cast<int>(std::lround(0.06f * s)), color);
+}
+
+void Canvas::padlock(float cx, float cy, float s, uint32_t color, uint32_t hole) {
+    circle(cx, cy - 0.16f * s, 0.3f * s, color);
+    circle(cx, cy - 0.16f * s, 0.17f * s, hole);
+    fill_round(static_cast<int>(std::lround(cx - 0.4f * s)), static_cast<int>(std::lround(cy - 0.1f * s)), static_cast<int>(std::lround(cx + 0.4f * s)),
+               static_cast<int>(std::lround(cy + 0.48f * s)), static_cast<int>(std::lround(0.09f * s)), color);
+    circle(cx, cy + 0.13f * s, 0.08f * s, hole);
+    fill_polygon({{cx - 0.035f * s, cy + 0.15f * s}, {cx + 0.035f * s, cy + 0.15f * s}, {cx + 0.035f * s, cy + 0.32f * s}, {cx - 0.035f * s, cy + 0.32f * s}}, hole);
 }
 
 void Canvas::fill_round(int left, int top, int right, int bottom, int radius, uint32_t color) {

@@ -70,6 +70,32 @@ struct SpeakerChannel {
 SpeakerChannel g_speakers[kSpeakerChannels];
 uint32_t g_source_rate = 32000;
 std::atomic<bool> g_silenced{false};
+std::atomic<uint32_t> g_chimes{0};
+
+constexpr double kChimeNotes[] = {783.99, 1046.50, 1318.51, 1567.98};
+constexpr double kChimeStep = 0.075;
+constexpr double kChimeSeconds = 1.6;
+constexpr float kChimeGain = 0.2f;
+
+Frame chime_sample(double t) {
+    Frame out{0.0f, 0.0f};
+    for (size_t n = 0; n < std::size(kChimeNotes); n++) {
+        double local = t - n * kChimeStep;
+        if (local < 0.0) {
+            continue;
+        }
+        bool last = n + 1 == std::size(kChimeNotes);
+        double envelope = std::min(1.0, local / 0.004) * std::exp(-local / (last ? 0.45 : 0.18));
+        double f = kChimeNotes[n];
+        double tone = std::sin(2 * kPi * f * local) + 0.3 * std::sin(2 * kPi * 2 * f * local) * std::exp(-local / 0.08) +
+                      0.12 * std::sin(2 * kPi * 3.01 * f * local) * std::exp(-local / 0.05);
+        float value = static_cast<float>(tone * envelope) * kChimeGain;
+        float pan = n % 2 == 0 ? 0.4f : 0.6f;
+        out.left += value * (1.0f - pan) * 2.0f;
+        out.right += value * pan * 2.0f;
+    }
+    return out;
+}
 bool muted() {
     static const settings::LiveFlag value("audio.mute", "WP_MUTE");
     return value() || g_silenced.load(std::memory_order_relaxed);
@@ -189,6 +215,16 @@ public:
             dump_frames_ += available;
             write_wav_header(dump_, dump_frames_, static_cast<uint32_t>(device_rate_));
         }
+        uint32_t chimes = g_chimes.load(std::memory_order_relaxed);
+        if (chimes != chimes_seen_) {
+            chimes_seen_ = chimes;
+            chime_time_ = 0.0;
+        }
+        for (uint32_t i = 0; i < available && chime_time_ < kChimeSeconds; i++) {
+            Frame add = chime_sample(chime_time_);
+            mixed[i] = {mixed[i].left + add.left, mixed[i].right + add.right};
+            chime_time_ += 1.0 / device_rate_;
+        }
         static const settings::LiveNumber volume("audio.volume", "WP_VOLUME");
         float level = muted() ? 0.0f : std::clamp(volume(), 0, 300) / 300.0f;
         if (level != 1.0f) {
@@ -224,6 +260,8 @@ private:
     bool primed_ = false;
     float gain_ = 0.0f;
     Frame history_[kTaps] = {};
+    uint32_t chimes_seen_ = 0;
+    double chime_time_ = kChimeSeconds;
 };
 
 #ifdef _WIN32
@@ -361,6 +399,10 @@ void output_thread() {
 }
 #endif
 
+}
+
+void chime() {
+    g_chimes.fetch_add(1, std::memory_order_relaxed);
 }
 
 void set_silenced(bool silenced) {
