@@ -50,7 +50,7 @@ void keep_to_fast_cores() {
     CPU_ZERO(&g_fast_cores);
     int fast = 0;
     for (int i = 0; i < count; i++) {
-        if (speeds[i] == top) {
+        if (speeds[i] * 100 >= top * 85) {
             CPU_SET(i, &g_fast_cores);
             fast++;
         }

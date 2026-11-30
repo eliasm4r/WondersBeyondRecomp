@@ -39,6 +39,7 @@
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/options.h"
+#include "wp/perf.h"
 #include "wp/perf_overlay.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
@@ -437,7 +438,8 @@ uint32_t between_budget() {
 
 void steer_between(double rate, double waits, double busy, std::chrono::steady_clock::time_point now) {
     if (g_between_paused) {
-        if (now >= g_between_retry) {
+        double thread = perf::latest().gpu_thread_percent;
+        if (now >= g_between_retry && thread < 45.0) {
             g_between_paused = false;
             g_between_steady = 0;
         }
@@ -447,7 +449,8 @@ void steer_between(double rate, double waits, double busy, std::chrono::steady_c
         return;
     }
     bool full = busy <= 0.0 || busy >= 0.9;
-    if (rate < 57.0 && waits >= 0.1 && full) {
+    bool thread_full = perf::latest().gpu_thread_percent >= 80.0;
+    if (rate < 57.0 && ((waits >= 0.1 && full) || thread_full)) {
         g_between_slow++;
     } else {
         g_between_slow = 0;
@@ -456,7 +459,8 @@ void steer_between(double rate, double waits, double busy, std::chrono::steady_c
         g_between_slow = 0;
         g_between_paused = true;
         g_between_retry = now + std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(g_between_backoff));
-        log::write("video", "in-between pictures paused for %.0f s: %.0f frames a second, %.0f ms waiting for the graphics card", g_between_backoff, rate, waits * 1000.0);
+        log::write("video", "in-between pictures paused for %.0f s: %.0f frames a second, %.0f ms waiting for the graphics card, graphics thread %s", g_between_backoff, rate,
+                   waits * 1000.0, thread_full ? "full" : "free");
         g_between_backoff = std::min(g_between_backoff * 2.0, 8.0);
         return;
     }
