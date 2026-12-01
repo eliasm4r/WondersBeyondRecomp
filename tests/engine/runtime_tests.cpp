@@ -548,6 +548,24 @@ void test_achievement_rules() {
             CHECK(state.goal == 0);
         }
     }
+    std::string remembered = (std::filesystem::temp_directory_path() / "wp_achievements_test.txt").string();
+    {
+        std::ofstream file(remembered, std::ios::trunc);
+        file << "boss_1 1700000000 0\nfriends_50 0 0 0 23 50\n";
+    }
+    wp::achievements::keep_dates(remembered);
+    wp::achievements::publish({{"boss_1", false, 0, 0, 1}, {"friends_50", false, 0, 50, 1}}, false);
+    std::vector<wp::achievements::State> before = wp::achievements::states();
+    CHECK(before.size() == 2 && before[0].earned && before[0].unlocked_at == 1700000000 && !before[1].earned && before[1].progress == 23);
+    wp::achievements::publish({{"boss_1", true, 0, 0, 1}, {"friends_50", false, 31, 50, 1}});
+    wp::achievements::keep_dates(remembered);
+    wp::achievements::publish({{"boss_1", false, 0, 0, 1}, {"friends_50", false, 0, 50, 1}}, false);
+    std::vector<wp::achievements::State> after = wp::achievements::states();
+    CHECK(after.size() == 2 && !after[0].earned && after[1].progress == 0);
+    std::ifstream saved(remembered);
+    std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
+    CHECK(text.find("friends_50 0 0 0 31 50") != std::string::npos && text.find("boss_1 1700000000 0 1 0 0") != std::string::npos);
+    wp::achievements::publish({});
 }
 
 void test_discord_invite() {

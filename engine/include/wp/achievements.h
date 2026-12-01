@@ -22,7 +22,7 @@ void save_loaded(uint64_t frame);
 void casual(const char* reason);
 void poll();
 bool quiet();
-void publish(std::vector<State> states);
+void publish(std::vector<State> states, bool from_save = true);
 std::vector<State> states();
 void keep_dates(const std::string& path);
 void unlocked(const std::string& name);

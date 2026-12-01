@@ -41,12 +41,12 @@ bool cheating() {
     return false;
 }
 
-void publish(const std::vector<Achievement>& states) {
+void publish(const std::vector<Achievement>& states, bool from_save) {
     std::vector<achievements::State> shown;
     for (const Achievement& state : states) {
         shown.push_back({state.name, state.earned, state.progress, state.goal, achievement_tier(state.name)});
     }
-    achievements::publish(std::move(shown));
+    achievements::publish(std::move(shown), from_save);
 }
 
 void announce(const char* name, const std::vector<Achievement>& states) {
@@ -69,7 +69,7 @@ void achievements_frame(Cpu& c, bool park) {
     if (frame++ == 0) {
         achievements::start("wii", "wondersbeyondrecomp");
         std::vector<uint8_t> empty(kSaveDataSize + 4 * kSpecies, 0);
-        publish(achievement_states(empty.data(), empty.data(), empty.data()));
+        publish(achievement_states(empty.data(), empty.data(), empty.data()), false);
     }
     if (frame % kCheckFrames != 0) {
         return;
@@ -100,7 +100,7 @@ void achievements_frame(Cpu& c, bool park) {
         achievements::casual("cheats");
     }
     std::vector<Achievement> states = achievement_states(now.data(), host(kSpeciesSlots), host(kSpeciesGroups));
-    publish(states);
+    publish(states, true);
     bool told = false;
     for (const Achievement& state : states) {
         if (!state.earned || !sent.insert(state.name).second) {
