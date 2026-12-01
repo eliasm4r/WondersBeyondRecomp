@@ -36,7 +36,7 @@
   "saves": [
     "{install}/game/nand/title/00010000/53324c50/data",
     "{install}/game/settings.ini",
-    "{install}/game/stats.ini"
+    "{install}/game/stats.ini", "{install}/game/achievements.txt"
   ],
   "folders": {
     "saves": [{ "path": "{install}/game/nand/title/00010000/53324c50/data" }],

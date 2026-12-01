@@ -379,6 +379,33 @@ bool enter_android_folder() {
 }
 #endif
 
+void enter_game_folder(const char* argument) {
+    namespace fs = std::filesystem;
+    std::error_code error;
+    std::string marker = std::string(wp::game::description().data_directory) + "/sys/main.dol";
+    if (fs::is_regular_file(marker, error)) {
+        return;
+    }
+#ifdef _WIN32
+    wchar_t module[MAX_PATH];
+    DWORD length = GetModuleFileNameW(nullptr, module, MAX_PATH);
+    fs::path program = length > 0 && length < MAX_PATH ? fs::path(module) : fs::path(argument);
+#else
+    fs::path program = fs::read_symlink("/proc/self/exe", error);
+    if (error) {
+        program = fs::absolute(argument, error);
+    }
+#endif
+    fs::path folder = program.parent_path();
+    for (int up = 0; up < 3 && !folder.empty(); up++) {
+        if (fs::is_regular_file(folder / marker, error)) {
+            fs::current_path(folder, error);
+            return;
+        }
+        folder = folder.parent_path();
+    }
+}
+
 int main(int argc, char** argv) {
     std::set_terminate(report_terminate);
 #ifdef __ANDROID__
@@ -390,6 +417,8 @@ int main(int argc, char** argv) {
     if (const char* root = std::getenv("WP_ROOT")) {
         std::error_code error;
         std::filesystem::current_path(root, error);
+    } else {
+        enter_game_folder(argc > 0 ? argv[0] : "");
     }
 #ifdef _WIN32
     if (!enter_second_game()) {
