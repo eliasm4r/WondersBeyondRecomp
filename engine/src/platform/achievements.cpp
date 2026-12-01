@@ -223,10 +223,11 @@ void keep_dates(const std::string& path) {
         if (line.rfind(kCheated, 0) == 0) {
             std::string save;
             fields >> name >> save;
-            std::vector<std::string>& earned = g_cheated[save];
+            std::vector<std::string> earned;
             while (fields >> name) {
                 earned.push_back(name);
             }
+            g_cheated[save] = earned;
             continue;
         }
         Unlock unlock;
