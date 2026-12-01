@@ -1507,7 +1507,7 @@ Rect control_rect(const Layout& layout, size_t visible_row) {
 Rect popup_rect(const Layout& layout) {
     Rect result;
     result.width = layout.unit * 34;
-    result.height = layout.unit * 15;
+    result.height = layout.unit * 16;
     result.x = (layout.width - layout.edge - result.width) / 2;
     result.y = (layout.height - layout.edge - result.height) / 2;
     return result;

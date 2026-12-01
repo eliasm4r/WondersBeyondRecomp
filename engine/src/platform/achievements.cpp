@@ -49,6 +49,7 @@ std::map<std::string, Unlock> g_dates;
 std::map<std::string, std::vector<std::string>> g_cheated;
 std::string g_dates_path;
 std::atomic<bool> g_locked{false};
+std::atomic<bool> g_playing{false};
 constexpr const char* kCheated = "@cheated";
 
 void write_dates() {
@@ -288,6 +289,14 @@ void set_locked(bool locked) {
 
 bool locked() {
     return g_locked;
+}
+
+void set_playing(bool playing) {
+    g_playing = playing;
+}
+
+bool playing() {
+    return g_playing;
 }
 
 void publish(std::vector<State> states, bool from_save) {

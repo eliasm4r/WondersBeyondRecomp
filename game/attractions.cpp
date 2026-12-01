@@ -38,6 +38,7 @@ constexpr uint32_t kNextSceneParameters = 0xac;
 enum Scene : int {
     kScenePark = 0,
     kSceneAttraction = 4,
+    kSceneTitle = 6,
 };
 
 constexpr attraction::Mode kAttractionModes[] = {attraction::Mode::Aim, attraction::Mode::Dance, attraction::Mode::Shake, attraction::Mode::Fly};
@@ -168,7 +169,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     bool over = !park || loading || choice_shown || (g_skipping_framed ? frame_gone : map_shown);
     g_skipping = skip_scene(c, scene, over);
     modifiers_frame(c, park);
-    achievements_frame(c, park);
+    achievements_frame(c, park, g_scene == kSceneTitle);
     if (attraction::mode() == attraction::Mode::Shake) {
         label_bomb_button();
     }

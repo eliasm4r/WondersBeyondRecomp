@@ -247,7 +247,7 @@ void draw_popup(Canvas& canvas, const Menu& menu, const Layout& frame) {
     canvas.text(title, kInk, ui::label("cheats.ask_title"), box.x + unit, y, box.x + box.width - unit, y + unit * 2, Align::Center, true);
     y += unit * 2 + unit / 4;
     Face body = canvas::make_face(FontId::Body, unit * 9 / 10);
-    std::string message = std::string(ui::label("cheats.warning")) + " " + ui::label("help.cheats.warning");
+    std::string message = achievements::playing() ? std::string(ui::label("cheats.warning")) + " " + ui::label("help.cheats.warning") : ui::label("cheats.warning_next");
     std::vector<std::string> lines = canvas::wrap(body, message, box.width - unit * 3, 3);
     for (const std::string& line : lines) {
         canvas.text(body, kHelpInk, line, box.x + unit, y, box.x + box.width - unit, y + unit * 6 / 5, Align::Center, true);

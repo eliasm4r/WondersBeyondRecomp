@@ -32,5 +32,7 @@ void mark_cheated(const std::string& save, const std::vector<std::string>& earne
 void clear_cheated(const std::string& save);
 void set_locked(bool locked);
 bool locked();
+void set_playing(bool playing);
+bool playing();
 
 }

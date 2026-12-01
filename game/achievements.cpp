@@ -84,7 +84,7 @@ void announce(const char* name, const std::vector<Achievement>& states) {
 
 }
 
-void achievements_frame(Cpu& c, bool park) {
+void achievements_frame(Cpu& c, bool park, bool title) {
     static uint64_t frame = 0;
     static std::vector<uint8_t> last;
     static std::set<std::string> sent;
@@ -101,6 +101,13 @@ void achievements_frame(Cpu& c, bool park) {
         return;
     }
     achievements::poll();
+    if (title) {
+        slot.clear();
+        frozen = false;
+        last.clear();
+        achievements::set_locked(false);
+        achievements::set_playing(false);
+    }
     if (!park) {
         return;
     }
@@ -157,6 +164,7 @@ void achievements_frame(Cpu& c, bool park) {
         }
     }
     achievements::set_locked(frozen);
+    achievements::set_playing(!slot.empty());
     publish(states, true);
     bool told = false;
     for (const Achievement& state : states) {
