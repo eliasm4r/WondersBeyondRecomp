@@ -44,7 +44,7 @@ constexpr const char* kLiveKeys[] = {
     "camera.free",          "camera.mouse_speed",   "camera.stick_speed",    "camera.invert_y",    "video.bug_recorder",
     "system.check_updates", "system.update",        "video.aspect",          "game.text_speed",
     "game.skip_movies",     "game.button_icons",    "video.hd_textures",   "game.save_photos",     "cheats.berries",       "cheats.prices",        "cheats.chase_speed",   "cheats.damage_dealt",  "cheats.damage_taken",  "cheats.run_speed",     "cheats.jump",
-    "cheats.unlock",        "cheats.warning",       "cheats.confirm",       "cheats.cancel",
+    "cheats.unlock",        "cheats.need_save",     "cheats.warning",       "cheats.confirm",       "cheats.cancel",
     "input.touch",          "input.touch_size",     "input.touch_opacity",   "input.phone_shake",  "camera.touch_speed",
 };
 
@@ -196,6 +196,7 @@ void add_code_character(char character) {
 
 constexpr const char* kCheatsUnlock = "cheats.unlock";
 constexpr const char* kCheatsWarning = "cheats.warning";
+constexpr const char* kCheatsNeedSave = "cheats.need_save";
 constexpr const char* kCheatsConfirm = "cheats.confirm";
 constexpr const char* kCheatsCancel = "cheats.cancel";
 constexpr const char* kCheatKeys[] = {"cheats.run_speed", "cheats.jump", "cheats.damage_dealt", "cheats.damage_taken", "cheats.berries", "cheats.prices", "cheats.chase_speed"};
@@ -222,6 +223,8 @@ std::vector<std::string> cheat_keys() {
     }
     if (cheats_open()) {
         keys.insert(keys.end(), std::begin(kCheatKeys), std::end(kCheatKeys));
+    } else if (!achievements::playing()) {
+        keys.push_back(kCheatsNeedSave);
     } else if (g_cheat_step == CheatStep::Asking) {
         return {kCheatsConfirm, kCheatsCancel};
     } else {
@@ -664,7 +667,7 @@ Kind kind(const std::string& key) {
         key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
     }
-    if (key == kAchievementCount || key == kCheatsWarning || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
+    if (key == kAchievementCount || key == kCheatsWarning || key == kCheatsNeedSave || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
         return Kind::Info;
     }
     if (starts_with(key, "keys.")) {
@@ -952,7 +955,7 @@ void Menu::select(size_t index) {
 }
 
 bool Menu::popup() const {
-    return tab_ == 6 && g_cheat_step == CheatStep::Asking && !cheats_open();
+    return tab_ == 6 && g_cheat_step == CheatStep::Asking && !cheats_open() && achievements::playing();
 }
 
 size_t Menu::visible_rows() const {
@@ -1058,7 +1061,7 @@ std::vector<Row> Menu::rows() const {
             row.value = ui::label("saves.cloud_cancel");
         } else if (key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel) {
             row.value = ui::label(("cheats.do." + key.substr(7)).c_str());
-        } else if (key == kCheatsWarning) {
+        } else if (key == kCheatsWarning || key == kCheatsNeedSave) {
             row.value = "";
         } else if (key == kCloudOff) {
             row.value = ui::label("saves.cloud.do_off");

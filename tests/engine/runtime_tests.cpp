@@ -2436,7 +2436,10 @@ void test_options_menu() {
     CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "system.discord", "stats.play_time"}));
     CHECK((wp::options::tab_keys(7) == std::vector<std::string>{"saves.cloud_status", "saves.cloud_create", "saves.cloud_enter", "saves.backups"}));
     CHECK((wp::options::tab_keys(2) == std::vector<std::string>{"audio.volume", "audio.mute", "audio.wiimote_speaker"}));
+    CHECK((wp::options::tab_keys(6) == std::vector<std::string>{"cheats.fly_camera", "cheats.need_save"}));
+    wp::achievements::set_playing(true);
     CHECK((wp::options::tab_keys(6) == std::vector<std::string>{"cheats.fly_camera", "cheats.unlock"}));
+    wp::achievements::set_playing(false);
     CHECK((wp::options::choices("cheats.damage_taken") == std::vector<std::string>{"100", "150", "200", "300", "500", "1000", "0", "25", "50", "75"}) && wp::settings::number("cheats.jump", nullptr) == 100);
     CHECK((wp::options::tab_keys(4) == std::vector<std::string>{"system.interface_language", "system.language"}));
     std::vector<std::string> advanced = {"overlay.show", "overlay.level", "overlay.corner", "video.show_fps", "video.custom_textures", "video.hd_textures", "video.dump_textures", "video.bug_recorder", "system.update"};
@@ -2639,6 +2642,8 @@ void test_options_menu() {
     CHECK(!wp::free_camera::flying());
     menu.set_open(true);
     menu.select_tab(6);
+    CHECK(menu.rows().size() == 2 && menu.rows()[1].key == "cheats.need_save");
+    wp::achievements::set_playing(true);
     CHECK(menu.rows().size() == 2 && menu.rows()[1].key == "cheats.unlock");
     menu.select(1);
     CHECK(menu.handle(wp::options::Action::Accept).empty());
@@ -2653,6 +2658,7 @@ void test_options_menu() {
     menu.select(0);
     CHECK(menu.handle(wp::options::Action::Accept).empty() && !menu.popup());
     CHECK(menu.rows().size() == 8 && menu.rows()[1].key == "cheats.run_speed");
+    wp::achievements::set_playing(false);
     menu.select_tab(2);
     CHECK(menu.rows()[0].key == "audio.volume");
     CHECK(menu.handle(wp::options::Action::Previous) == "audio.volume");
@@ -3205,12 +3211,18 @@ void test_options_render() {
         list.select(0);
         save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_triche_fr.png");
         wp::achievements::set_locked(false);
+        wp::achievements::set_playing(true);
         wp::options::Menu cheats;
         cheats.set_open(true);
         cheats.select_tab(6);
         cheats.select(1);
         cheats.handle(wp::options::Action::Accept);
         save_menu_png(wp::options::render(cheats, 1080), std::string(prefix) + "_triches_question_fr.png");
+        wp::achievements::set_playing(false);
+        wp::options::Menu title;
+        title.set_open(true);
+        title.select_tab(6);
+        save_menu_png(wp::options::render(title, 1080), std::string(prefix) + "_triches_titre_fr.png");
         const char* names[] = {"plants_100", "friends_50", "boss_2", "friends_all"};
         for (int tier = 0; tier < 4; tier++) {
             std::string key = std::string("ach.") + names[tier];
