@@ -10,6 +10,23 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.6.0-alpha · 2026-12-01
+
+### Added
+- **Achievements**: 50 achievements in the new **Achievements** tab of the F1 menu, as a list with a trophy for each one, colored by difficulty: bronze, silver, gold and diamond. Unlocked ones show their date, the others their progress.
+- A **banner** slides in when you unlock an achievement, in the color of its tier.
+- Achievements are read from your save, so a game started before this version keeps everything it has already done.
+- **RecompLauncher**: the game sends its achievements to RecompLauncher, ready for when the launcher turns them on.
+
+### Changed
+- **Cheats** now ask first: using one stops new achievements for the save you're playing. Your other saves keep theirs. Cheats can only be turned on once a save is loaded.
+- **Android**: much smoother on recent phones. The game uses every fast core, reads the screen back from cached memory on Mali graphics chips, and stops drawing in-between pictures while the phone is too busy.
+- The game starts even when it is launched from its build folder.
+- Fixed five menu texts in Spanish and German that showed broken letters.
+
+### Known issues
+- Above 60 fps, water ripples at the fountain can still jump for a moment in the images drawn between frames.
+
 ## v0.5.0-alpha · 2026-11-29
 
 ### Added
