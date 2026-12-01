@@ -29,7 +29,9 @@
 #include "wp/custom_textures.h"
 #include "wp/disc_textures.h"
 #include "wp/function_table.h"
+#include "wp/hint.h"
 #include "wp/hollywood.h"
+#include "wp/achievements.h"
 #include "wp/gx.h"
 #include "wp/gx_state.h"
 #include "wp/input.h"
@@ -491,6 +493,11 @@ void test_achievement_rules() {
     groups[5] = 1;
     slots[4 * 4 + 3] = 10;
     slots[4 * 5 + 3] = 11;
+    int tiers[4] = {};
+    for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
+        tiers[wp::game::achievement_tier(state.name)]++;
+    }
+    CHECK(tiers[0] == 12 && tiers[1] == 16 && tiers[2] == 15 && tiers[3] == 7);
     auto has = [&](const char* name) {
         for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
             if (std::strcmp(state.name, name) == 0) {
@@ -3123,6 +3130,44 @@ void test_options_render() {
         }
     }
     if (prefix) {
+        std::vector<uint8_t> save(wp::game::kSaveDataSize, 0);
+        std::vector<uint8_t> slots(4 * wp::game::kSpecies, 0);
+        std::vector<uint8_t> groups(wp::game::kSpecies, 0);
+        std::vector<wp::achievements::State> shown;
+        int index = 0;
+        for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
+            bool earned = index % 4 == 0;
+            int goal = state.goal > 1 ? state.goal : 0;
+            shown.push_back({state.name, earned, goal ? goal * (index % 7 + 1) / 9 : 0, goal, wp::game::achievement_tier(state.name)});
+            index++;
+        }
+        std::string dates = std::string(prefix) + "_dates.txt";
+        std::remove(dates.c_str());
+        wp::achievements::keep_dates(dates);
+        for (const wp::achievements::State& state : shown) {
+            if (state.earned) {
+                wp::achievements::unlocked(state.name);
+            }
+        }
+        wp::achievements::seen(shown[4].name);
+        wp::achievements::publish(shown);
+        wp::ui::set_language(wp::ui::Language::French);
+        wp::options::Menu list;
+        list.set_open(true);
+        list.select_tab(wp::options::kTabCount - 1);
+        list.select(2);
+        save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_fr.png");
+        for (int i = 0; i < 12; i++) {
+            list.handle(wp::options::Action::Down);
+        }
+        save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_bas_fr.png");
+        const char* names[] = {"plants_100", "friends_50", "boss_2", "friends_all"};
+        for (int tier = 0; tier < 4; tier++) {
+            std::string key = std::string("ach.") + names[tier];
+            save_menu_png(wp::hint::toast_preview(wp::ui::label(key.c_str()), wp::ui::label(("help." + key).c_str()), tier, 14, 50, 1080),
+                          std::string(prefix) + "_banniere" + std::to_string(tier) + "_fr.png");
+        }
+        wp::achievements::publish({});
         wp::options::Menu small;
         small.set_open(true);
         small.select_tab(0);

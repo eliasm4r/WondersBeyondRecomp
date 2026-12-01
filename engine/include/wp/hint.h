@@ -14,7 +14,8 @@ void busy(const char* label_key);
 void hide();
 void note(const std::vector<std::string>& lines, double progress);
 void clear_note();
-void toast(const std::string& title, const std::string& text);
+void toast(const std::string& title, const std::string& text, int tier, int earned, int total);
+options::Image toast_preview(const std::string& title, const std::string& text, int tier, int earned, int total, int client_height);
 bool take(uint64_t& version, options::Image& image, bool& visible);
 options::Rect place(int client_width, int client_height, int width, int height);
 

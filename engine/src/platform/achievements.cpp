@@ -4,6 +4,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
+#include <filesystem>
+#include <fstream>
+#include <map>
 #include <mutex>
 #include <string>
 
@@ -30,6 +34,32 @@ std::atomic<bool> g_quiet{false};
 std::mutex g_states_lock;
 std::vector<State> g_states;
 std::string g_incoming;
+
+struct Unlock {
+    int64_t when = 0;
+    bool fresh = false;
+};
+
+std::map<std::string, Unlock> g_dates;
+std::string g_dates_path;
+
+void write_dates() {
+    if (g_dates_path.empty()) {
+        return;
+    }
+    std::string temporary = g_dates_path + ".tmp";
+    {
+        std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
+        for (const auto& [name, unlock] : g_dates) {
+            file << name << ' ' << unlock.when << ' ' << (unlock.fresh ? 1 : 0) << '\n';
+        }
+        if (!file.flush()) {
+            return;
+        }
+    }
+    std::error_code error;
+    std::filesystem::rename(temporary, g_dates_path, error);
+}
 
 void take(const char* data, size_t size) {
     g_incoming.append(data, size);
@@ -166,6 +196,34 @@ bool quiet() {
     return g_quiet;
 }
 
+void keep_dates(const std::string& path) {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    g_dates_path = path;
+    std::ifstream file(path);
+    std::string name;
+    int64_t when = 0;
+    int fresh = 0;
+    while (file >> name >> when >> fresh) {
+        g_dates[name] = {when, fresh != 0};
+    }
+}
+
+void unlocked(const std::string& name) {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    g_dates[name] = {static_cast<int64_t>(std::time(nullptr)), true};
+    write_dates();
+}
+
+void seen(const std::string& name) {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    auto found = g_dates.find(name);
+    if (found == g_dates.end() || !found->second.fresh) {
+        return;
+    }
+    found->second.fresh = false;
+    write_dates();
+}
+
 void publish(std::vector<State> states) {
     std::lock_guard<std::mutex> lock(g_states_lock);
     g_states = std::move(states);
@@ -173,7 +231,15 @@ void publish(std::vector<State> states) {
 
 std::vector<State> states() {
     std::lock_guard<std::mutex> lock(g_states_lock);
-    return g_states;
+    std::vector<State> result = g_states;
+    for (State& state : result) {
+        auto found = g_dates.find(state.name);
+        if (state.earned && found != g_dates.end()) {
+            state.unlocked_at = found->second.when;
+            state.fresh = found->second.fresh;
+        }
+    }
+    return result;
 }
 
 void event(const char* name, uint64_t frame) {

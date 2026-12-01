@@ -15,6 +15,7 @@
 #include <thread>
 #include <utility>
 
+#include "wp/achievements.h"
 #include "wp/discord.h"
 #include "wp/cloud_sync.h"
 #include "wp/update_check.h"
@@ -156,7 +157,7 @@ void move_old_game_folder() {
         return;
     }
     fs::create_directories(folder, error);
-    for (const char* name : {"disc", "extracted", "nand", "backups", "cloud_sync.txt", "textures", "settings.ini", "stats.ini"}) {
+    for (const char* name : {"disc", "extracted", "nand", "backups", "cloud_sync.txt", "textures", "settings.ini", "stats.ini", "achievements.txt"}) {
         if (fs::exists(old_folder / name, error) && !fs::exists(folder / name, error)) {
             fs::rename(old_folder / name, folder / name, error);
         }
@@ -203,7 +204,7 @@ bool enter_second_game() {
         }
     }
     if (!error) {
-        for (const char* name : {"settings.ini", "stats.ini", "shaders.bin"}) {
+        for (const char* name : {"settings.ini", "stats.ini", "achievements.txt", "shaders.bin"}) {
             std::error_code optional;
             fs::copy_file(folder / name, target / name, fs::copy_options::skip_existing, optional);
         }
@@ -233,6 +234,7 @@ int run(int argc, char** argv) {
     wp::settings::load(wp::game::description().settings_file);
     if (!std::getenv("WP_HEADLESS")) {
         wp::play_time::start(wp::play_time::stats_path(wp::game::description().settings_file));
+        wp::achievements::keep_dates((std::filesystem::path(wp::game::description().settings_file).parent_path() / "achievements.txt").string());
     }
     if (!g_second_game_data.empty()) {
         for (const auto& [key, value] : {std::pair<const char*, const char*>{"video.fullscreen", "0"}, {"video.scale", "2"}, {"video.fps", "60"}, {"video.bug_recorder", "0"},

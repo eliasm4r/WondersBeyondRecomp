@@ -594,8 +594,19 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
     case 8:
         return online_keys();
     case 9: {
+        std::vector<achievements::State> states = achievements::states();
+        auto share = [](const achievements::State& state) { return state.goal > 0 ? static_cast<double>(state.progress) / state.goal : 0.0; };
+        std::stable_sort(states.begin(), states.end(), [&](const achievements::State& a, const achievements::State& b) {
+            if (a.earned != b.earned) {
+                return a.earned;
+            }
+            if (a.earned) {
+                return a.fresh != b.fresh ? a.fresh : a.unlocked_at > b.unlocked_at;
+            }
+            return share(a) > share(b);
+        });
         std::vector<std::string> keys = {kAchievementCount};
-        for (const achievements::State& state : achievements::states()) {
+        for (const achievements::State& state : states) {
             keys.push_back(kAchievementPrefix + state.name);
         }
         return keys;
@@ -897,17 +908,22 @@ void Menu::select(size_t index) {
     }
 }
 
+size_t Menu::visible_rows() const {
+    return tab_ == kTabCount - 1 ? kTallRows : kVisibleRows;
+}
+
 void Menu::scroll_by(int rows) {
     size_t count = keys().size();
-    int last = count > kVisibleRows ? static_cast<int>(count - kVisibleRows) : 0;
+    size_t visible = visible_rows();
+    int last = count > visible ? static_cast<int>(count - visible) : 0;
     scroll_ = static_cast<size_t>(std::clamp(static_cast<int>(scroll_) + rows, 0, last));
 }
 
 void Menu::keep_visible() {
     if (selection_ < scroll_) {
         scroll_ = selection_;
-    } else if (selection_ >= scroll_ + kVisibleRows) {
-        scroll_ = selection_ + 1 - kVisibleRows;
+    } else if (selection_ >= scroll_ + visible_rows()) {
+        scroll_ = selection_ + 1 - visible_rows();
     }
 }
 
@@ -1333,7 +1349,11 @@ uint32_t Repeat::update(uint32_t held, int64_t now) {
     return fired;
 }
 
-Layout layout(int client_height, size_t total_rows, size_t scroll) {
+int rows_height_of(int unit) {
+    return static_cast<int>(kVisibleRows) * unit * 2;
+}
+
+Layout layout(int client_height, size_t total_rows, size_t scroll, size_t visible) {
     Layout result;
     result.unit = std::clamp(client_height / 40, 14, 40);
     int unit = result.unit;
@@ -1341,14 +1361,15 @@ Layout layout(int client_height, size_t total_rows, size_t scroll) {
     result.padding = unit * 3;
     result.title_height = unit * 3;
     result.tabs_width = unit * 11;
-    result.row_height = unit * 2;
     int tab_gap = unit / 8;
-    int rows_height = static_cast<int>(kVisibleRows) * result.row_height + unit;
+    int rows_height = rows_height_of(unit) + unit;
     result.tab_height = std::min(unit * 2, (rows_height - static_cast<int>(kTabCount - 1) * tab_gap) / static_cast<int>(kTabCount));
     result.help_height = unit * 3;
     result.hints_height = unit * 2;
     result.total = total_rows;
     result.scroll = scroll;
+    result.visible = visible;
+    result.row_height = rows_height_of(unit) / static_cast<int>(visible);
     result.width = unit * 60 + result.edge;
     result.height = result.padding * 2 + result.title_height + rows_rect(result).height + result.help_height + result.hints_height + result.edge;
     return result;
@@ -1381,7 +1402,7 @@ Rect rows_rect(const Layout& layout) {
     result.x = layout.padding + layout.tabs_width + layout.unit;
     result.y = layout.padding + layout.title_height;
     result.width = layout.width - layout.edge - result.x - layout.padding;
-    result.height = static_cast<int>(kVisibleRows) * layout.row_height + layout.unit;
+    result.height = rows_height_of(layout.unit) + layout.unit;
     return result;
 }
 
@@ -1455,7 +1476,7 @@ Hover hit_test(const Layout& layout, const Rect& placed, int x, int y) {
             return result;
         }
     }
-    for (size_t visible = 0; visible < kVisibleRows && layout.scroll + visible < layout.total; visible++) {
+    for (size_t visible = 0; visible < layout.visible && layout.scroll + visible < layout.total; visible++) {
         if (!inside(row_rect(layout, visible), 0)) {
             continue;
         }

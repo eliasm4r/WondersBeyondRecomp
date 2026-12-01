@@ -43,6 +43,7 @@ struct Row {
 
 constexpr size_t kTabCount = 10;
 constexpr size_t kVisibleRows = 9;
+constexpr size_t kTallRows = 6;
 
 const char* tab_label(size_t tab);
 std::vector<std::string> tab_keys(size_t tab, Device device = Device::Keyboard);
@@ -70,6 +71,7 @@ public:
     size_t selection() const { return selection_; }
     void select(size_t index);
     size_t scroll() const { return scroll_; }
+    size_t visible_rows() const;
     void scroll_by(int rows);
     std::vector<Row> rows() const;
     std::string handle(Action action);
@@ -125,6 +127,7 @@ struct Layout {
     int hints_height = 0;
     size_t total = 0;
     size_t scroll = 0;
+    size_t visible = kVisibleRows;
 };
 
 struct Rect {
@@ -134,7 +137,7 @@ struct Rect {
     int height = 0;
 };
 
-Layout layout(int client_height, size_t total_rows, size_t scroll);
+Layout layout(int client_height, size_t total_rows, size_t scroll, size_t visible = kVisibleRows);
 Rect place(int client_width, int client_height, int width, int height);
 Rect tab_rect(const Layout& layout, size_t tab);
 Rect rows_rect(const Layout& layout);

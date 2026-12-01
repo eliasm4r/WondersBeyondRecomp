@@ -11,6 +11,9 @@ struct State {
     bool earned = false;
     int progress = 0;
     int goal = 0;
+    int tier = 0;
+    int64_t unlocked_at = 0;
+    bool fresh = false;
 };
 
 void start(const char* console, const char* game);
@@ -21,5 +24,8 @@ void poll();
 bool quiet();
 void publish(std::vector<State> states);
 std::vector<State> states();
+void keep_dates(const std::string& path);
+void unlocked(const std::string& name);
+void seen(const std::string& name);
 
 }

@@ -16,6 +16,8 @@ struct Achievement {
     int goal;
 };
 
+int achievement_tier(const char* name);
+
 std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* species_slots, const uint8_t* species_groups);
 
 }

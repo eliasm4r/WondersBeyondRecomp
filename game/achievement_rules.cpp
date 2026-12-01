@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <array>
+#include <cstring>
+#include <utility>
 
 namespace wp::game {
 
@@ -52,6 +54,17 @@ constexpr Milestone kStory[] = {
     {5240, "boss_4"},       {5300, "area_4"},        {5410, "boss_darkrai"}, {6000, "story_done"},
 };
 
+constexpr std::pair<const char*, int> kTiers[] = {
+    {"boss_1", 1},           {"area_1", 1},          {"area_2", 1},           {"all_heroes", 1},      {"area_3", 1},
+    {"area_4", 1},           {"friends_50", 1},      {"photos_100", 1},       {"attack_max", 1},      {"object_hits_100", 1},
+    {"goals_100", 1},        {"berries_10000", 1},   {"attraction_cake", 1},  {"attraction_dance", 1}, {"attraction_bash", 1},
+    {"attraction_flight", 1}, {"boss_2", 2},         {"boss_3", 2},           {"boss_4", 2},          {"boss_darkrai", 2},
+    {"story_done", 2},       {"friends_100", 2},     {"attacks_all_max", 2},  {"berries_collected_50000", 2}, {"dash_hits_500", 2},
+    {"attractions_all_first", 2}, {"explorer", 2},   {"portal_cove", 2},      {"portal_arbor", 2},    {"portal_crag", 2},
+    {"portal_tech", 2},      {"friends_all", 3},     {"quills_all", 3},       {"collection_all", 3},  {"berries_max", 3},
+    {"chases_all", 3},       {"battles_all", 3},     {"tournament", 3},
+};
+
 uint32_t be32(const uint8_t* p) {
     return static_cast<uint32_t>(p[0]) << 24 | static_cast<uint32_t>(p[1]) << 16 | static_cast<uint32_t>(p[2]) << 8 | p[3];
 }
@@ -85,6 +98,15 @@ int hero_flags(const uint8_t* save, int first, int last) {
     return count;
 }
 
+}
+
+int achievement_tier(const char* name) {
+    for (const auto& [key, tier] : kTiers) {
+        if (std::strcmp(key, name) == 0) {
+            return tier;
+        }
+    }
+    return 0;
 }
 
 std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* species_slots, const uint8_t* species_groups) {

@@ -3,6 +3,7 @@
 #include "achievement_rules.h"
 #include "modifiers.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <cstring>
@@ -43,17 +44,19 @@ bool cheating() {
 void publish(const std::vector<Achievement>& states) {
     std::vector<achievements::State> shown;
     for (const Achievement& state : states) {
-        shown.push_back({state.name, state.earned, state.progress, state.goal});
+        shown.push_back({state.name, state.earned, state.progress, state.goal, achievement_tier(state.name)});
     }
     achievements::publish(std::move(shown));
 }
 
-void announce(const char* name) {
+void announce(const char* name, const std::vector<Achievement>& states) {
+    achievements::unlocked(name);
     if (achievements::quiet()) {
         return;
     }
     std::string key = std::string("ach.") + name;
-    hint::toast(ui::label(key.c_str()), ui::label(("help." + key).c_str()));
+    int earned = static_cast<int>(std::count_if(states.begin(), states.end(), [](const Achievement& state) { return state.earned; }));
+    hint::toast(ui::label(key.c_str()), ui::label(("help." + key).c_str()), achievement_tier(name), earned, static_cast<int>(states.size()));
 }
 
 }
@@ -109,7 +112,7 @@ void achievements_frame(Cpu& c, bool park) {
         }
         achievements::event(state.name, frame);
         if (!loaded) {
-            announce(state.name);
+            announce(state.name, states);
         }
     }
 }

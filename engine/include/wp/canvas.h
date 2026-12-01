@@ -45,6 +45,9 @@ struct Canvas {
     void trophy(float cx, float cy, float size, uint32_t color, uint32_t hole);
     void padlock(float cx, float cy, float size, uint32_t color, uint32_t hole);
     void text(const Face& face, uint32_t color, const std::string& value, int left, int top, int right, int bottom, Align align, bool ellipsis);
+    void medal(float cx, float cy, float diameter, int tier, bool earned);
 };
+
+uint32_t tier_color(int tier);
 
 }

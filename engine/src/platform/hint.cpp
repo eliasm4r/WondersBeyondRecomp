@@ -4,7 +4,9 @@
 #include <array>
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <cstring>
+#include <cctype>
 #include <deque>
 #include <mutex>
 #include <string>
@@ -37,21 +39,13 @@ constexpr double kLeaveSeconds = 0.35;
 constexpr double kOvershoot = 1.70158;
 
 constexpr uint32_t rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a = 0xFF) {
-    return a << 24 | b << 16 | g << 8 | r;
+    return a << 24 | r << 16 | g << 8 | b;
 }
 
-constexpr uint32_t kToastBorder = rgba(232, 178, 48);
 constexpr uint32_t kToastBack = rgba(24, 27, 44, 0xF4);
 constexpr uint32_t kToastSheen = rgba(255, 255, 255, 0x0A);
-constexpr uint32_t kToastKicker = rgba(255, 204, 72);
 constexpr uint32_t kToastTitle = rgba(255, 255, 255);
 constexpr uint32_t kToastText = rgba(196, 204, 222);
-constexpr uint32_t kHalo = rgba(255, 196, 60, 0x38);
-constexpr uint32_t kCoinEdge = rgba(176, 112, 14);
-constexpr uint32_t kCoin = rgba(246, 190, 58);
-constexpr uint32_t kCoinFace = rgba(255, 216, 104);
-constexpr uint32_t kCup = rgba(255, 255, 255);
-constexpr uint32_t kCupShadow = rgba(150, 88, 6, 0x90);
 constexpr uint32_t kSparkle = rgba(255, 236, 170);
 constexpr double kPi = 3.14159265358979323846;
 
@@ -98,36 +92,33 @@ options::Image render_toast(const Entry& entry, int client_height) {
     int title_height = unit * 3 / 2;
     int text_height = unit * 23 / 20;
     int widest = unit * 17;
-    std::vector<std::string> lines = canvas::wrap(text, entry.lines[2], widest, 3);
-    float measured = std::max(canvas::text_width(kicker, entry.lines[0]), canvas::text_width(title, entry.lines[1]));
+    int tier = entry.lines.size() > 4 ? std::atoi(entry.lines[4].c_str()) : 2;
+    const std::string detail = entry.lines.size() > 3 ? entry.lines[3] : std::string();
+    uint32_t accent = canvas::tier_color(tier);
+    std::vector<std::string> lines = canvas::wrap(text, entry.lines[2], widest, 2);
+    float measured = std::max(canvas::text_width(kicker, entry.lines[0]) + canvas::text_width(kicker, detail) + unit, canvas::text_width(title, entry.lines[1]));
     for (const std::string& line : lines) {
         measured = std::max(measured, canvas::text_width(text, line));
     }
-    int text_width = std::clamp(static_cast<int>(std::ceil(measured)), unit * 9, widest);
+    int text_width = std::clamp(static_cast<int>(std::ceil(measured)), unit * 12, widest);
     int content = kicker_height + title_height + text_height * static_cast<int>(lines.size());
     int height = std::max(coin, content) + pad * 2;
     int width = pad + coin + pad + text_width + pad * 3 / 2;
     canvas::Canvas canvas{width, height, std::vector<uint32_t>(static_cast<size_t>(width) * height, 0)};
     int radius = unit * 3 / 4;
-    canvas.fill_round(0, 0, width, height, radius, kToastBorder);
+    canvas.fill_round(0, 0, width, height, radius, accent);
     canvas.fill_round(border, border, width - border, height - border, radius - border, kToastBack);
     canvas.fill_round(border, border, width - border, height / 2, radius - border, kToastSheen);
     float cx = pad + coin / 2.0f;
     float cy = height / 2.0f;
-    canvas.circle(cx, cy, coin * 0.5f + unit * 0.22f, kHalo);
-    canvas.circle(cx, cy, coin * 0.5f, kCoinEdge);
-    canvas.circle(cx, cy, coin * 0.44f, kCoin);
-    canvas.circle(cx, cy, coin * 0.36f, kCoinFace);
-    float s = coin * 0.46f;
-    float shadow = std::max(1.0f, unit * 0.07f);
-    canvas.trophy(cx + shadow, cy + shadow, s, kCupShadow, kCoinFace);
-    canvas.trophy(cx, cy, s, kCup, kCoinFace);
+    canvas.circle(cx, cy, coin * 0.5f + unit * 0.3f, (accent & 0x00FFFFFFu) | 0x30000000u);
+    canvas.medal(cx, cy, static_cast<float>(coin), tier, true);
     canvas.sparkle(cx + coin * 0.44f, cy - coin * 0.4f, unit * 0.36f, kSparkle);
     canvas.sparkle(cx - coin * 0.47f, cy + coin * 0.3f, unit * 0.24f, kSparkle);
-    canvas.sparkle(cx + coin * 0.52f, cy + coin * 0.2f, unit * 0.18f, kSparkle);
     int left = pad + coin + pad;
     int top = (height - content) / 2;
-    canvas.text(kicker, kToastKicker, entry.lines[0], left, top, width - pad, top + kicker_height, canvas::Align::Left, true);
+    canvas.text(kicker, accent, entry.lines[0], left, top, width - pad, top + kicker_height, canvas::Align::Left, true);
+    canvas.text(kicker, accent, detail, left, top, width - pad, top + kicker_height, canvas::Align::Right, true);
     top += kicker_height;
     canvas.text(title, kToastTitle, entry.lines[1], left, top, width - pad, top + title_height, canvas::Align::Left, true);
     top += title_height;
@@ -335,9 +326,28 @@ void clear_note() {
     refresh(lock);
 }
 
-void toast(const std::string& title, const std::string& text) {
+std::vector<std::string> toast_lines(const std::string& title, const std::string& text, int tier, int earned, int total) {
+    std::string key = "achievements.tier." + std::to_string(std::clamp(tier, 0, 3));
+    std::string detail = ui::label(key.c_str());
+    for (char& c : detail) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    detail += " \xC2\xB7 " +std::to_string(earned) + " / " + std::to_string(total);
+    return {ui::label("achievements.unlocked"), title, text, detail, std::to_string(std::clamp(tier, 0, 3))};
+}
+
+options::Image toast_preview(const std::string& title, const std::string& text, int tier, int earned, int total, int client_height) {
+    Entry entry;
+    entry.on = true;
+    entry.motion = Motion::Toast;
+    entry.lines = toast_lines(title, text, tier, earned, total);
+    return render_toast(entry, client_height);
+}
+
+void toast(const std::string& title, const std::string& text, int tier, int earned, int total) {
+    std::vector<std::string> lines = toast_lines(title, text, tier, earned, total);
     std::unique_lock<std::mutex> lock(g_mutex);
-    g_toasts.push_back({ui::label("achievements.unlocked"), title, text});
+    g_toasts.push_back(std::move(lines));
     if (next_toast()) {
         refresh(lock);
     }
@@ -371,7 +381,9 @@ options::Rect place(int client_width, int client_height, int width, int height) 
     result.y = client_height - margin - result.height;
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_visible && g_drawn.motion == Motion::Toast) {
+#ifdef __ANDROID__
         result.y = margin;
+#endif
         double seconds = age(g_drawn);
         double enter = std::clamp(seconds / kEnterSeconds, 0.0, 1.0) - 1.0;
         double shown = 1.0 + (kOvershoot + 1.0) * enter * enter * enter + kOvershoot * enter * enter;

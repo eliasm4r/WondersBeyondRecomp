@@ -303,6 +303,55 @@ void Canvas::sparkle(float cx, float cy, float size, uint32_t color) {
     fill_polygon(points, color);
 }
 
+namespace {
+
+constexpr uint32_t rgb(uint32_t r, uint32_t g, uint32_t b, uint32_t a = 0xFF) {
+    return a << 24 | r << 16 | g << 8 | b;
+}
+
+struct TierColors {
+    uint32_t back;
+    uint32_t cup;
+    uint32_t shade;
+    uint32_t accent;
+};
+
+constexpr TierColors kTiers[] = {
+    {rgb(154, 91, 38), rgb(240, 178, 122), rgb(196, 122, 61), rgb(227, 160, 102)},
+    {rgb(110, 123, 136), rgb(241, 245, 248), rgb(182, 194, 205), rgb(200, 211, 221)},
+    {rgb(176, 112, 14), rgb(255, 228, 138), rgb(242, 185, 48), rgb(255, 204, 72)},
+    {rgb(31, 111, 154), rgb(230, 251, 255), rgb(127, 221, 245), rgb(143, 230, 250)},
+};
+constexpr TierColors kLockedTier = {rgb(228, 224, 218), rgb(195, 189, 181), rgb(173, 166, 158), rgb(195, 189, 181)};
+
+const TierColors& tier_colors(int tier) {
+    return kTiers[std::clamp(tier, 0, 3)];
+}
+
+}
+
+uint32_t tier_color(int tier) {
+    return tier_colors(tier).accent;
+}
+
+void Canvas::medal(float cx, float cy, float diameter, int tier, bool earned) {
+    const TierColors& colors = earned ? tier_colors(tier) : kLockedTier;
+    float radius = diameter / 2;
+    float ring = std::max(1.0f, diameter * 0.045f);
+    circle(cx, cy, radius, colors.back);
+    circle(cx, cy, radius, rgb(255, 255, 255, earned ? 0x48 : 0x70));
+    circle(cx, cy, radius - ring, colors.back);
+    float size = diameter * 0.56f;
+    float shadow = std::max(1.0f, diameter * 0.035f);
+    trophy(cx + shadow, cy + shadow, size, colors.shade, colors.back);
+    trophy(cx, cy, size, colors.cup, colors.back);
+    if (earned && tier >= 3) {
+        float gem = diameter * 0.085f;
+        float gy = cy - size * 0.22f;
+        fill_polygon({{cx, gy - gem}, {cx + gem * 0.8f, gy}, {cx, gy + gem}, {cx - gem * 0.8f, gy}}, colors.back);
+    }
+}
+
 void Canvas::trophy(float cx, float cy, float s, uint32_t color, uint32_t hole) {
     circle(cx - 0.42f * s, cy - 0.24f * s, 0.19f * s, color);
     circle(cx + 0.42f * s, cy - 0.24f * s, 0.19f * s, color);
