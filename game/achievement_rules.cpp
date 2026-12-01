@@ -61,7 +61,7 @@ constexpr std::pair<const char*, int> kTiers[] = {
     {"attraction_flight", 1}, {"boss_2", 2},         {"boss_3", 2},           {"boss_4", 2},          {"boss_darkrai", 2},
     {"story_done", 2},       {"friends_100", 2},     {"attacks_all_max", 2},  {"berries_collected_50000", 2}, {"dash_hits_500", 2},
     {"attractions_all_first", 2}, {"explorer", 2},   {"portal_cove", 2},      {"portal_arbor", 2},    {"portal_crag", 2},
-    {"portal_tech", 2},      {"friends_all", 3},     {"quills_all", 3},       {"collection_all", 3},  {"berries_max", 3},
+    {"portal_tech", 2},      {"friends_all", 3},     {"quills_all", 3},       {"collection_all", 3},  {"berries_max", 2},
     {"chases_all", 3},       {"battles_all", 3},     {"tournament", 3},
 };
 
@@ -176,7 +176,7 @@ std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* 
 
     int32_t wallet = static_cast<int32_t>(be32(save + kWallet));
     count(wallet, 10000, "berries_10000");
-    count(wallet, 99999, "berries_max");
+    count(wallet, 30000, "berries_max");
 
     const char* attractions[] = {"attraction_cake", "attraction_dance", "attraction_bash", "attraction_flight"};
     for (int i = 0; i < 4; i++) {

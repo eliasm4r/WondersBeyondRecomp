@@ -497,7 +497,7 @@ void test_achievement_rules() {
     for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
         tiers[wp::game::achievement_tier(state.name)]++;
     }
-    CHECK(tiers[0] == 12 && tiers[1] == 16 && tiers[2] == 15 && tiers[3] == 7);
+    CHECK(tiers[0] == 12 && tiers[1] == 16 && tiers[2] == 16 && tiers[3] == 6);
     auto has = [&](const char* name) {
         for (const wp::game::Achievement& state : wp::game::achievement_states(save.data(), slots.data(), groups.data())) {
             if (std::strcmp(state.name, name) == 0) {
@@ -2642,13 +2642,16 @@ void test_options_menu() {
     CHECK(menu.rows().size() == 2 && menu.rows()[1].key == "cheats.unlock");
     menu.select(1);
     CHECK(menu.handle(wp::options::Action::Accept).empty());
-    CHECK(menu.rows().size() == 4 && menu.rows()[1].key == "cheats.warning" && menu.rows()[3].key == "cheats.cancel");
-    menu.select(3);
-    CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.rows().size() == 2);
+    CHECK(menu.popup() && menu.rows().size() == 2 && menu.rows()[0].key == "cheats.confirm" && menu.selection() == 1);
+    CHECK(menu.handle(wp::options::Action::Next).empty() && menu.selection() == 0);
+    CHECK(menu.handle(wp::options::Action::Close).empty() && menu.open() && !menu.popup() && menu.rows().size() == 2);
     menu.select(1);
     menu.handle(wp::options::Action::Accept);
-    menu.select(2);
-    CHECK(menu.handle(wp::options::Action::Accept).empty());
+    CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.rows().size() == 2 && !menu.popup());
+    menu.select(1);
+    menu.handle(wp::options::Action::Accept);
+    menu.select(0);
+    CHECK(menu.handle(wp::options::Action::Accept).empty() && !menu.popup());
     CHECK(menu.rows().size() == 8 && menu.rows()[1].key == "cheats.run_speed");
     menu.select_tab(2);
     CHECK(menu.rows()[0].key == "audio.volume");
@@ -3207,7 +3210,6 @@ void test_options_render() {
         cheats.select_tab(6);
         cheats.select(1);
         cheats.handle(wp::options::Action::Accept);
-        cheats.select(2);
         save_menu_png(wp::options::render(cheats, 1080), std::string(prefix) + "_triches_question_fr.png");
         const char* names[] = {"plants_100", "friends_50", "boss_2", "friends_all"};
         for (int tier = 0; tier < 4; tier++) {

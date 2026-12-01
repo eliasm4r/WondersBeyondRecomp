@@ -72,6 +72,7 @@ public:
     void select(size_t index);
     size_t scroll() const { return scroll_; }
     size_t visible_rows() const;
+    bool popup() const;
     void scroll_by(int rows);
     std::vector<Row> rows() const;
     std::string handle(Action action);
@@ -128,6 +129,7 @@ struct Layout {
     size_t total = 0;
     size_t scroll = 0;
     size_t visible = kVisibleRows;
+    bool popup = false;
 };
 
 struct Rect {
@@ -138,6 +140,8 @@ struct Rect {
 };
 
 Layout layout(int client_height, size_t total_rows, size_t scroll, size_t visible = kVisibleRows);
+Rect popup_rect(const Layout& layout);
+Rect popup_button_rect(const Layout& layout, int button);
 Rect place(int client_width, int client_height, int width, int height);
 Rect tab_rect(const Layout& layout, size_t tab);
 Rect rows_rect(const Layout& layout);

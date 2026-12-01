@@ -222,6 +222,55 @@ void draw_achievement_total(Canvas& canvas, const std::vector<achievements::Stat
     }
 }
 
+constexpr uint32_t kShade = rgba(30, 24, 20, 0xA8);
+constexpr uint32_t kDanger = rgba(226, 52, 59);
+constexpr uint32_t kDangerHover = rgba(238, 96, 100);
+
+void draw_popup(Canvas& canvas, const Menu& menu, const Layout& frame) {
+    int unit = frame.unit;
+    float panel_width = static_cast<float>(frame.width - frame.edge);
+    float panel_height = static_cast<float>(frame.height - frame.edge);
+    canvas.fill_polygon(outline(0.0f, 0.0f, panel_width, panel_height), kShade);
+    Rect box = popup_rect(frame);
+    int radius = unit;
+    canvas.fill_round(box.x + unit / 3, box.y + unit / 3, box.x + box.width + unit / 3, box.y + box.height + unit / 3, radius, kOrange | 0xFF000000u);
+    canvas.fill_round(box.x, box.y, box.x + box.width, box.y + box.height, radius, kPanel | 0xFF000000u);
+    float cx = box.x + box.width / 2.0f;
+    float sign = unit * 1.5f;
+    float top = box.y + unit * 1.2f;
+    canvas.fill_polygon({{cx, top}, {cx + sign * 1.1f, top + sign * 1.9f}, {cx - sign * 1.1f, top + sign * 1.9f}}, kDanger);
+    Face mark = canvas::make_face(FontId::Heavy, static_cast<int>(sign * 1.3f));
+    canvas.text(mark, kWhite | 0xFF000000u, "!", static_cast<int>(cx - sign), static_cast<int>(top + sign * 0.45f), static_cast<int>(cx + sign),
+                static_cast<int>(top + sign * 1.95f), Align::Center, false);
+    Face title = canvas::make_face(FontId::Heavy, unit * 3 / 2, kRowSpacing);
+    int y = static_cast<int>(top + sign * 2.2f);
+    canvas.text(title, kInk, ui::label("cheats.ask_title"), box.x + unit, y, box.x + box.width - unit, y + unit * 2, Align::Center, true);
+    y += unit * 2 + unit / 4;
+    Face body = canvas::make_face(FontId::Body, unit * 9 / 10);
+    std::string message = std::string(ui::label("cheats.warning")) + " " + ui::label("help.cheats.warning");
+    std::vector<std::string> lines = canvas::wrap(body, message, box.width - unit * 3, 3);
+    for (const std::string& line : lines) {
+        canvas.text(body, kHelpInk, line, box.x + unit, y, box.x + box.width - unit, y + unit * 6 / 5, Align::Center, true);
+        y += unit * 6 / 5;
+    }
+    Face button_face = canvas::make_face(FontId::Heavy, unit * 11 / 10, kTabSpacing);
+    const Hover& hover = menu.hover();
+    for (int button = 0; button < 2; button++) {
+        Rect r = popup_button_rect(frame, button);
+        bool selected = menu.selection() == static_cast<size_t>(button);
+        bool over = hover.row == button;
+        uint32_t fill = button == 0 ? (over ? kDangerHover : kDanger) : (over ? kOrangeHover : kOrange) | 0xFF000000u;
+        if (selected) {
+            int ring = std::max(3, unit / 5);
+            canvas.fill_round(r.x - ring * 2, r.y - ring * 2, r.x + r.width + ring * 2, r.y + r.height + ring * 2, r.height / 2 + ring * 2, kInk | 0xFF000000u);
+            canvas.fill_round(r.x - ring, r.y - ring, r.x + r.width + ring, r.y + r.height + ring, r.height / 2 + ring, kPanel | 0xFF000000u);
+        }
+        canvas.fill_round(r.x, r.y, r.x + r.width, r.y + r.height, r.height / 2, fill);
+        canvas.text(button_face, kWhite | 0xFF000000u, ui::label(button == 0 ? "cheats.do.confirm" : "cheats.do.cancel"), r.x, r.y, r.x + r.width, r.y + r.height,
+                    Align::Center, true);
+    }
+}
+
 struct Hint {
     std::vector<std::string> caps;
     const char* word;
@@ -421,6 +470,7 @@ Image render(const Menu& menu, int client_height) {
     Image image;
     std::vector<Row> rows = menu.rows();
     Layout frame = layout(client_height, rows.size(), menu.scroll(), menu.visible_rows());
+    frame.popup = menu.popup();
     if (frame.width <= 0 || frame.height <= 0 || !canvas::font_ok(FontId::Body)) {
         return image;
     }
@@ -457,7 +507,7 @@ Image render(const Menu& menu, int client_height) {
     std::vector<achievements::State> states = menu.tab() == kTabCount - 1 ? achievements::states() : std::vector<achievements::State>{};
     Face note_face = canvas::make_face(FontId::Body, unit * 3 / 4);
     size_t first = frame.scroll;
-    size_t last = std::min(rows.size(), first + frame.visible);
+    size_t last = frame.popup ? first : std::min(rows.size(), first + frame.visible);
     for (size_t index = first; index < last; index++) {
         const Row& row = rows[index];
         size_t visible = index - first;
@@ -531,6 +581,9 @@ Image render(const Menu& menu, int client_height) {
     }
     bool accepts = menu.selection() < rows.size() && (rows[menu.selection()].kind == Kind::Key || rows[menu.selection()].kind == Kind::Pad || rows[menu.selection()].kind == Kind::Button);
     draw_hints(canvas, hints_rect(frame), unit, accepts);
+    if (frame.popup) {
+        draw_popup(canvas, menu, frame);
+    }
 
     image.width = static_cast<uint32_t>(frame.width);
     image.height = static_cast<uint32_t>(frame.height);

@@ -55,7 +55,9 @@ constexpr unsigned kKeyE = 'E';
 constexpr unsigned kKeyQ = 'Q';
 
 Layout current_layout(int client_height) {
-    return layout(client_height, g_menu.rows().size(), g_menu.scroll(), g_menu.visible_rows());
+    Layout frame = layout(client_height, g_menu.rows().size(), g_menu.scroll(), g_menu.visible_rows());
+    frame.popup = g_menu.popup();
+    return frame;
 }
 
 int client_height() {

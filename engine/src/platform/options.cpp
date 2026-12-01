@@ -223,7 +223,7 @@ std::vector<std::string> cheat_keys() {
     if (cheats_open()) {
         keys.insert(keys.end(), std::begin(kCheatKeys), std::end(kCheatKeys));
     } else if (g_cheat_step == CheatStep::Asking) {
-        keys.insert(keys.end(), {kCheatsWarning, kCheatsConfirm, kCheatsCancel});
+        return {kCheatsConfirm, kCheatsCancel};
     } else {
         keys.push_back(kCheatsUnlock);
     }
@@ -951,6 +951,10 @@ void Menu::select(size_t index) {
     }
 }
 
+bool Menu::popup() const {
+    return tab_ == 6 && g_cheat_step == CheatStep::Asking && !cheats_open();
+}
+
 size_t Menu::visible_rows() const {
     return tab_ == kTabCount - 1 ? kTallRows : kVisibleRows;
 }
@@ -1164,6 +1168,15 @@ std::string Menu::handle(Action action) {
         capturing_ = false;
         return "";
     }
+    if (popup() && (action == Action::Previous || action == Action::Next)) {
+        selection_ = selection_ == 0 ? 1 : 0;
+        return "";
+    }
+    if (popup() && (action == Action::Close || action == Action::TabPrevious || action == Action::TabNext)) {
+        g_cheat_step = CheatStep::Closed;
+        selection_ = 0;
+        return "";
+    }
     const std::string key = keys[selection_];
     Kind type = kind(key);
     bool changes_value = action == Action::Previous || action == Action::Next || action == Action::Accept;
@@ -1193,7 +1206,7 @@ std::string Menu::handle(Action action) {
     if (changes_value && ((starts_with(key, "saves.cloud_") && cloud_action(key, action)) || (starts_with(key, "online.") && online_action(key, action)) || (starts_with(key, "cheats.") && cheats_action(key, action)))) {
         std::vector<std::string> updated = this->keys();
         auto opened = g_field ? std::find(updated.begin(), updated.end(), g_field) : updated.end();
-        selection_ = !field_was_open && opened != updated.end() ? static_cast<size_t>(opened - updated.begin()) : std::min(selection_, updated.size() - 1);
+        selection_ = !field_was_open && opened != updated.end() ? static_cast<size_t>(opened - updated.begin()) : popup() ? 1 : std::min(selection_, updated.size() - 1);
         keep_visible();
         return "";
     }
@@ -1491,6 +1504,26 @@ Rect control_rect(const Layout& layout, size_t visible_row) {
     return result;
 }
 
+Rect popup_rect(const Layout& layout) {
+    Rect result;
+    result.width = layout.unit * 34;
+    result.height = layout.unit * 15;
+    result.x = (layout.width - layout.edge - result.width) / 2;
+    result.y = (layout.height - layout.edge - result.height) / 2;
+    return result;
+}
+
+Rect popup_button_rect(const Layout& layout, int button) {
+    Rect popup = popup_rect(layout);
+    Rect result;
+    result.width = layout.unit * 13;
+    result.height = layout.unit * 5 / 2;
+    int gap = layout.unit * 2;
+    result.x = popup.x + (popup.width - result.width * 2 - gap) / 2 + button * (result.width + gap);
+    result.y = popup.y + popup.height - layout.unit * 2 - result.height;
+    return result;
+}
+
 Rect close_rect(const Layout& layout) {
     Rect result;
     int unit = layout.unit;
@@ -1512,6 +1545,15 @@ Hover hit_test(const Layout& layout, const Rect& placed, int x, int y) {
         return bx >= rect.x - margin && bx < rect.x + rect.width + margin && by >= rect.y - margin && by < rect.y + rect.height + margin;
     };
     int margin = layout.unit / 2;
+    if (layout.popup) {
+        for (int button = 0; button < 2; button++) {
+            if (inside(popup_button_rect(layout, button), 0)) {
+                result.row = button;
+                result.part = Part::Value;
+            }
+        }
+        return result;
+    }
     if (inside(close_rect(layout), margin)) {
         result.part = Part::Close;
         return result;
