@@ -44,6 +44,7 @@ constexpr const char* kLiveKeys[] = {
     "camera.free",          "camera.mouse_speed",   "camera.stick_speed",    "camera.invert_y",    "video.bug_recorder",
     "system.check_updates", "system.update",        "video.aspect",          "game.text_speed",
     "game.skip_movies",     "game.button_icons",    "video.hd_textures",   "game.save_photos",     "cheats.berries",       "cheats.prices",        "cheats.chase_speed",   "cheats.damage_dealt",  "cheats.damage_taken",  "cheats.run_speed",     "cheats.jump",
+    "cheats.unlock",        "cheats.warning",       "cheats.confirm",       "cheats.cancel",
     "input.touch",          "input.touch_size",     "input.touch_opacity",   "input.phone_shake",  "camera.touch_speed",
 };
 
@@ -191,6 +192,50 @@ void add_code_character(char character) {
         close_code_entry();
         cloud::link(code);
     }
+}
+
+constexpr const char* kCheatsUnlock = "cheats.unlock";
+constexpr const char* kCheatsWarning = "cheats.warning";
+constexpr const char* kCheatsConfirm = "cheats.confirm";
+constexpr const char* kCheatsCancel = "cheats.cancel";
+constexpr const char* kCheatKeys[] = {"cheats.run_speed", "cheats.jump", "cheats.damage_dealt", "cheats.damage_taken", "cheats.berries", "cheats.prices", "cheats.chase_speed"};
+
+enum class CheatStep { Closed, Asking, Open };
+CheatStep g_cheat_step = CheatStep::Closed;
+
+bool cheats_open() {
+    if (g_cheat_step == CheatStep::Open || achievements::locked()) {
+        return true;
+    }
+    for (const char* key : kCheatKeys) {
+        if (settings::text(key, nullptr) != "100") {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::vector<std::string> cheat_keys() {
+    std::vector<std::string> keys;
+    if (!kPhone) {
+        keys.push_back(kFlyCamera);
+    }
+    if (cheats_open()) {
+        keys.insert(keys.end(), std::begin(kCheatKeys), std::end(kCheatKeys));
+    } else if (g_cheat_step == CheatStep::Asking) {
+        keys.insert(keys.end(), {kCheatsWarning, kCheatsConfirm, kCheatsCancel});
+    } else {
+        keys.push_back(kCheatsUnlock);
+    }
+    return keys;
+}
+
+bool cheats_action(const std::string& key, Action action) {
+    if (action != Action::Accept || (key != kCheatsUnlock && key != kCheatsConfirm && key != kCheatsCancel)) {
+        return false;
+    }
+    g_cheat_step = key == kCheatsUnlock ? CheatStep::Asking : key == kCheatsConfirm ? CheatStep::Open : CheatStep::Closed;
+    return true;
 }
 
 bool cloud_action(const std::string& key, Action action) {
@@ -582,10 +627,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
         return keys;
     }
     case 6:
-        if (kPhone) {
-            return {"cheats.run_speed", "cheats.jump", "cheats.damage_dealt", "cheats.damage_taken", "cheats.berries", "cheats.prices", "cheats.chase_speed"};
-        }
-        return {kFlyCamera, "cheats.run_speed", "cheats.jump", "cheats.damage_dealt", "cheats.damage_taken", "cheats.berries", "cheats.prices", "cheats.chase_speed"};
+        return cheat_keys();
     case 7: {
         std::vector<std::string> keys = cloud_keys();
         keys.push_back("saves.backups");
@@ -617,12 +659,12 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
 }
 
 Kind kind(const std::string& key) {
-    if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kHdTextures || key == kFlyCamera || key == kCloudCreate || key == kCloudEnter ||
+    if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kHdTextures || key == kFlyCamera || key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel || key == kCloudCreate || key == kCloudEnter ||
         key == kCloudAdd || key == kCloudErase || key == kCloudCancel || key == kCloudKeepHere || key == kCloudKeepOther || key == kCloudOff || key == kOnlineName ||
         key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
     }
-    if (key == kAchievementCount || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
+    if (key == kAchievementCount || key == kCheatsWarning || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
         return Kind::Info;
     }
     if (starts_with(key, "keys.")) {
@@ -870,6 +912,7 @@ std::string step_value(const std::string& key, const std::string& value, int ste
 
 void Menu::set_open(bool open) {
     open_ = open;
+    g_cheat_step = CheatStep::Closed;
     capturing_ = false;
     hover_ = Hover{};
     if (open && device_ != Device::Keyboard) {
@@ -1009,6 +1052,10 @@ std::vector<Row> Menu::rows() const {
             row.value = ui::label("saves.cloud.do_erase");
         } else if (key == kCloudCancel) {
             row.value = ui::label("saves.cloud_cancel");
+        } else if (key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel) {
+            row.value = ui::label(("cheats.do." + key.substr(7)).c_str());
+        } else if (key == kCheatsWarning) {
+            row.value = "";
         } else if (key == kCloudOff) {
             row.value = ui::label("saves.cloud.do_off");
         } else if (key == kCloudKeepHere) {
@@ -1143,7 +1190,7 @@ std::string Menu::handle(Action action) {
         leave_field();
     }
     bool field_was_open = g_field != nullptr;
-    if (changes_value && ((starts_with(key, "saves.cloud_") && cloud_action(key, action)) || (starts_with(key, "online.") && online_action(key, action)))) {
+    if (changes_value && ((starts_with(key, "saves.cloud_") && cloud_action(key, action)) || (starts_with(key, "online.") && online_action(key, action)) || (starts_with(key, "cheats.") && cheats_action(key, action)))) {
         std::vector<std::string> updated = this->keys();
         auto opened = g_field ? std::find(updated.begin(), updated.end(), g_field) : updated.end();
         selection_ = !field_was_open && opened != updated.end() ? static_cast<size_t>(opened - updated.begin()) : std::min(selection_, updated.size() - 1);

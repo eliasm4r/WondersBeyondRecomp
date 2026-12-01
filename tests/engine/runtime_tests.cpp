@@ -565,6 +565,13 @@ void test_achievement_rules() {
     std::ifstream saved(remembered);
     std::string text((std::istreambuf_iterator<char>(saved)), std::istreambuf_iterator<char>());
     CHECK(text.find("friends_50 0 0 0 31 50") != std::string::npos && text.find("boss_1 1700000000 0 1 0 0") != std::string::npos);
+    wp::achievements::mark_cheated("GD1", {"boss_1", "story_start"});
+    wp::achievements::keep_dates(remembered);
+    std::vector<std::string> kept;
+    CHECK(wp::achievements::cheated_save("GD1", kept) && kept.size() == 2 && kept[1] == "story_start");
+    CHECK(!wp::achievements::cheated_save("GD0", kept));
+    wp::achievements::clear_cheated("GD1");
+    CHECK(!wp::achievements::cheated_save("GD1", kept));
     wp::achievements::publish({});
 }
 
@@ -2429,7 +2436,7 @@ void test_options_menu() {
     CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "system.discord", "stats.play_time"}));
     CHECK((wp::options::tab_keys(7) == std::vector<std::string>{"saves.cloud_status", "saves.cloud_create", "saves.cloud_enter", "saves.backups"}));
     CHECK((wp::options::tab_keys(2) == std::vector<std::string>{"audio.volume", "audio.mute", "audio.wiimote_speaker"}));
-    CHECK((wp::options::tab_keys(6) == std::vector<std::string>{"cheats.fly_camera", "cheats.run_speed", "cheats.jump", "cheats.damage_dealt", "cheats.damage_taken", "cheats.berries", "cheats.prices", "cheats.chase_speed"}));
+    CHECK((wp::options::tab_keys(6) == std::vector<std::string>{"cheats.fly_camera", "cheats.unlock"}));
     CHECK((wp::options::choices("cheats.damage_taken") == std::vector<std::string>{"100", "150", "200", "300", "500", "1000", "0", "25", "50", "75"}) && wp::settings::number("cheats.jump", nullptr) == 100);
     CHECK((wp::options::tab_keys(4) == std::vector<std::string>{"system.interface_language", "system.language"}));
     std::vector<std::string> advanced = {"overlay.show", "overlay.level", "overlay.corner", "video.show_fps", "video.custom_textures", "video.hd_textures", "video.dump_textures", "video.bug_recorder", "system.update"};
@@ -2631,6 +2638,18 @@ void test_options_menu() {
     wp::free_camera::toggle_fly();
     CHECK(!wp::free_camera::flying());
     menu.set_open(true);
+    menu.select_tab(6);
+    CHECK(menu.rows().size() == 2 && menu.rows()[1].key == "cheats.unlock");
+    menu.select(1);
+    CHECK(menu.handle(wp::options::Action::Accept).empty());
+    CHECK(menu.rows().size() == 4 && menu.rows()[1].key == "cheats.warning" && menu.rows()[3].key == "cheats.cancel");
+    menu.select(3);
+    CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.rows().size() == 2);
+    menu.select(1);
+    menu.handle(wp::options::Action::Accept);
+    menu.select(2);
+    CHECK(menu.handle(wp::options::Action::Accept).empty());
+    CHECK(menu.rows().size() == 8 && menu.rows()[1].key == "cheats.run_speed");
     menu.select_tab(2);
     CHECK(menu.rows()[0].key == "audio.volume");
     CHECK(menu.handle(wp::options::Action::Previous) == "audio.volume");
@@ -3179,6 +3198,17 @@ void test_options_render() {
             list.handle(wp::options::Action::Down);
         }
         save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_bas_fr.png");
+        wp::achievements::set_locked(true);
+        list.select(0);
+        save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_triche_fr.png");
+        wp::achievements::set_locked(false);
+        wp::options::Menu cheats;
+        cheats.set_open(true);
+        cheats.select_tab(6);
+        cheats.select(1);
+        cheats.handle(wp::options::Action::Accept);
+        cheats.select(2);
+        save_menu_png(wp::options::render(cheats, 1080), std::string(prefix) + "_triches_question_fr.png");
         const char* names[] = {"plants_100", "friends_50", "boss_2", "friends_all"};
         for (int tier = 0; tier < 4; tier++) {
             std::string key = std::string("ach.") + names[tier];

@@ -208,7 +208,16 @@ void draw_achievement_total(Canvas& canvas, const std::vector<achievements::Stat
     }
     int bar_left = left + count_width + of_width + unit;
     int bar = std::max(5, unit / 2);
-    if (tiers_left - bar_left > unit * 3) {
+    if (achievements::locked()) {
+        Face note = canvas::make_face(FontId::Heavy, unit * 7 / 10);
+        std::vector<std::string> lines = canvas::wrap(note, ui::label("achievements.locked"), tiers_left - bar_left, 2);
+        int line_height = unit * 9 / 10;
+        int top = middle - line_height * static_cast<int>(lines.size()) / 2;
+        for (const std::string& line : lines) {
+            canvas.text(note, kNew, line, bar_left, top, tiers_left, top + line_height, Align::Left, true);
+            top += line_height;
+        }
+    } else if (tiers_left - bar_left > unit * 3) {
         progress_bar(canvas, bar_left, middle - bar / 2, tiers_left, middle - bar / 2 + bar, total > 0 ? static_cast<double>(earned) / total : 0.0, kGold);
     }
 }
@@ -478,7 +487,7 @@ Image render(const Menu& menu, int client_height) {
             }
         }
         int label_left = r.x + unit + unit / 2;
-        int label_right = control.x - unit / 2;
+        int label_right = row.kind == Kind::Info && row.value.empty() ? r.x + r.width - unit : control.x - unit / 2;
         if (row.key == "achievements.count") {
             draw_achievement_total(canvas, states, r, unit);
             continue;

@@ -46,7 +46,10 @@ struct Unlock {
 };
 
 std::map<std::string, Unlock> g_dates;
+std::map<std::string, std::vector<std::string>> g_cheated;
 std::string g_dates_path;
+std::atomic<bool> g_locked{false};
+constexpr const char* kCheated = "@cheated";
 
 void write_dates() {
     if (g_dates_path.empty()) {
@@ -57,6 +60,13 @@ void write_dates() {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
         for (const auto& [name, unlock] : g_dates) {
             file << name << ' ' << unlock.when << ' ' << (unlock.fresh ? 1 : 0) << ' ' << (unlock.earned ? 1 : 0) << ' ' << unlock.progress << ' ' << unlock.goal << '\n';
+        }
+        for (const auto& [save, earned] : g_cheated) {
+            file << kCheated << ' ' << save;
+            for (const std::string& name : earned) {
+                file << ' ' << name;
+            }
+            file << '\n';
         }
         if (!file.flush()) {
             return;
@@ -209,6 +219,15 @@ void keep_dates(const std::string& path) {
     while (std::getline(file, line)) {
         std::istringstream fields(line);
         std::string name;
+        if (line.rfind(kCheated, 0) == 0) {
+            std::string save;
+            fields >> name >> save;
+            std::vector<std::string>& earned = g_cheated[save];
+            while (fields >> name) {
+                earned.push_back(name);
+            }
+            continue;
+        }
         Unlock unlock;
         int fresh = 0;
         int earned = 0;
@@ -238,6 +257,37 @@ void seen(const std::string& name) {
     }
     found->second.fresh = false;
     write_dates();
+}
+
+bool cheated_save(const std::string& save, std::vector<std::string>& earned) {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    auto found = g_cheated.find(save);
+    if (found == g_cheated.end()) {
+        return false;
+    }
+    earned = found->second;
+    return true;
+}
+
+void mark_cheated(const std::string& save, const std::vector<std::string>& earned) {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    g_cheated[save] = earned;
+    write_dates();
+}
+
+void clear_cheated(const std::string& save) {
+    std::lock_guard<std::mutex> lock(g_states_lock);
+    if (g_cheated.erase(save)) {
+        write_dates();
+    }
+}
+
+void set_locked(bool locked) {
+    g_locked = locked;
+}
+
+bool locked() {
+    return g_locked;
 }
 
 void publish(std::vector<State> states, bool from_save) {
