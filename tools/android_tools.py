@@ -153,7 +153,9 @@ def main():
     if options.install:
         return install_on_phone(options.saves)
     java = TOOLS / "jdk" if (TOOLS / "jdk").is_dir() else Path(os.environ.get("JAVA_HOME", ""))
-    cmake = shutil.which("cmake") or "cmake"
+    bundled = sorted((ROOT / "toolchain").glob("**/bin/cmake.exe" if WINDOWS else "**/bin/cmake"))
+    cmake = shutil.which("cmake") or (str(bundled[-1]) if bundled else "cmake")
+    os.environ["PATH"] = str(ROOT / "toolchain") + os.pathsep + os.environ["PATH"]
     command = [sys.executable, str(ROOT / "tools" / "build_apk.py"), "--sdk", str(TOOLS / "sdk"), "--ndk", str(TOOLS / "ndk"), "--java", str(java),
                "--cmake", cmake, "--target", options.target, "--abi", options.abi]
     return subprocess.call(command, cwd=ROOT)
