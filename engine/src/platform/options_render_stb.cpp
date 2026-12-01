@@ -171,10 +171,6 @@ void draw_achievement(Canvas& canvas, const Row& row, const achievements::State&
         int bar = std::max(4, unit * 2 / 5);
         int top = middle + unit / 4;
         progress_bar(canvas, right - status, top, right, top + bar, static_cast<double>(state.progress) / state.goal, kOrange);
-    } else {
-        int top = middle - pill_height / 2;
-        canvas.fill_round(right - pill_width, top, right, top + pill_height, pill_height / 2, kChip);
-        canvas.text(pill, kInkMuted, tier, right - pill_width, top, right, top + pill_height, Align::Center, true);
     }
 }
 
