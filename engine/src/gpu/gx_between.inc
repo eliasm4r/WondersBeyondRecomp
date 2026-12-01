@@ -2301,6 +2301,23 @@ bool camera_moves_sanely(const RecordedDraw& draw, const CameraMotion& camera, f
     return true;
 }
 
+float center_gap(const RecordedDraw& draw, const RecordedDraw& before) {
+    if (draw.positions == 0 || draw.positions != before.positions) {
+        return 1e30f;
+    }
+    double gap[2] = {};
+    for (uint32_t i = 0; i < draw.positions; i++) {
+        const std::array<float, 4>& a = g_previous.positions[before.first_position + i];
+        const std::array<float, 4>& b = g_record.positions[draw.first_position + i];
+        if (!(a[3] > 0.0f) || !(b[3] > 0.0f)) {
+            return 1e30f;
+        }
+        gap[0] += b[0] / b[3] - a[0] / a[3];
+        gap[1] += b[1] / b[3] - a[1] / a[3];
+    }
+    return static_cast<float>(std::max(std::fabs(gap[0]), std::fabs(gap[1])) / draw.positions);
+}
+
 bool fixed_on_screen(const RecordedDraw& draw, const RecordedDraw& before) {
     return draw.positions != 0 && draw.positions == before.positions &&
            std::memcmp(&g_record.positions[draw.first_position], &g_previous.positions[before.first_position], draw.positions * sizeof(std::array<float, 4>)) == 0;
@@ -2412,6 +2429,19 @@ void pair_frame() {
     static std::vector<uint8_t> column;
     target.assign(partner.size(), kUnmatched);
     column.assign(partner.size(), 0);
+    constexpr float kStillPair = 0.01f;
+    constexpr float kShortPair = 0.05f;
+    static std::vector<uint64_t> missed;
+    missed.clear();
+    for (size_t d = 0; d < partner.size(); d++) {
+        const RecordedDraw& draw = g_record.draws[d];
+        size_t camera = camera_of(draw.camera);
+        if (partner[d] < kRejected && camera < kMaxCameras && (kind[d] == kSameCount || kind[d] == kCountChanged) &&
+            center_gap(draw, g_previous.draws[partner[d]]) <= kStillPair && !near_camera_path(draw, g_previous.draws[partner[d]], g_cameras[camera])) {
+            missed.push_back(draw.key);
+        }
+    }
+    std::sort(missed.begin(), missed.end());
     parallel_for(partner.size(), [](size_t d) {
         const RecordedDraw& draw = g_record.draws[d];
         if (draw.vertices == 0) {
@@ -2427,6 +2457,11 @@ void pair_frame() {
         if (pair && camera < kMaxCameras && kind[d] != kOnly && fixed_on_screen(draw, g_previous.draws[partner[d]])) {
             target[d] = partner[d];
             column[d] = 1;
+        } else if (camera < kMaxCameras && kind[d] != kOnly && std::binary_search(missed.begin(), missed.end(), draw.key)) {
+            bool close = pair && center_gap(draw, g_previous.draws[partner[d]]) <= kShortPair;
+            target[d] = close ? partner[d] : kUnmatched;
+            column[d] = close ? 1 : 2;
+            g_world_camera[d] = static_cast<uint8_t>(kMaxCameras);
         } else if (camera < kMaxCameras && !(pair && (kind[d] == kOnly || (kind[d] == kSameCount && near_camera_path(draw, g_previous.draws[partner[d]], g_cameras[camera]))))) {
             constexpr float kLeastForNewDraw = 0.004f;
             bool sane = camera_moves_sanely(draw, g_cameras[camera], kLeastForNewDraw);
