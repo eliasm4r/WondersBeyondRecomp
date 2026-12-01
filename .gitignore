@@ -4,6 +4,7 @@
 /game/backups/
 /game/settings.ini
 /game/stats.ini
+/game/achievements.txt
 /game/textures/
 /game/android.keystore
 /game/android.keystore.password
