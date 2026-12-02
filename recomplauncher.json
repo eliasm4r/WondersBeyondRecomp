@@ -12,13 +12,13 @@
     ]
   },
   "prepare": {
-    "program": ["python/pythonw.exe"],
+    "program": ["python/pythonw.exe", "Setup.sh", "Setup.command"],
     "args": ["{install}/installer/setup.py", "--prepare", "--game", "{game}"],
     "label": "Builds the game from your disc: downloads the build tools, then translates and compiles the game code. About 5 minutes.",
     "timeout": 3600
   },
   "start": {
-    "program": ["python/pythonw.exe"],
+    "program": ["python/pythonw.exe", "Setup.sh", "Setup.command"],
     "args": ["{install}/installer/setup.py", "--start"],
     "env": { "WP_ROOT": "{install}" }
   },

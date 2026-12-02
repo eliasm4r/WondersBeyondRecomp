@@ -48,4 +48,8 @@ if [ ! -x python/bin/python3 ]; then
     tar -xzf python.tar.gz && rm -f python.tar.gz
 fi
 
+if [ "${1##*/}" = "setup.py" ]; then
+    shift
+fi
+
 exec python/bin/python3 installer/setup.py "$@"
