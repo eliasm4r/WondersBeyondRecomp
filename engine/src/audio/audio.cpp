@@ -426,7 +426,8 @@ void update() {
 }
 
 void start_output() {
-    std::thread(output_thread).detach();
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(output_thread).detach(); });
 }
 
 void push_speaker(uint32_t channel, const int16_t* samples, size_t count, uint32_t rate, float volume) {
