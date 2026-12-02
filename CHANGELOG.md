@@ -10,6 +10,13 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.6.1-alpha · 2026-12-02
+
+### Changed
+- **Linux and Steam Deck**: the game now draws with **Vulkan** when your system has it, so the in-between images work there too: 60 fps and more instead of 30. Without Vulkan it keeps using OpenGL.
+- **Sound on Steam Deck and Linux**: no more choppy audio that cut out several times a second and made the game feel slow.
+- **RecompLauncher on Linux and macOS**: installing and updating the game now work there too. Before, an update showed the new version but kept playing the old one.
+
 ## v0.6.0-alpha · 2026-12-01
 
 ### Added
