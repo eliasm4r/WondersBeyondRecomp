@@ -76,6 +76,7 @@ if LINUX:
 
 UNIX = MAC or LINUX
 SDL_BUNDLE = Path("installer") / "sdl3"
+VULKAN_BUNDLE = Path("installer") / "vulkan"
 HIDDEN = 0x08000000
 
 
@@ -184,6 +185,19 @@ def compile_jobs():
         return cores
     megabytes = memory.total >> 20
     return max(1, min(cores, (megabytes - 1536) // 640))
+
+
+def vulkan_library():
+    try:
+        listed = subprocess.run(["ldconfig", "-p"], capture_output=True, text=True).stdout
+    except OSError:
+        listed = ""
+    kind = "AArch64" if ARM else "x86-64"
+    found = [line.split("=>")[-1].strip() for line in listed.splitlines() if line.strip().startswith("libvulkan.so.1 ") and kind in line]
+    for path in found + ["/usr/lib/libvulkan.so.1", "/usr/lib64/libvulkan.so.1", f"/usr/lib/{platform.machine()}-linux-gnu/libvulkan.so.1"]:
+        if Path(path).is_file():
+            return path
+    return ""
 
 
 def create_shortcut(link, target, folder):
@@ -356,9 +370,10 @@ class Install:
                 archive.extract(name, self.root)
                 if index % 20 == 0:
                     move(index / len(names))
-        sdl = self.bundle / SDL_BUNDLE
-        if LINUX and sdl.is_dir() and sdl.resolve() != (self.root / SDL_BUNDLE).resolve():
-            shutil.copytree(sdl, self.root / SDL_BUNDLE, dirs_exist_ok=True)
+        for bundled in (SDL_BUNDLE, VULKAN_BUNDLE):
+            source = self.bundle / bundled
+            if LINUX and source.is_dir() and source.resolve() != (self.root / bundled).resolve():
+                shutil.copytree(source, self.root / bundled, dirs_exist_ok=True)
 
     def tool_ready(self, tool):
         stamp = self.tools / tool["folder"] / ".ready"
@@ -486,6 +501,13 @@ class Install:
         self.environment["ZIG_GLOBAL_CACHE_DIR"] = str(self.root / "build" / "zig-cache")
         self.environment["ZIG_LOCAL_CACHE_DIR"] = str(self.root / "build" / "zig-cache")
         sdl = self.root / SDL_BUNDLE
+        vulkan = self.root / VULKAN_BUNDLE
+        library = vulkan_library()
+        if library and (vulkan / "shaders").is_dir():
+            self.note(f"Vulkan draws the game, through {library}")
+            options += ["-DWP_DESKTOP_VULKAN=ON", f"-DWP_VK_PREBUILT={vulkan / 'shaders'}", f"-DWP_VULKAN_INCLUDE={vulkan / 'include'}", f"-DWP_VULKAN_LIBRARY={library}"]
+        else:
+            options += ["-DWP_DESKTOP_VULKAN=OFF"]
         return options + [f"-DSDL3_DIR={sdl / 'lib' / 'cmake' / 'SDL3'}", "-DWP_FETCH_SDL3=OFF", "-DWP_REQUIRE_SDL3=ON",
                           "-DCMAKE_BUILD_RPATH=$ORIGIN", "-DCMAKE_INSTALL_RPATH=$ORIGIN"]
 

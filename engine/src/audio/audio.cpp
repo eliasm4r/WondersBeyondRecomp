@@ -42,7 +42,7 @@ constexpr double kMaxLatency = 0.2;
 constexpr REFERENCE_TIME kBufferDuration = 400000;
 #endif
 constexpr double kMaxRateCorrection = 0.005;
-constexpr size_t kRefillBelow = 4;
+constexpr double kMaxTargetLatency = 0.12;
 constexpr double kFadeSeconds = 0.004;
 constexpr int kTaps = 16;
 constexpr int kPhases = 512;
@@ -150,21 +150,21 @@ public:
         }
     }
 
+    void fit_chunk(uint32_t frames) {
+        target_latency_ = std::clamp(3.0 * frames / device_rate_, target_latency_, kMaxTargetLatency);
+    }
+
     void fill(Frame* mixed, uint32_t available) {
         {
             std::lock_guard<std::mutex> lock(g_queue_mutex);
             size_t limit = static_cast<size_t>(kMaxLatency * g_source_rate);
-            size_t target = static_cast<size_t>(kTargetLatency * g_source_rate);
+            size_t target = static_cast<size_t>(target_latency_ * g_source_rate);
             lowest_ = std::min(lowest_, g_queue.size());
             highest_ = std::max(highest_, g_queue.size());
             if (g_queue.size() > limit) {
                 g_queue.erase(g_queue.begin(), g_queue.begin() + static_cast<std::ptrdiff_t>(g_queue.size() - target));
                 gain_ = 0.0f;
                 trims_++;
-            }
-            if (primed_ && g_queue.size() < target / kRefillBelow) {
-                primed_ = false;
-                refills_++;
             }
             if (!primed_ && g_queue.size() >= target) {
                 primed_ = true;
@@ -234,11 +234,10 @@ public:
         }
         Clock::time_point now = Clock::now();
         if (now - report_ >= std::chrono::seconds(1)) {
-            log::write("output", "device %.0f Hz, queue %.1f-%.1f ms, %u frames missing, %u trims, %u refills", device_rate_, lowest_ * 1000.0 / g_source_rate,
-                       highest_ * 1000.0 / g_source_rate, missing_, trims_, refills_);
+            log::write("output", "device %.0f Hz, queue %.1f-%.1f ms, %u frames missing, %u trims, target %.0f ms", device_rate_, lowest_ * 1000.0 / g_source_rate,
+                       highest_ * 1000.0 / g_source_rate, missing_, trims_, target_latency_ * 1000.0);
             missing_ = 0;
             trims_ = 0;
-            refills_ = 0;
             lowest_ = SIZE_MAX;
             highest_ = 0;
             report_ = now;
@@ -251,7 +250,7 @@ private:
     double position_ = 0.0;
     uint32_t missing_ = 0;
     uint32_t trims_ = 0;
-    uint32_t refills_ = 0;
+    double target_latency_ = kTargetLatency;
     size_t lowest_ = SIZE_MAX;
     size_t highest_ = 0;
     Clock::time_point report_ = Clock::now();
@@ -358,6 +357,7 @@ void SDLCALL feed(void* data, SDL_AudioStream* stream, int additional, int) {
     }
     static thread_local std::vector<Frame> mixed;
     mixed.assign(frames, Frame{});
+    mixer.fit_chunk(frames);
     mixer.fill(mixed.data(), frames);
     SDL_PutAudioStreamData(stream, mixed.data(), static_cast<int>(frames * sizeof(Frame)));
 }
