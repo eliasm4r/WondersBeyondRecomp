@@ -95,7 +95,7 @@ def write_sources(target):
                 archive.write(root / name, name)
 
 
-def make_linux(sdl, machine):
+def make_linux(sdl, machine, vulkan=None):
     output = root / "build" / "dist" / f"{NAME}-Linux-{machine}.zip"
     output.parent.mkdir(parents=True, exist_ok=True)
     output.unlink(missing_ok=True)
@@ -121,14 +121,18 @@ def make_linux(sdl, machine):
                 relative = file.relative_to(sdl).as_posix()
                 if relative.startswith(("lib/", "include/")) and "/pkgconfig/" not in relative and not relative.endswith(".a"):
                     add(archive, f"installer/sdl3/{relative}", file.read_bytes(), 0o755 if ".so" in file.name else 0o644)
-        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        if vulkan:
+            for file in sorted(Path(vulkan).rglob("*")):
+                if file.is_file():
+                    add(archive, f"installer/vulkan/{file.relative_to(vulkan).as_posix()}", file.read_bytes())
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "recomplauncher.json"):
             add(archive, name, (root / name).read_bytes())
     print(f"{output} {output.stat().st_size / (1 << 20):.1f} MB")
 
 
 def main():
-    if len(sys.argv) == 4 and sys.argv[1] == "--linux":
-        return make_linux(Path(sys.argv[2]), sys.argv[3])
+    if len(sys.argv) in (4, 5) and sys.argv[1] == "--linux":
+        return make_linux(Path(sys.argv[2]), sys.argv[3], sys.argv[4] if len(sys.argv) == 5 else None)
     if sys.platform != "win32":
         sys.exit("the setup is made on Windows")
     shutil.rmtree(bundle, ignore_errors=True)
@@ -174,7 +178,7 @@ def make_mac():
             if file.name != "sitecustomize.py":
                 add(archive, f"installer/{file.name}", file.read_bytes())
         add(archive, "installer/sources.zip", (bundle / "installer" / "sources.zip").read_bytes())
-        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md"):
+        for name in ("LICENSE", "THIRD_PARTY_NOTICES.md", "recomplauncher.json"):
             add(archive, name, (root / name).read_bytes())
     print(f"{output} {output.stat().st_size / (1 << 20):.1f} MB")
 

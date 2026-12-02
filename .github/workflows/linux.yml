@@ -128,8 +128,21 @@ jobs:
           cmake -S SDL3-3.4.16 -B sdl-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL_SHARED=ON -DSDL_STATIC=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_TESTS=OFF -DSDL_EXAMPLES=OFF -DCMAKE_INSTALL_PREFIX="$PWD/sdl3" -DCMAKE_INSTALL_LIBDIR=lib
           cmake --build sdl-build
           cmake --install sdl-build
+      - name: Compile the Vulkan shaders and gather the Vulkan headers
+        run: |
+          sudo apt-get install -y glslc python3-numpy
+          curl -fsSL -o vk-headers.tar.gz https://github.com/KhronosGroup/Vulkan-Headers/archive/refs/tags/v1.4.335.tar.gz
+          echo "8ee39bee575bdccc1ecacd0bdb26f181841de35d7409a3eca468c6b622daa2f1  vk-headers.tar.gz" | sha256sum -c
+          tar -xzf vk-headers.tar.gz
+          mkdir -p vulkan/include vulkan/shaders
+          cp -r Vulkan-Headers-1.4.335/include/vulkan Vulkan-Headers-1.4.335/include/vk_video vulkan/include/
+          cmake -S . -B vk-build -G Ninja -DCMAKE_BUILD_TYPE=Release -DSDL3_DIR="$PWD/sdl3/lib/cmake/SDL3" -DWP_FETCH_SDL3=OFF -DWP_REQUIRE_SDL3=ON -DWP_DESKTOP_VULKAN=ON -DWP_GLSLC="$(command -v glslc)" -DWP_VULKAN_INCLUDE="$PWD/vulkan/include" -DWP_VULKAN_LIBRARY=vulkan
+          cmake --build vk-build --target wp_vk_shaders
+          cp vk-build/engine/vk_shaders/vk_*.inc vulkan/shaders/
+          rm -f vulkan/shaders/vk_sized_shaders.inc
+          ls vulkan/shaders | wc -l
       - name: Make the Linux setup
-        run: python3 tools/make_setup.py --linux sdl3 ${{ matrix.machine }}
+        run: python3 tools/make_setup.py --linux sdl3 ${{ matrix.machine }} vulkan
       - uses: actions/upload-artifact@v4
         with:
           name: setup-linux-${{ matrix.machine }}
@@ -153,6 +166,8 @@ jobs:
           name: setup-linux-${{ matrix.machine }}
       - name: Run the setup steps that need no disc, with no compiler from the system
         run: |
+          sudo apt-get update
+          sudo apt-get install -y libvulkan1
           sudo apt-get remove -y --purge g++ gcc clang || true
           unzip -q WondersBeyondRecomp-Setup-Linux-${{ matrix.machine }}.zip
           cd WondersBeyondRecomp-Setup
@@ -177,6 +192,7 @@ jobs:
           print(install.program("cmake"), install.program("ninja"), install.program("nodtool"))
           install.run([install.program("nodtool"), "--version"])
           install.configure(move)
+          assert "WP_DESKTOP_VULKAN:UNINITIALIZED=ON" in (root / "build" / "out" / "CMakeCache.txt").read_text(), "Vulkan was not configured"
           install.run([install.program("cmake"), "--build", "build/out", "--parallel", str(steps.compile_jobs()), "--target", "runtime_tests"])
           install.run([str(root / "build" / "out" / "runtime_tests")])
           shutil.copyfile(root / "build" / "out" / "runtime_tests", root / "build" / "out" / steps.EXECUTABLE)
