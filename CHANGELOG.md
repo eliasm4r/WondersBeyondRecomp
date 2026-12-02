@@ -10,6 +10,11 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.6.2-alpha · 2026-12-02
+
+### Fixed
+- **Choppy sound**: the sound output was opened twice, and the two outputs took turns emptying the same buffer, so the sound cut out several times a second and the game felt slow. Most visible on Steam Deck and Linux; also a small speedup on every system.
+
 ## v0.6.1-alpha · 2026-12-02
 
 ### Changed
