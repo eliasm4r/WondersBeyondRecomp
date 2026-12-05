@@ -543,11 +543,7 @@ void note_changes(Puppet& puppet, uint32_t model) {
     puppet.watching = true;
 }
 
-void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) {
-    uint32_t accessor = guest(c, kAccessor, puppet.object);
-    puppet.accessor = accessor;
-    uint32_t shown_model = method(c, accessor, kModelSlot);
-    note_changes(puppet, shown_model);
+void keep_shown(Cpu& c, uint32_t shown_model) {
     method(c, shown_model, kShowSlot, 1);
     for (uint32_t reason = 0; reason < kReasonCount; reason++) {
         if (rd8(shown_model + kHideReasons) >> reason & 1) {
@@ -560,6 +556,14 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         wr8(shown_model + kCameraHidden, 0);
         method(c, shown_model, kRefreshSlot);
     }
+}
+
+void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) {
+    uint32_t accessor = guest(c, kAccessor, puppet.object);
+    puppet.accessor = accessor;
+    uint32_t shown_model = method(c, accessor, kModelSlot);
+    note_changes(puppet, shown_model);
+    keep_shown(c, shown_model);
     uint32_t posture = method(c, accessor, kPostureSlot);
     uint32_t position = method(c, posture, kPositionSlot);
     puppet.drawn_at = position;
@@ -780,6 +784,11 @@ void step(Cpu& c, bool active, uint32_t frame) {
     was_active = active;
     if (!active) {
         g_idle++;
+        for (Puppet& puppet : g_puppets) {
+            if (puppet.ready && alive(puppet)) {
+                keep_shown(c, method(c, guest(c, kAccessor, puppet.object), kModelSlot));
+            }
+        }
         return;
     }
     if (g_idle > kIdleForget && !g_puppets.empty()) {
