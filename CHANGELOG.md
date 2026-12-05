@@ -18,6 +18,14 @@ Every change to WondersBeyondRecomp, newest first.
 ### Improved
 - **Fountain water above 60 fps**: the ripple rings keep their shape and stay on the water in the images drawn between frames.
 
+### Fixed
+- **Other players jumping away for a moment**: a lone position far from the ones around it is now dropped, and the game no longer sends another player's copy as your own when the camera stops following your hero.
+- **A player who comes back after a crash** no longer shows twice for a few seconds.
+- **Online on Linux, macOS and Android**: a dead connection to the relay is now noticed within seconds and reopened, instead of freezing the other players.
+- **Controllers not found** after the game had been started once through Steam.
+- **The game window** now opens in front of the other windows on Windows.
+- **The title screen demo video** is no longer cut by the option that skips videos.
+
 ## v0.6.2-alpha · 2026-12-02
 
 ### Fixed
