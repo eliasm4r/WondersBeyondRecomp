@@ -341,6 +341,32 @@ struct Socket::Impl {
         }
         int on = 1;
         setsockopt(socket, IPPROTO_TCP, TCP_NODELAY, &on, sizeof on);
+        setsockopt(socket, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof on);
+        int idle = 10;
+        int interval = 5;
+        int probes = 3;
+        (void)idle;
+        (void)interval;
+        (void)probes;
+#ifdef TCP_KEEPIDLE
+        setsockopt(socket, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof idle);
+#elif defined(TCP_KEEPALIVE)
+        setsockopt(socket, IPPROTO_TCP, TCP_KEEPALIVE, &idle, sizeof idle);
+#endif
+#ifdef TCP_KEEPINTVL
+        setsockopt(socket, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof interval);
+#endif
+#ifdef TCP_KEEPCNT
+        setsockopt(socket, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof probes);
+#endif
+#ifdef TCP_USER_TIMEOUT
+        unsigned int unanswered_ms = 15000;
+        setsockopt(socket, IPPROTO_TCP, TCP_USER_TIMEOUT, &unanswered_ms, sizeof unanswered_ms);
+#endif
+#ifdef TCP_RXT_CONNDROPTIME
+        int unanswered_seconds = 15;
+        setsockopt(socket, IPPROTO_TCP, TCP_RXT_CONNDROPTIME, &unanswered_seconds, sizeof unanswered_seconds);
+#endif
 #ifdef SO_NOSIGPIPE
         setsockopt(socket, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof on);
 #endif
