@@ -16,14 +16,18 @@ constexpr uint32_t kPhysicalSize = kGuestMem1Size + kGuestMem2Size;
 constexpr uint32_t offset(uint32_t address) {
     return (address & 0x0FFFFFFF) + ((address >> 28) & 1) * kGuestMem1Size;
 }
+
+constexpr uint32_t kIoSize = 0x40000;
 #else
 constexpr uint32_t kPhysicalSize = 0x14000000;
 
 constexpr uint32_t offset(uint32_t address) {
     return address & kAddressMask;
 }
+
+constexpr uint32_t kIoSize = 0;
 #endif
-constexpr size_t kMemorySize = kPhysicalSize + kLockedCacheSize;
+constexpr size_t kMemorySize = kPhysicalSize + kLockedCacheSize + kIoSize;
 
 extern uint8_t* g_memory;
 
@@ -48,6 +52,11 @@ inline uint8_t* host(uint32_t address) {
     if ((address & 0xF0000000) == kLockedCacheBase) {
         return g_memory + kPhysicalSize + (address & (kLockedCacheSize - 1));
     }
+#ifdef WP_3DS
+    if (address >= kSlowAddresses && address < kLockedCacheBase) {
+        return g_memory + kPhysicalSize + kLockedCacheSize + (((address >> 23) & 3) << 16) + (address & 0xFFFF);
+    }
+#endif
     return g_memory + offset(address);
 }
 

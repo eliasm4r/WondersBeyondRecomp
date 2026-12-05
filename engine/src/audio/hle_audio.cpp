@@ -331,6 +331,16 @@ void run_due_frames(Cpu& c) {
     if (period.count() <= 0) {
         return;
     }
+#ifdef WP_3DS
+    mix_frame();
+    run_interrupt_callback(c, g_layout.resume_callback);
+    if (g_dma_callback) {
+        run_interrupt_callback(c, g_dma_callback);
+    }
+    Clock::time_point done = Clock::now();
+    g_next_frame = done + std::max<std::chrono::nanoseconds>(period, (done - now) * 4);
+    return;
+#endif
     if (now - g_next_frame > period * 20) {
         g_next_frame = now;
     }

@@ -390,6 +390,16 @@ uint64_t wall_clock_ticks() {
     return static_cast<uint64_t>(static_cast<int64_t>(now) - kSecondsFrom1970To2000 + offset) * kTimeBaseHz;
 }
 
+#ifdef WP_3DS
+extern "C" uint64_t svcGetSystemTick(void);
+
+uint64_t time_base() {
+    constexpr double kTimeBasePerTick = static_cast<double>(kTimeBaseHz) / 268111856.0;
+    static const uint64_t origin = svcGetSystemTick();
+    static const uint64_t start = wall_clock_ticks();
+    return start + static_cast<uint64_t>(static_cast<double>(svcGetSystemTick() - origin) * kTimeBasePerTick);
+}
+#else
 uint64_t time_base() {
     using clock = FastClock;
     static const clock::time_point origin = clock::now();
@@ -397,5 +407,6 @@ uint64_t time_base() {
     uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - origin).count());
     return start + elapsed / 1000000000ull * kTimeBaseHz + elapsed % 1000000000ull * kTimeBaseHz / 1000000000ull;
 }
+#endif
 
 }

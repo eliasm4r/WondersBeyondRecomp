@@ -6,7 +6,8 @@
 #include <3ds.h>
 
 extern "C" {
-u32 __ctru_linear_heap_size = 4u << 20;
+u32 __ctru_linear_heap_size = 94u << 20;
+u32 __ctru_heap_size = 62u << 20;
 }
 #endif
 
@@ -258,10 +259,17 @@ int run(int argc, char** argv) {
     int timeout_seconds = argc > 2 ? std::atoi(argv[2]) : 0;
 
 #ifdef __3DS__
-    wp::log::write("boot", "application memory %lu KB free, linear %lu KB free", static_cast<unsigned long>(osGetMemRegionFree(MEMREGION_APPLICATION) >> 10),
-                   static_cast<unsigned long>(linearSpaceFree() >> 10));
-#endif
+    wp::log::write("boot", "application region %lu KB, %lu KB free, heap %lu KB, linear %lu KB free, guest memory %lu KB",
+                   static_cast<unsigned long>(osGetMemRegionSize(MEMREGION_APPLICATION) >> 10),
+                   static_cast<unsigned long>(osGetMemRegionFree(MEMREGION_APPLICATION) >> 10), static_cast<unsigned long>(__ctru_heap_size >> 10),
+                   static_cast<unsigned long>(linearSpaceFree() >> 10), static_cast<unsigned long>(wp::kMemorySize >> 10));
+    wp::g_memory = static_cast<uint8_t*>(linearMemAlign(wp::kMemorySize, 0x1000));
+    if (wp::g_memory) {
+        std::memset(wp::g_memory, 0, wp::kMemorySize);
+    }
+#else
     wp::g_memory = static_cast<uint8_t*>(std::calloc(wp::kMemorySize, 1));
+#endif
     if (!wp::g_memory) {
         std::fprintf(stderr, "cannot allocate guest memory (%lu KB)\n", static_cast<unsigned long>(wp::kMemorySize >> 10));
         return 1;
@@ -453,7 +461,11 @@ int main(int argc, char** argv) {
     use_default_log();
     if (const char* log_path = std::getenv("WP_LOG_FILE")) {
         wp::log::write("boot", "log started");
+#ifdef __3DS__
+        std::freopen("sdmc:/pokepark2/stderr.txt", "w", stderr);
+#else
         std::freopen(log_path, "a", stderr);
+#endif
         log_machine();
     }
     // Redirected stderr is fully buffered; a crash would lose the end of its report.

@@ -7,6 +7,9 @@
 #include <cpuid.h>
 #include <x86intrin.h>
 #endif
+#ifdef __3DS__
+extern "C" uint64_t svcGetSystemTick(void);
+#endif
 
 namespace wp {
 
@@ -98,6 +101,11 @@ FastClock::time_point FastClock::now() noexcept {
     uint64_t ticks = 0;
     asm volatile("mrs %0, cntvct_el0" : "=r"(ticks));
     return time_point(duration(static_cast<int64_t>(ticks / frequency * 1000000000ull + ticks % frequency * 1000000000ull / frequency)));
+}
+#elif defined(__3DS__)
+FastClock::time_point FastClock::now() noexcept {
+    constexpr double kNanosecondsPerTick = 1000000000.0 / 268111856.0;
+    return time_point(duration(static_cast<int64_t>(static_cast<double>(svcGetSystemTick()) * kNanosecondsPerTick)));
 }
 #else
 FastClock::time_point FastClock::now() noexcept {
