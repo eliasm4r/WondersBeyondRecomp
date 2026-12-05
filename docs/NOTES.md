@@ -884,6 +884,10 @@ Status on 2026-11-10, not committed yet. 60 fps is fine. 120 fps works in the ti
   buffers keyed by their bytes for the batches and the copies alike (4096 at most, then all released). The six
   runs made afterwards were all fast. Cost: about 150 new sets of constants a frame, so about 9,000 `CreateBuffer` a second,
   about 1.3 ms a frame. Not tried: a few dynamic buffers used in turn. The OpenGL path was not touched.
+  Tried on 2026-12-05 and dropped: one 4 MB dynamic buffer written one set after another (`Map(WRITE_NO_OVERWRITE)`,
+  `DISCARD` only on wrap, bound with `PSSetConstantBuffers1` offsets). In the plaza at 240 fps it halved the time on
+  constants (26 -> 12-20 ms a second), but three runs of five fell to 30-55 real frames a second with the GPU thread
+  only 33-42 % busy and longer in-between commands (4.6-5.7 -> 6.5-6.9 ms), while all five runs of the cache held 60.
 - Draws on several threads (gx.cpp). Measured first: 21,000 to 22,000 draws a frame, 97 % of them with no BP, CP or
   XF write since the draw before, 82 % in runs of 32 draws or more, 59 % in runs of 128 or more, about 45 top-level
   parses a frame. `draw_primitive` therefore only queues the draw (`g_run`). `flush_run` runs at every state write
