@@ -40,6 +40,7 @@ constexpr ActionInfo kActions[kActionCount] = {
     {"overlay", 0, "F2"},
     {"fly_camera", 0, "F6"},
     {"player_list", 0, "F3"},
+    {"chat", 0, "T"},
 };
 
 struct Key {

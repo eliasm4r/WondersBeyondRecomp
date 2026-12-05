@@ -27,6 +27,7 @@
 #include <utility>
 #include <vector>
 
+#include "wp/chat.h"
 #include "wp/dsp.h"
 #include "wp/free_camera.h"
 #include "wp/game.h"
@@ -374,11 +375,22 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
             menu_finger(window, event, static_cast<int>(x), static_cast<int>(y), height);
             return;
         }
+        if (chat::open()) {
+            touch::release_all();
+            if (event.type == SDL_EVENT_FINGER_DOWN) {
+                chat::tap(static_cast<int>(x), static_cast<int>(y));
+            }
+            return;
+        }
         g_menu_finger.down = false;
         touch::Phase phase = event.type == SDL_EVENT_FINGER_DOWN ? touch::Phase::Down : event.type == SDL_EVENT_FINGER_MOTION ? touch::Phase::Move : touch::Phase::Up;
         touch::finger(static_cast<int64_t>(event.tfinger.fingerID), phase, x, y, width, height);
         if (touch::take_menu_press()) {
             options::toggle_menu(window);
+        }
+        if (touch::take_chat_press()) {
+            touch::release_all();
+            chat::open_from_touch();
         }
         return;
     }
@@ -391,6 +403,9 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         return;
     }
     case SDL_EVENT_TEXT_INPUT:
+        if (!options::menu_open() && chat::text(event.text.text)) {
+            return;
+        }
         if (options::menu_open() && options::type_code(event.text.text)) {
             options::refresh_menu(window);
         }
@@ -398,7 +413,11 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
     case SDL_EVENT_KEY_DOWN: {
         if (event.key.scancode == SDL_SCANCODE_AC_BACK) {
             if (!event.key.repeat) {
-                options::toggle_menu(window);
+                if (chat::open()) {
+                    chat::close();
+                } else {
+                    options::toggle_menu(window);
+                }
             }
             return;
         }
@@ -431,6 +450,16 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
             options::refresh_menu(window);
             return;
         }
+        if (!options::menu_open()) {
+            bool control = (event.key.mod & SDL_KMOD_CTRL) != 0;
+            if (vk == 'V' && control && chat::open()) {
+                chat::paste(clipboard());
+                return;
+            }
+            if (chat::key(vk, repeat, control)) {
+                return;
+            }
+        }
         if (options::menu_open()) {
             apply_option(window, options::menu_key(window, static_cast<unsigned>(vk), repeat));
             return;
@@ -449,6 +478,11 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
     }
     case SDL_EVENT_MOUSE_BUTTON_DOWN: {
         int vk = vk_for_button(event.button.button);
+        if (!options::menu_open() && chat::open()) {
+            float density = SDL_GetWindowPixelDensity(window);
+            chat::tap(static_cast<int>(event.button.x * density), static_cast<int>(event.button.y * density));
+            return;
+        }
         if (options::menu_open()) {
             if (vk == kLeftButton || vk == kRightButton) {
                 float density = SDL_GetWindowPixelDensity(window);
@@ -648,22 +682,29 @@ void window_thread(bool visible) {
             titlebar::set_title(title);
         }
         apply_option(window, options::poll_gamepads(window));
+        chat::poll();
         {
-            static bool typing = false;
-            bool wanted = options::menu_open() && options::code_entry_open();
+            static int typing = 0;
+            int wanted = options::menu_open() && options::code_entry_open() ? 1 : chat::wants_text() ? 2 : 0;
             bool asked = options::take_keyboard_request();
-            if (wanted && (asked || !typing)) {
+            if (wanted != 0 && ((asked && wanted == 1) || typing != wanted)) {
                 SDL_StopTextInput(window);
                 SDL_PropertiesID properties = SDL_CreateProperties();
-                SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_VISIBLE);
-                SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, SDL_CAPITALIZE_LETTERS);
-                SDL_SetBooleanProperty(properties, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+                if (wanted == 1) {
+                    SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT_PASSWORD_VISIBLE);
+                    SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, SDL_CAPITALIZE_LETTERS);
+                    SDL_SetBooleanProperty(properties, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, false);
+                } else {
+                    SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_TYPE_NUMBER, SDL_TEXTINPUT_TYPE_TEXT);
+                    SDL_SetNumberProperty(properties, SDL_PROP_TEXTINPUT_CAPITALIZATION_NUMBER, SDL_CAPITALIZE_SENTENCES);
+                    SDL_SetBooleanProperty(properties, SDL_PROP_TEXTINPUT_AUTOCORRECT_BOOLEAN, true);
+                }
                 SDL_StartTextInputWithProperties(window, properties);
                 SDL_DestroyProperties(properties);
-                typing = true;
-            } else if (!wanted && typing) {
+                typing = wanted;
+            } else if (wanted == 0 && typing != 0) {
                 SDL_StopTextInput(window);
-                typing = false;
+                typing = 0;
             }
         }
         perf::update();

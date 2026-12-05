@@ -39,6 +39,9 @@ constexpr double kDirectSeconds = 3600.0;
 constexpr auto kLostPatience = std::chrono::seconds(30);
 constexpr auto kWatchEvery = std::chrono::milliseconds(250);
 constexpr size_t kMostNotices = 16;
+constexpr size_t kMostChat = 16;
+constexpr size_t kMostWaitingChat = 4;
+constexpr auto kChatRepeat = std::chrono::milliseconds(1500);
 constexpr std::array<uint32_t, 9> kChosenColors = {0, 0xFFD23F, 0x4FC3F7, 0x81E67B, 0xFF8A80, 0xB39DDB, 0xFFB74D, 0xF48FB1, 0xFFFFFF};
 static_assert(std::size(kColorNames) == kChosenColors.size());
 
@@ -79,6 +82,47 @@ std::string g_other_version;
 uint32_t g_own_id = 0;
 std::string g_own_name;
 
+struct OutgoingChat {
+    uint32_t serial = 0;
+    uint32_t quick = 0;
+    std::string text;
+};
+
+std::vector<OutgoingChat> g_chat_out;
+Clock::time_point g_chat_until{};
+uint32_t g_chat_serial = static_cast<uint32_t>(Clock::now().time_since_epoch().count());
+std::vector<Chat> g_chat_in;
+std::vector<std::pair<uint32_t, uint32_t>> g_chat_seen;
+
+void current_chat(presence::Pose& pose, Clock::time_point now) {
+    if (!g_chat_out.empty() && g_chat_until != Clock::time_point{} && now >= g_chat_until) {
+        g_chat_out.erase(g_chat_out.begin());
+        g_chat_until = {};
+    }
+    if (g_chat_out.empty()) {
+        return;
+    }
+    if (g_chat_until == Clock::time_point{}) {
+        g_chat_until = now + kChatRepeat;
+    }
+    pose.chat_serial = g_chat_out.front().serial;
+    pose.chat_quick = g_chat_out.front().quick;
+    pose.chat_text = g_chat_out.front().text;
+}
+
+void note_chat(const std::vector<presence::Peer>& peers) {
+    std::vector<std::pair<uint32_t, uint32_t>> seen;
+    for (const presence::Peer& peer : peers) {
+        auto known = std::find_if(g_chat_seen.begin(), g_chat_seen.end(), [&](const auto& entry) { return entry.first == peer.id; });
+        uint32_t last = known == g_chat_seen.end() ? 0 : known->second;
+        if (peer.pose.chat_serial != 0 && peer.pose.chat_serial != last && g_chat_in.size() < kMostChat) {
+            g_chat_in.push_back({peer.id, peer.name, peer.pose.chat_quick, peer.pose.chat_text});
+        }
+        seen.push_back({peer.id, peer.pose.chat_serial != 0 ? peer.pose.chat_serial : last});
+    }
+    g_chat_seen = std::move(seen);
+}
+
 bool current(const std::shared_ptr<Session>& session) {
     std::lock_guard<std::mutex> lock(g_mutex);
     return g_session == session && !session->stop.load();
@@ -105,6 +149,10 @@ void clear_session() {
     g_reconnecting.store(false);
     g_own_id = 0;
     g_peers.clear();
+    g_chat_out.clear();
+    g_chat_until = {};
+    g_chat_in.clear();
+    g_chat_seen.clear();
     g_code.clear();
     g_local.clear();
 }
@@ -157,6 +205,7 @@ void pump_loop(std::shared_ptr<Session> session) {
             pose = g_pose;
             zone = g_zone;
             updated = g_updated;
+            current_chat(pose, Clock::now());
         }
         std::vector<presence::Peer> seen;
         std::string other;
@@ -195,6 +244,7 @@ void pump_loop(std::shared_ptr<Session> session) {
                 g_version++;
             }
             note_changes(g_peers, seen);
+            note_chat(seen);
             if (seen.size() != g_peers.size()) {
                 log::write("online", "%zu other player(s) connected", seen.size());
                 g_version++;
@@ -705,6 +755,29 @@ std::vector<Notice> take_notices() {
     std::vector<Notice> notices;
     notices.swap(g_notices);
     return notices;
+}
+
+bool send_chat(uint32_t quick, const std::string& text) {
+    std::string clean = presence::clean_chat(text);
+    if (quick == 0 && clean.empty()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (!g_session || g_chat_out.size() >= kMostWaitingChat) {
+        return false;
+    }
+    if (++g_chat_serial == 0) {
+        g_chat_serial = 1;
+    }
+    g_chat_out.push_back({g_chat_serial, quick, quick != 0 ? "" : clean});
+    return true;
+}
+
+std::vector<Chat> take_chat() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<Chat> chat;
+    chat.swap(g_chat_in);
+    return chat;
 }
 
 std::string other_version() {

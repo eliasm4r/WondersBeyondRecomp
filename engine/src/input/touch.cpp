@@ -13,6 +13,7 @@
 #include "wp/canvas.h"
 #include "wp/free_camera.h"
 #include "wp/input.h"
+#include "wp/online.h"
 #include "wp/settings.h"
 #include "wp/ui_text.h"
 
@@ -22,7 +23,7 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-enum class Kind { Button, Menu };
+enum class Kind { Button, Menu, Chat };
 enum class Corner { TopLeft, TopRight, BottomRight };
 
 struct Place {
@@ -42,6 +43,7 @@ struct Spot {
     float x;
     float y;
     float radius;
+    bool hidden = false;
 };
 
 struct Finger {
@@ -85,6 +87,7 @@ constexpr float kAimStickReach = 1.6f;
 
 constexpr Place kPlaces[] = {
     {Kind::Menu, "Menu", 0, Corner::TopLeft, 0.09f, 0.08f, 0.055f},
+    {Kind::Chat, "touch.chat", 0, Corner::TopLeft, 0.23f, 0.08f, 0.055f},
     {Kind::Button, "+", input::kButtonPlus, Corner::TopRight, 0.08f, 0.08f, 0.05f},
     {Kind::Button, "-", input::kButtonMinus, Corner::TopRight, 0.21f, 0.08f, 0.05f},
     {Kind::Button, "2", input::kButtonTwo, Corner::BottomRight, 0.15f, 0.17f, 0.11f},
@@ -112,6 +115,8 @@ bool g_enabled = [] {
 }();
 bool g_hidden = false;
 bool g_menu_pressed = false;
+bool g_chat_pressed = false;
+bool g_chat_shown = false;
 int g_width = 0;
 int g_height = 0;
 int g_inset_left = 0;
@@ -189,7 +194,7 @@ std::vector<Spot> spots(int width, int height) {
     for (const Place& place : kPlaces) {
         float x = place.corner == Corner::TopLeft ? g_inset_left + place.x * u : w - g_inset_right - place.x * u;
         float y = place.corner == Corner::BottomRight ? h - g_inset_bottom - place.y * u : g_inset_top + place.y * u;
-        result.push_back({place.kind, place.label, place.button, x, y, place.radius * u});
+        result.push_back({place.kind, place.label, place.button, x, y, place.radius * u, place.kind == Kind::Chat && !g_chat_shown});
     }
     return result;
 }
@@ -211,7 +216,7 @@ int nearest_spot(const std::vector<Spot>& all, float x, float y) {
     float best_distance = 0.0f;
     for (size_t i = 0; i < all.size(); i++) {
         float distance = std::hypot(x - all[i].x, y - all[i].y);
-        if (distance <= all[i].radius * kGrab && (best == kNone || distance < best_distance)) {
+        if (!all[i].hidden && distance <= all[i].radius * kGrab && (best == kNone || distance < best_distance)) {
             best = static_cast<int>(i);
             best_distance = distance;
         }
@@ -334,6 +339,9 @@ options::Image render(int width, int height) {
     bool fonts = canvas::font_ok(canvas::FontId::Heavy);
     for (size_t i = 0; i < all.size(); i++) {
         const Spot& spot = all[i];
+        if (spot.hidden) {
+            continue;
+        }
         float x = spot.x * kImageScale;
         float y = spot.y * kImageScale;
         float radius = spot.radius * kImageScale;
@@ -468,6 +476,9 @@ void finger(int64_t id, Phase phase, float x, float y, int width, int height) {
         added.spot = nearest_spot(all, x, y);
         if (added.spot >= 0 && all[static_cast<size_t>(added.spot)].kind == Kind::Menu) {
             g_menu_pressed = true;
+            added.spot = kNone;
+        } else if (added.spot >= 0 && all[static_cast<size_t>(added.spot)].kind == Kind::Chat) {
+            g_chat_pressed = true;
             added.spot = kNone;
         } else if (added.spot == kNone && !g_stick_active &&
                    (aiming() ? std::hypot(x - rest_x(height), y - rest_y(height)) < kAimStickReach * stick_radius(height) : x < kStickZone * width)) {
@@ -608,8 +619,20 @@ bool take_menu_press() {
     return pressed;
 }
 
+bool take_chat_press() {
+    std::lock_guard<std::mutex> hold(g_lock);
+    bool pressed = g_chat_pressed;
+    g_chat_pressed = false;
+    return pressed;
+}
+
 bool take(uint64_t& version, options::Image& image, options::Image& knob, bool& visible, int width, int height) {
     std::lock_guard<std::mutex> hold(g_lock);
+    bool chat = online::running();
+    if (chat != g_chat_shown) {
+        g_chat_shown = chat;
+        g_version++;
+    }
     if (width != g_width || height != g_height) {
         g_width = width;
         g_height = height;

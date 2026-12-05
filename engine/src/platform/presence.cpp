@@ -61,7 +61,10 @@ constexpr double kPeerTimeout = 5.0;
 constexpr float kLargestCoordinate = 1e6f;
 constexpr int kMaxPacketsPerPump = 64;
 constexpr int kPortGuesses = 8;
-constexpr size_t kLargestDatagram = kPacketBytes + kMostEvents * kEventBytes;
+constexpr size_t kChatHeaderBytes = 12;
+constexpr uint32_t kMostQuick = 64;
+constexpr size_t kLargestDatagram = kPacketBytes + kMostEvents * kEventBytes + kChatHeaderBytes + kChatBytes;
+static_assert(kLargestDatagram <= 1200);
 constexpr uint32_t kStunCookie = 0x2112A442;
 constexpr size_t kStunHeader = 20;
 constexpr int kStunServers = 2;
@@ -129,8 +132,27 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.echo_time = get32(data + kEchoTimeAt);
     peer.echo_hold = get32(data + kEchoHoldAt);
     uint32_t count = get32(data + kEventCountAt);
-    if (count > kMostEvents || size != kPacketBytes + count * kEventBytes) {
+    if (count > kMostEvents || size < kPacketBytes + count * kEventBytes) {
         return false;
+    }
+    size_t chat_at = kPacketBytes + count * kEventBytes;
+    peer.pose.chat_serial = 0;
+    peer.pose.chat_quick = 0;
+    peer.pose.chat_text.clear();
+    if (size != chat_at) {
+        if (size < chat_at + kChatHeaderBytes) {
+            return false;
+        }
+        uint32_t length = get32(data + chat_at + 8);
+        if (length > kChatBytes || size != chat_at + kChatHeaderBytes + length) {
+            return false;
+        }
+        peer.pose.chat_serial = get32(data + chat_at);
+        peer.pose.chat_quick = get32(data + chat_at + 4);
+        peer.pose.chat_text = clean_chat(std::string(reinterpret_cast<const char*>(data + chat_at + kChatHeaderBytes), length));
+        if (peer.pose.chat_quick > kMostQuick || (peer.pose.chat_quick == 0 && peer.pose.chat_text.empty())) {
+            peer.pose.chat_serial = 0;
+        }
     }
     peer.pose.events.resize(count);
     for (uint32_t i = 0; i < count; i++) {
@@ -532,6 +554,47 @@ uint16_t Link::port() const {
     return ntohs(address.sin_port);
 }
 
+std::string clean_chat(const std::string& text) {
+    std::string out;
+    size_t characters = 0;
+    size_t i = 0;
+    while (i < text.size() && characters < kChatCharacters) {
+        unsigned char lead = static_cast<unsigned char>(text[i]);
+        size_t length = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : (lead & 0xF8) == 0xF0 ? 4 : 0;
+        if (length == 0 || i + length > text.size()) {
+            i++;
+            continue;
+        }
+        uint32_t code = length == 1 ? lead : length == 2 ? lead & 0x1F : length == 3 ? lead & 0x0F : lead & 0x07;
+        bool valid = true;
+        for (size_t k = 1; k < length; k++) {
+            unsigned char next = static_cast<unsigned char>(text[i + k]);
+            valid = valid && (next & 0xC0) == 0x80;
+            code = (code << 6) | (next & 0x3F);
+        }
+        constexpr uint32_t kSmallest[] = {0, 0, 0x80, 0x800, 0x10000};
+        valid = valid && code >= kSmallest[length] && code <= 0x10FFFF && (code < 0xD800 || code > 0xDFFF);
+        if (!valid) {
+            i++;
+            continue;
+        }
+        bool control = code < 0x20 || (code >= 0x7F && code < 0xA0);
+        if (!control) {
+            if (out.size() + length > kChatBytes) {
+                break;
+            }
+            out.append(text, i, length);
+            characters++;
+        }
+        i += length;
+    }
+    size_t first = out.find_first_not_of(' ');
+    if (first == std::string::npos) {
+        return "";
+    }
+    return out.substr(first, out.find_last_not_of(' ') - first + 1);
+}
+
 Snapshot snapshot_at(const std::vector<Snapshot>& snapshots, double time, float teleport) {
     if (snapshots.empty()) {
         return {};
@@ -578,6 +641,14 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     uint8_t packet[kLargestDatagram] = {};
     size_t events = std::min(pose.events.size(), kMostEvents);
     size_t length = kPacketBytes + events * kEventBytes;
+    if (pose.chat_serial != 0) {
+        std::string text = clean_chat(pose.chat_text);
+        put32(packet + length, pose.chat_serial);
+        put32(packet + length + 4, pose.chat_quick);
+        put32(packet + length + 8, static_cast<uint32_t>(text.size()));
+        std::memcpy(packet + length + kChatHeaderBytes, text.data(), text.size());
+        length += kChatHeaderBytes + text.size();
+    }
     put32(packet, kMagic);
     put32(packet + 4, m_impl->id);
     put32(packet + 8, ++m_impl->sequence);

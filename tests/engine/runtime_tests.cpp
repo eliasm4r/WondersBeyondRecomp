@@ -42,6 +42,7 @@
 #include "wp/options.h"
 #include "wp/options_window.h"
 #include "wp/disc.h"
+#include "wp/chat.h"
 #include "wp/ghosts.h"
 #include "wp/online.h"
 #include "wp/presence.h"
@@ -382,6 +383,39 @@ void test_presence() {
         kept_both = kept_both || (peer.name == "First" && ten && peer.pose.events.back().serial == 11);
     }
     CHECK(kept_both);
+    pose.events = {sent};
+    pose.chat_serial = 77;
+    pose.chat_quick = 0;
+    pose.chat_text = "Salut \xC3\xA0 tous\x01";
+    first.send({1.5f, 2.0f, 3.0f}, 0, pose);
+    settle(1.4);
+    bool got_chat = false;
+    for (const auto& peer : second.peers()) {
+        got_chat = got_chat || (peer.name == "First" && peer.pose.chat_serial == 77 && peer.pose.chat_text == "Salut \xC3\xA0 tous" && !peer.pose.events.empty());
+    }
+    CHECK(got_chat);
+    pose.chat_serial = 78;
+    pose.chat_quick = 3;
+    pose.chat_text.clear();
+    first.send({1.5f, 2.0f, 3.0f}, 0, pose);
+    settle(1.5);
+    bool got_quick = false;
+    for (const auto& peer : host.peers()) {
+        got_quick = got_quick || (peer.name == "First" && peer.pose.chat_serial == 78 && peer.pose.chat_quick == 3 && peer.pose.chat_text.empty());
+    }
+    CHECK(got_quick);
+    pose.chat_serial = 0;
+    pose.events.assign(wp::presence::kMostEvents, sent);
+    pose.chat_serial = 79;
+    pose.chat_quick = 0;
+    pose.chat_text = std::string(400, 'x');
+    first.send({1.5f, 2.0f, 3.0f}, 0, pose);
+    settle(1.6);
+    bool got_full = false;
+    for (const auto& peer : host.peers()) {
+        got_full = got_full || (peer.name == "First" && peer.pose.chat_serial == 79 && peer.pose.chat_text == std::string(wp::presence::kChatCharacters, 'x'));
+    }
+    CHECK(got_full);
     settle(7.0);
     CHECK(host.peers().empty());
     CHECK(first.peers().empty());
@@ -413,6 +447,51 @@ void test_presence() {
     std::map<std::string, std::string> texts = wp::disc::message_texts(archive);
     CHECK(texts.size() == 1 && texts["Fd0101"] == "B\xC3\xA9");
     CHECK(wp::disc::field_name(101).empty());
+}
+
+void test_chat() {
+    using wp::presence::clean_chat;
+    CHECK(clean_chat("  Bonjour \xC3\xA9t\xC3\xA9  ") == "Bonjour \xC3\xA9t\xC3\xA9");
+    CHECK(clean_chat("a\x01" "b\nc\x7F") == "abc");
+    CHECK(clean_chat("bad \xC3 end") == "bad  end");
+    CHECK(clean_chat("\xC0\xAF") == "");
+    CHECK(clean_chat("\xED\xA0\x80ok") == "ok");
+    CHECK(clean_chat("emoji \xF0\x9F\x98\x80") == "emoji \xF0\x9F\x98\x80");
+    CHECK(clean_chat("   ") == "");
+    CHECK(clean_chat(std::string(150, 'a')).size() == wp::presence::kChatCharacters);
+    std::string wide;
+    for (int i = 0; i < 100; i++) {
+        wide += "\xC3\xA9";
+    }
+    CHECK(clean_chat(wide).size() == wp::presence::kChatBytes);
+    std::string typed;
+    CHECK(wp::chat::append_typed(typed, "Salut"));
+    CHECK(!wp::chat::append_typed(typed, "\r"));
+    CHECK(wp::chat::append_typed(typed, " \xC3\xA0"));
+    CHECK(typed == "Salut \xC3\xA0");
+    wp::chat::erase_last(typed);
+    CHECK(typed == "Salut ");
+    wp::chat::erase_last(typed);
+    CHECK(typed == "Salut");
+    std::string full(wp::presence::kChatCharacters, 'a');
+    CHECK(!wp::chat::append_typed(full, "b"));
+    CHECK(full.size() == wp::presence::kChatCharacters);
+    std::string empty;
+    wp::chat::erase_last(empty);
+    CHECK(empty.empty());
+    CHECK(wp::chat::fade_step(0.0) == wp::chat::kOpaque);
+    CHECK(wp::chat::fade_step(9.9) == wp::chat::kOpaque);
+    CHECK(wp::chat::fade_step(10.5) > 0 && wp::chat::fade_step(10.5) < wp::chat::kOpaque);
+    CHECK(wp::chat::fade_step(11.0) == 0);
+    CHECK(wp::chat::quick_key(4) == "chat.quick.4");
+    for (uint32_t quick = 1; quick <= wp::chat::kQuickCount; quick++) {
+        std::string key = wp::chat::quick_key(quick);
+        CHECK(wp::ui::label(key.c_str(), wp::ui::Language::English) != key);
+        CHECK(wp::ui::label(key.c_str(), wp::ui::Language::French) != wp::ui::label(key.c_str(), wp::ui::Language::English));
+    }
+    CHECK(std::string(wp::keymap::action(wp::keymap::Action::Chat).defaults) == "T");
+    CHECK(wp::keymap::setting_key(static_cast<size_t>(wp::keymap::Action::Chat)) == "keys.chat");
+    CHECK(!wp::chat::holds_key('T'));
 }
 
 void test_presence_session() {
@@ -3457,6 +3536,7 @@ int main() {
     test_disc_drive();
     test_save_backups();
     test_presence();
+    test_chat();
     test_presence_session();
     test_discord_invite();
     test_achievement_rules();

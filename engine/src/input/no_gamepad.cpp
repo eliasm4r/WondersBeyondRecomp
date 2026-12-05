@@ -32,6 +32,10 @@ int held_physical() {
     return -1;
 }
 
+bool physical_held(int) {
+    return false;
+}
+
 padmap::Family shown_family() {
     return padmap::Family::Xbox;
 }

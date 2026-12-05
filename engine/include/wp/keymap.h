@@ -38,6 +38,7 @@ enum class Action {
     Overlay,
     FlyCamera,
     PlayerList,
+    Chat,
     Count,
 };
 

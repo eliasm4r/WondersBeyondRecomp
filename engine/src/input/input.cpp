@@ -14,6 +14,7 @@
 #include <vector>
 
 #include "wp/attraction.h"
+#include "wp/chat.h"
 #include "wp/game.h"
 #include "wp/touch.h"
 #include "wp/gamepad.h"
@@ -35,6 +36,7 @@ constexpr auto kWheelSwing = std::chrono::milliseconds(120);
 std::atomic<int64_t> g_wheel_up{0};
 std::atomic<int64_t> g_wheel_down{0};
 std::atomic<bool> g_blocked{false};
+std::atomic<bool> g_chat_blocked{false};
 std::atomic<bool> g_auto_confirm{false};
 std::atomic<uint32_t> g_auto_confirm_buttons{kButtonA};
 std::atomic<bool> g_gamepad_in_use{false};
@@ -53,7 +55,7 @@ bool pressed(int key) {
         int64_t last = (key == keymap::kWheelUp ? g_wheel_up : g_wheel_down).load();
         return now_ms() - last < kWheelSwing.count();
     }
-    return video::key_down(key);
+    return !chat::holds_key(key) && video::key_down(key);
 }
 
 bool any_pressed(const std::vector<int>& keys) {
@@ -440,7 +442,7 @@ bool gamepad_in_use() {
 namespace {
 
 bool blocked() {
-    return g_blocked.load() || (free_camera::flying() && free_camera::driving());
+    return g_blocked.load() || g_chat_blocked.load() || (free_camera::flying() && free_camera::driving());
 }
 
 }
@@ -459,6 +461,15 @@ void set_blocked(bool blocked) {
         }
     }
     g_blocked = blocked;
+}
+
+void set_chat_blocked(bool blocked) {
+    if (!blocked && g_chat_blocked.load()) {
+        for (std::atomic<bool>& wait : g_release_wait) {
+            wait = true;
+        }
+    }
+    g_chat_blocked = blocked;
 }
 
 Sample sample(uint32_t channel) {

@@ -9,8 +9,10 @@
 #include <utility>
 
 #include "wp/canvas.h"
+#include "wp/chat.h"
 #include "wp/disc.h"
 #include "wp/online.h"
+#include "wp/touch.h"
 #include "wp/ui_text.h"
 
 namespace wp::ghosts {
@@ -23,6 +25,9 @@ constexpr float kPictureHeight = 456.0f;
 constexpr float kNearest = 0.1f;
 constexpr uint32_t kBox = 0x9E080A0E;
 constexpr uint32_t kWhite = 0xFFFFFF;
+constexpr uint32_t kChosen = 0xD8303A48;
+constexpr uint32_t kChosenText = 0xFFE066;
+constexpr uint32_t kHintText = 0xB8C0C8;
 constexpr auto kStale = std::chrono::milliseconds(500);
 constexpr auto kToastTime = std::chrono::seconds(5);
 constexpr auto kListEvery = std::chrono::milliseconds(250);
@@ -88,6 +93,8 @@ std::atomic<bool> g_list_open{false};
 std::vector<Toast> g_toasts;
 std::vector<Line> g_toast_lines;
 std::vector<Line> g_list_lines;
+chat::View g_chat;
+std::vector<options::Rect> g_chat_rows;
 std::chrono::steady_clock::time_point g_list_built{};
 online::Problem g_problem_shown = online::Problem::None;
 bool g_reconnecting_shown = false;
@@ -198,6 +205,18 @@ void refresh_panels() {
         g_toast_lines = std::move(toasts);
         g_dirty = true;
     }
+    chat::View chat_view = chat::view();
+    bool chat_changed = chat_view.mode != g_chat.mode || chat_view.selected != g_chat.selected || chat_view.typed != g_chat.typed ||
+                        chat_view.opacity != g_chat.opacity || chat_view.choices != g_chat.choices || chat_view.history.size() != g_chat.history.size();
+    for (size_t i = 0; !chat_changed && i < chat_view.history.size(); i++) {
+        const chat::Line& a = chat_view.history[i];
+        const chat::Line& b = g_chat.history[i];
+        chat_changed = a.name != b.name || a.color != b.color || a.text != b.text;
+    }
+    if (chat_changed) {
+        g_chat = std::move(chat_view);
+        g_dirty = true;
+    }
     if (!g_list_open.load()) {
         if (!g_list_lines.empty()) {
             g_list_lines.clear();
@@ -298,7 +317,80 @@ options::Image render(options::Rect& placed, bool show_markers) {
     };
     add_panel(g_toast_lines, false);
     add_panel(g_list_lines, true);
-    if ((labels.empty() && panels.empty()) || right <= left || bottom <= top) {
+    struct ChatRow {
+        std::string prefix;
+        uint32_t prefix_color = kWhite;
+        std::string text;
+        uint32_t color = kWhite;
+        bool chosen = false;
+        int choice = -1;
+    };
+    std::vector<ChatRow> chat_rows;
+    bool chat_shown = g_chat.opacity > 0 && (!g_chat.history.empty() || g_chat.mode != chat::Mode::Closed);
+    int chat_left = 0;
+    int chat_top = 0;
+    int chat_right = 0;
+    int chat_bottom = 0;
+    int chat_width = std::min(g_picture.width - margin * 2, std::max(text_height * 22, g_picture.width * 2 / 5));
+    if (chat_shown && chat_width > padding * 4) {
+        int inner = chat_width - padding * 2;
+        for (const chat::Line& entry : g_chat.history) {
+            std::string prefix = entry.name + " : ";
+            std::vector<std::string> wrapped = canvas::wrap(face, prefix + entry.text, inner, 3);
+            for (size_t i = 0; i < wrapped.size(); i++) {
+                ChatRow row;
+                if (i == 0 && wrapped[0].compare(0, prefix.size(), prefix) == 0) {
+                    row.prefix = prefix;
+                    row.prefix_color = entry.color;
+                    row.text = wrapped[0].substr(prefix.size());
+                } else {
+                    row.text = wrapped[i];
+                }
+                chat_rows.push_back(std::move(row));
+            }
+        }
+        for (size_t i = 0; i < g_chat.choices.size(); i++) {
+            ChatRow row;
+            bool last = i + 1 == g_chat.choices.size();
+            row.prefix = last ? "" : std::to_string((i + 1) % 10) + "  ";
+            row.prefix_color = kHintText;
+            row.text = g_chat.choices[i];
+            row.chosen = i == g_chat.selected;
+            row.color = row.chosen ? kChosenText : kWhite;
+            row.choice = static_cast<int>(i);
+            chat_rows.push_back(std::move(row));
+        }
+        if (g_chat.mode == chat::Mode::Typing) {
+            std::string typed = g_chat.typed + "_";
+            while (!typed.empty() && canvas::text_width(face, "> " + typed) > inner) {
+                size_t cut = 1;
+                while (cut < typed.size() && (static_cast<unsigned char>(typed[cut]) & 0xC0) == 0x80) {
+                    cut++;
+                }
+                typed.erase(0, cut);
+            }
+            ChatRow row;
+            row.prefix = "> ";
+            row.prefix_color = kChosenText;
+            row.text = typed;
+            row.choice = 0;
+            chat_rows.push_back(std::move(row));
+        }
+        int chat_height = box_height * static_cast<int>(chat_rows.size()) + padding;
+        bool on_top = g_chat.mode == chat::Mode::Typing && touch::in_use();
+        chat_left = on_top ? g_picture.x + (g_picture.width - chat_width) / 2 : g_picture.x + margin;
+        chat_right = chat_left + chat_width;
+        chat_top = on_top ? g_picture.y + margin : std::max(g_picture.y, g_picture.y + g_picture.height - margin - chat_height);
+        chat_bottom = std::min(g_picture.y + g_picture.height, chat_top + chat_height);
+        left = std::min(left, chat_left);
+        top = std::min(top, chat_top);
+        right = std::max(right, chat_right);
+        bottom = std::max(bottom, chat_bottom);
+    } else {
+        chat_rows.clear();
+    }
+    g_chat_rows.clear();
+    if ((labels.empty() && panels.empty() && chat_rows.empty()) || right <= left || bottom <= top) {
         return image;
     }
     int width = right - left;
@@ -323,6 +415,42 @@ options::Image render(options::Rect& placed, bool show_markers) {
             }
             canvas.text(face, line.color, line.text, panel.left - left + padding, y, panel.right - left - padding, y + box_height, canvas::Align::Left, true);
             y += box_height;
+        }
+    }
+    if (!chat_rows.empty()) {
+        int x0 = chat_left - left;
+        int x1 = chat_right - left;
+        int y0 = chat_top - top;
+        int y1 = chat_bottom - top;
+        canvas.fill_round(x0, y0, x1, y1, std::max(3, box_height / 3), kBox);
+        int y = y0 + padding / 2;
+        for (const ChatRow& row : chat_rows) {
+            if (y + box_height > y1) {
+                break;
+            }
+            if (row.chosen) {
+                canvas.fill_round(x0 + padding / 2, y, x1 - padding / 2, y + box_height, std::max(2, box_height / 4), kChosen);
+            }
+            int x = x0 + padding;
+            if (!row.prefix.empty()) {
+                canvas.text(face, row.prefix_color, row.prefix, x, y, x1 - padding, y + box_height, canvas::Align::Left, true);
+                x += static_cast<int>(std::ceil(canvas::text_width(face, row.prefix)));
+            }
+            canvas.text(face, row.color, row.text, std::min(x, x1 - padding), y, x1 - padding, y + box_height, canvas::Align::Left, true);
+            if (row.choice >= 0) {
+                g_chat_rows.resize(static_cast<size_t>(row.choice) + 1);
+                g_chat_rows[static_cast<size_t>(row.choice)] = options::Rect{chat_left, top + y, chat_width, box_height};
+            }
+            y += box_height;
+        }
+        if (g_chat.opacity < chat::kOpaque) {
+            for (int py = std::max(0, y0); py < std::min(height, y1); py++) {
+                for (int px = std::max(0, x0); px < std::min(width, x1); px++) {
+                    uint32_t& pixel = canvas.pixels[static_cast<size_t>(py) * width + px];
+                    uint32_t alpha = (pixel >> 24) * g_chat.opacity / chat::kOpaque;
+                    pixel = (alpha << 24) | (pixel & 0xFFFFFF);
+                }
+            }
         }
     }
     image.width = static_cast<uint32_t>(width);
@@ -385,7 +513,7 @@ bool take(uint64_t& version, options::Image& image, bool& visible) {
         g_markers_fresh = fresh;
         g_dirty = true;
     }
-    bool live = fresh || !g_toast_lines.empty() || !g_list_lines.empty();
+    bool live = fresh || !g_toast_lines.empty() || !g_list_lines.empty() || (g_chat.opacity > 0 && (!g_chat.history.empty() || g_chat.mode != chat::Mode::Closed));
     if (!live) {
         g_dirty = false;
         if (g_shown) {
@@ -446,6 +574,17 @@ void toggle_list() {
 
 bool list_open() {
     return g_list_open.load();
+}
+
+int chat_row_at(int x, int y) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    for (size_t i = 0; i < g_chat_rows.size(); i++) {
+        const options::Rect& row = g_chat_rows[i];
+        if (row.height > 0 && x >= row.x && x < row.x + row.width && y >= row.y && y < row.y + row.height) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
 }
