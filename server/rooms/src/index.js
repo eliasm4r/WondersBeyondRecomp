@@ -9,7 +9,10 @@ const ROOM_SECONDS = 120;
 const TOUCH_SECONDS = 30;
 const RECENT_SECONDS = 60;
 const PLAYER_SECONDS = 330;
-const SWEEP_SECONDS = 3600;
+const STEP_SECONDS = 600;
+const HISTORY_POINTS = 7 * 24 * 6;
+const DAYS_KEPT = 30;
+const MAX_SESSIONS = 60;
 const HELLO = /^([0-9a-f]{32}) (windows|linux|macos|android) ([0-9A-Za-z.\-]{1,24})$/;
 const PATH = /^\/v1\/rooms(?:\/([0-9A-HJKMNP-TV-Z]{6})(?:\/(join|relay|[0-9a-f]{32}))?)?$/;
 const MAX_RELAY_BYTES = 1200;
@@ -18,6 +21,7 @@ const ENDPOINT = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3}):(\d{1,5})$/;
 
 const text = (status, body = "") => new Response(body, { status, headers: { "Content-Type": "text/plain" } });
 const now = () => Math.floor(Date.now() / 1000);
+const day = (seconds) => new Date(seconds * 1000).toISOString().slice(0, 10);
 
 function validEndpoint(value) {
   const parts = ENDPOINT.exec(value);
@@ -42,11 +46,40 @@ function endpoints(body) {
 }
 
 export class Census extends DurableObject {
-  async hello(id, platform, version) {
-    await this.ctx.storage.put(`p:${id}`, { at: now(), platform, version });
-    if ((await this.ctx.storage.getAlarm()) === null) {
-      await this.ctx.storage.setAlarm(Date.now() + SWEEP_SECONDS * 1000);
+  async hello(id, platform, version, country) {
+    const key = `p:${id}`;
+    const known = await this.ctx.storage.get(key);
+    const at = now();
+    await this.ctx.storage.put(key, { at, platform, version, country, first: known?.first ?? at });
+    if (!known) {
+      const dayKey = `d:${day(at)}`;
+      const today = (await this.ctx.storage.get(dayKey)) ?? { launches: 0, peak: 0 };
+      today.launches++;
+      await this.ctx.storage.put(dayKey, today);
     }
+    await this.arm();
+  }
+
+  async arm() {
+    if ((await this.ctx.storage.getAlarm()) === null) {
+      await this.ctx.storage.setAlarm((Math.floor(now() / STEP_SECONDS) + 1) * STEP_SECONDS * 1000);
+    }
+  }
+
+  async peaks(count) {
+    const at = now();
+    const dayKey = `d:${day(at)}`;
+    const today = (await this.ctx.storage.get(dayKey)) ?? { launches: 0, peak: 0 };
+    if (count > today.peak) {
+      today.peak = count;
+      await this.ctx.storage.put(dayKey, today);
+    }
+    let record = (await this.ctx.storage.get("record")) ?? { peak: 0, at: 0 };
+    if (count > record.peak) {
+      record = { peak: count, at };
+      await this.ctx.storage.put("record", record);
+    }
+    return { today, record };
   }
 
   async room(code, players) {
@@ -85,15 +118,57 @@ export class Census extends DurableObject {
 
   async report() {
     const { players, rooms } = await this.sweep();
-    const count = (field) => players.reduce((counts, player) => ({ ...counts, [player[field]]: (counts[player[field]] ?? 0) + 1 }), {});
+    const { today, record } = await this.peaks(players.length);
+    const count = (field) => players.reduce((counts, player) => ({ ...counts, [player[field] ?? "XX"]: (counts[player[field] ?? "XX"] ?? 0) + 1 }), {});
     rooms.sort((a, b) => b.players - a.players || b.seconds - a.seconds);
-    return { players: players.length, online: rooms.reduce((sum, room) => sum + room.players, 0), platforms: count("platform"), versions: count("version"), rooms };
+    const step = Math.floor(now() / STEP_SECONDS);
+    const stored = await this.ctx.storage.list({ prefix: "h:" });
+    const history = [];
+    for (let s = step - HISTORY_POINTS + 1; s <= step; s++) {
+      history.push(s === step ? players.length : (stored.get(`h:${s}`) ?? 0));
+    }
+    const at = now();
+    const sessions = players
+      .map((player) => ({ country: player.country ?? "XX", platform: player.platform, version: player.version, minutes: Math.floor((at - (player.first ?? player.at)) / 60) }))
+      .sort((a, b) => b.minutes - a.minutes)
+      .slice(0, MAX_SESSIONS);
+    return {
+      players: players.length,
+      online: rooms.reduce((sum, room) => sum + room.players, 0),
+      platforms: count("platform"),
+      versions: count("version"),
+      countries: count("country"),
+      rooms,
+      today,
+      record,
+      step: STEP_SECONDS,
+      history,
+      sessions,
+    };
   }
 
   async alarm() {
     const { players, rooms } = await this.sweep();
+    const step = Math.floor(now() / STEP_SECONDS);
+    await this.ctx.storage.put(`h:${step}`, players.length);
+    await this.peaks(players.length);
+    const old = [];
+    for (const key of (await this.ctx.storage.list({ prefix: "h:" })).keys()) {
+      if (Number(key.slice(2)) <= step - HISTORY_POINTS) {
+        old.push(key);
+      }
+    }
+    const firstDay = day(now() - DAYS_KEPT * 86400);
+    for (const key of (await this.ctx.storage.list({ prefix: "d:" })).keys()) {
+      if (key.slice(2) < firstDay) {
+        old.push(key);
+      }
+    }
+    for (let i = 0; i < old.length; i += 128) {
+      await this.ctx.storage.delete(old.slice(i, i + 128));
+    }
     if (players.length + rooms.length > 0) {
-      await this.ctx.storage.setAlarm(Date.now() + SWEEP_SECONDS * 1000);
+      await this.ctx.storage.setAlarm((step + 1) * STEP_SECONDS * 1000);
     }
   }
 }
@@ -296,7 +371,8 @@ export default {
       if (!hello) {
         return text(success ? 400 : 429);
       }
-      await census(env).hello(hello[1], hello[2], hello[3]);
+      const country = /^[A-Z]{2}$/.test(request.cf?.country ?? "") ? request.cf.country : "XX";
+      await census(env).hello(hello[1], hello[2], hello[3], country);
       return text(204);
     }
     const match = PATH.exec(pathname);
