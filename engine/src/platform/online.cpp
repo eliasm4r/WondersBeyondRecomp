@@ -870,30 +870,6 @@ uint32_t own_id() {
     return g_own_id;
 }
 
-std::atomic<uint32_t> g_visit{0};
-
-std::vector<presence::Peer> players_here() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    std::vector<presence::Peer> here;
-    if (g_zone == 0) {
-        return here;
-    }
-    for (const presence::Peer& peer : g_peers) {
-        if (peer.zone == g_zone) {
-            here.push_back(peer);
-        }
-    }
-    return here;
-}
-
-void request_visit(uint32_t peer) {
-    g_visit.store(peer);
-}
-
-uint32_t take_visit() {
-    return g_visit.exchange(0);
-}
-
 void own_state(std::string& name, uint32_t& character, uint32_t& zone) {
     std::lock_guard<std::mutex> lock(g_mutex);
     name = g_own_name;

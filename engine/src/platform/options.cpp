@@ -295,8 +295,6 @@ constexpr const char* kOnlineJoin = "online.join";
 constexpr const char* kOnlineLeave = "online.leave";
 constexpr const char* kOnlineCopy = "online.copy";
 constexpr const char* kOnlinePlayers = "online.players";
-constexpr const char* kOnlineVisit = "online.visit";
-size_t g_visit_index = 0;
 constexpr const char* kOnlineNames = "online.names";
 constexpr const char* kOnlineVolume = "online.volume";
 constexpr const char* kOnlineColor = "online.color";
@@ -333,7 +331,6 @@ std::vector<std::string> online_keys() {
             keys.push_back(kOnlineLocal);
         }
         keys.push_back(kOnlinePlayers);
-        keys.push_back(kOnlineVisit);
         keys.push_back(kOnlineLeave);
     } else {
         keys.insert(keys.end(), {kOnlineName, kOnlineAddress, kOnlineHost, kOnlineJoin});
@@ -436,18 +433,6 @@ bool online_action(const std::string& key, Action action) {
             add_field_character(field_letters()[g_field_letter]);
         } else {
             g_keyboard_wanted = true;
-        }
-        return true;
-    }
-    if (key == kOnlineVisit) {
-        std::vector<presence::Peer> here = online::players_here();
-        if (here.empty()) {
-            return true;
-        }
-        if (action == Action::Previous || action == Action::Next) {
-            g_visit_index = (g_visit_index % here.size() + (action == Action::Next ? 1 : here.size() - 1)) % here.size();
-        } else {
-            online::request_visit(here[g_visit_index % here.size()].id);
         }
         return true;
     }
@@ -679,7 +664,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
 Kind kind(const std::string& key) {
     if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kHdTextures || key == kFlyCamera || key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel || key == kCloudCreate || key == kCloudEnter ||
         key == kCloudAdd || key == kCloudErase || key == kCloudCancel || key == kCloudKeepHere || key == kCloudKeepOther || key == kCloudOff || key == kOnlineName ||
-        key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers || key == kOnlineVisit) {
+        key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
     }
     if (key == kAchievementCount || key == kCheatsWarning || key == kCheatsNeedSave || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
@@ -1060,9 +1045,6 @@ std::vector<Row> Menu::rows() const {
             row.value = ui::label(!g_copied_code.empty() && g_copied_code == online::room_code() ? "online.do_copied" : "online.do_copy");
         } else if (key == kOnlinePlayers) {
             row.value = ui::label(ghosts::list_open() ? "online.do_hide" : "online.do_show");
-        } else if (key == kOnlineVisit) {
-            std::vector<presence::Peer> here = online::players_here();
-            row.value = here.empty() ? ui::label("online.visit_none") : here[g_visit_index % here.size()].name;
         } else if (key == kCloudStatus) {
             row.value = cloud_status_text();
         } else if (key == kCloudCode) {

@@ -53,7 +53,6 @@ constexpr uint32_t kScreenCameraId = 0x58;
 constexpr uint32_t kFirstPointer = 0x80000000;
 int g_frames_since_move = 1000;
 constexpr int kPlayerActiveFrames = 4;
-constexpr int kVisitFrames = 30;
 constexpr float kPushRadius = 2.5f;
 constexpr float kPushStrength = 0.25f;
 constexpr uint32_t kPlacedFlag = 0xb;
@@ -359,28 +358,10 @@ void player_move(Cpu& c, HleFunction original) {
         bool followed = g_field_camera && rd32(g_field_camera + kCameraFollowed) == rd32(player + kObjectHandle);
         if (followed) {
             last_followed = player;
-            static int visit_frames = 0;
-            static std::array<float, 3> visit_at{};
-            if (uint32_t visit = online::take_visit()) {
-                for (const presence::Peer& peer : online::players_here()) {
-                    if (peer.id == visit) {
-                        visit_at = peer.position;
-                        visit_frames = kVisitFrames;
-                        log::write("online", "going to %s at %.1f %.1f %.1f", peer.name.c_str(), visit_at[0], visit_at[1], visit_at[2]);
-                    }
-                }
-            }
-            if (visit_frames > 0) {
-                visit_frames--;
-                for (uint32_t i = 0; i < 3; i++) {
-                    wrf32(c.r[4] + 4 * i, visit_at[i]);
-                }
-            } else {
-                std::array<float, 3> target = vector_at(c.r[4]);
-                std::array<float, 3> pushed = presence::push_apart(target, puppets_positions(), kPushRadius, kPushStrength);
-                wrf32(c.r[4], pushed[0]);
-                wrf32(c.r[4] + 8, pushed[2]);
-            }
+            std::array<float, 3> target = vector_at(c.r[4]);
+            std::array<float, 3> pushed = presence::push_apart(target, puppets_positions(), kPushRadius, kPushStrength);
+            wrf32(c.r[4], pushed[0]);
+            wrf32(c.r[4] + 8, pushed[2]);
             distance = -1.0f;
             g_controlled_accessor = rd32(player + kPlayerAccessor);
             g_sound_module = module_at(g_controlled_accessor, kSoundSlot);
