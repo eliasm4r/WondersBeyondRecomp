@@ -13,6 +13,7 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 [![Downloads](https://img.shields.io/github/downloads/eliasm4r/WondersBeyondRecomp/total?style=for-the-badge&color=2e7d32)](https://github.com/eliasm4r/WondersBeyondRecomp/releases)
 [![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-0078d4?style=for-the-badge)](#other-systems)
 [![License](https://img.shields.io/badge/license-GPL--3.0-6a3d1b?style=for-the-badge)](LICENSE)
+[![Discord](https://img.shields.io/badge/discord-join-5865f2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/QynX7J6JFU)
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -20,7 +21,8 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 **[Install](#install)** ·
 **[Controls](#controls)** ·
 **[FAQ](#faq)** ·
-**[Changelog](CHANGELOG.md)**
+**[Changelog](CHANGELOG.md)** ·
+**[Discord](https://discord.gg/QynX7J6JFU)**
 
 </div>
 
@@ -30,7 +32,7 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 > **Only the European version works** (`S2LP01`). The American and Japanese versions are refused by the setup.
 
 > [!NOTE]
-> **Alpha.** The whole game boots, plays and saves, but expect rough edges. Please [report what you find](https://github.com/eliasm4r/WondersBeyondRecomp/issues).
+> **Alpha.** The whole game boots, plays and saves, but expect rough edges. Please [report what you find](https://github.com/eliasm4r/WondersBeyondRecomp/issues) or come say hi on [Discord](https://discord.gg/QynX7J6JFU).
 
 <br>
 
