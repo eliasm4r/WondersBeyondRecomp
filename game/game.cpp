@@ -883,7 +883,7 @@ void temp_pool_alloc(Cpu& c, HleFunction original) {
 
 }
 
-bool skip_scene(Cpu& c, bool scene, bool over) {
+bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     static const settings::LiveFlag enabled("game.skip_movies", "WP_SKIP_MOVIES");
     SceneSkip& state = g_scene_skip;
     int64_t now = steady_ms();
@@ -892,7 +892,7 @@ bool skip_scene(Cpu& c, bool scene, bool over) {
     }
     uint8_t movie = rd8(kMoviePlayer + kMovieState);
     if (now - g_movie_scene_seen > kLoneMovieMs) {
-        bool playing = movie == kMoviePlaying;
+        bool playing = movie == kMoviePlaying && !title;
         if (playing || g_lone_movie) {
             if (playing && !g_lone_movie) {
                 log::write("game", "movie playing outside a movie scene");
