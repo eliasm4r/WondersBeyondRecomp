@@ -9,6 +9,10 @@
 namespace wp::presence {
 
 constexpr size_t kMostEvents = 16;
+constexpr size_t kChatCharacters = 100;
+constexpr size_t kChatBytes = 160;
+
+std::string clean_chat(const std::string& text);
 
 struct Event {
     uint32_t serial = 0;
@@ -32,6 +36,9 @@ struct Pose {
     uint32_t color = 0;
     std::vector<Event> events;
     uint32_t sent_ms = 0;
+    uint32_t chat_serial = 0;
+    uint32_t chat_quick = 0;
+    std::string chat_text;
 };
 
 struct Snapshot {

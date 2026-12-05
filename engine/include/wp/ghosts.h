@@ -41,5 +41,6 @@ uint64_t freeze();
 void showing(uint64_t serial, float fraction);
 void toggle_list();
 bool list_open();
+int chat_row_at(int x, int y);
 
 }

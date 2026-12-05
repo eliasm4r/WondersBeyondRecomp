@@ -20,6 +20,13 @@ struct Notice {
     uint32_t zone = 0;
 };
 
+struct Chat {
+    uint32_t id = 0;
+    std::string name;
+    uint32_t quick = 0;
+    std::string text;
+};
+
 constexpr uint16_t kPort = 47917;
 constexpr size_t kCodeLength = 6;
 
@@ -40,6 +47,8 @@ std::string room_code();
 std::string local_address();
 uint64_t version();
 std::vector<Notice> take_notices();
+bool send_chat(uint32_t quick, const std::string& text);
+std::vector<Chat> take_chat();
 std::string other_version();
 bool reconnecting();
 void say_goodbye();

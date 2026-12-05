@@ -31,6 +31,7 @@ void release_all();
 void phone_motion(float x, float y, float z);
 State poll(bool sideways);
 bool take_menu_press();
+bool take_chat_press();
 bool take(uint64_t& version, options::Image& image, options::Image& knob, bool& visible, int width, int height);
 options::Rect knob_rect(int height);
 bool take_extras(uint64_t& version, options::Image& pressed, options::Image& base, int height);

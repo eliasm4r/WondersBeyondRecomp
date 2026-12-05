@@ -19,6 +19,7 @@
 #include <thread>
 #include <vector>
 
+#include "wp/chat.h"
 #include "wp/dsp.h"
 #include "wp/free_camera.h"
 #include "wp/game.h"
@@ -237,6 +238,16 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             options::refresh_menu(window);
             return 0;
         }
+        if (!options::menu_open()) {
+            bool control = GetKeyState(VK_CONTROL) < 0;
+            if (wparam == 'V' && control && chat::open()) {
+                chat::paste(clipboard());
+                return 0;
+            }
+            if (chat::key(static_cast<int>(wparam), repeat, control)) {
+                return 0;
+            }
+        }
         if (options::menu_open()) {
             apply_option(window, options::menu_key(window, static_cast<unsigned>(wparam), repeat));
             return 0;
@@ -245,6 +256,20 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return DefWindowProc(window, message, wparam, lparam);
     }
     case WM_CHAR:
+        if (!options::menu_open() && chat::open()) {
+            if (wparam >= 0x20 && GetKeyState(VK_CONTROL) >= 0) {
+                char ansi = static_cast<char>(wparam);
+                wchar_t wide = 0;
+                char utf8[8] = {};
+                if (MultiByteToWideChar(CP_ACP, 0, &ansi, 1, &wide, 1) == 1) {
+                    int size = WideCharToMultiByte(CP_UTF8, 0, &wide, 1, utf8, sizeof utf8 - 1, nullptr, nullptr);
+                    if (size > 0) {
+                        chat::text(std::string(utf8, static_cast<size_t>(size)));
+                    }
+                }
+            }
+            return 0;
+        }
         if (options::menu_open() && options::name_field_open() && wparam >= 0x20 && wparam < 0x7F && GetKeyState(VK_CONTROL) >= 0) {
             const char typed[2] = {static_cast<char>(wparam), 0};
             options::type_code(typed);
@@ -275,6 +300,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     case WM_TIMER:
         if (wparam == kMenuTimer) {
             apply_option(window, options::poll_gamepads(window));
+            chat::poll();
             perf::update();
             update_capture(window);
             return 0;
@@ -282,6 +308,10 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return DefWindowProc(window, message, wparam, lparam);
     case WM_LBUTTONDOWN:
     case WM_RBUTTONDOWN:
+        if (!options::menu_open() && chat::open()) {
+            chat::tap(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
+            return 0;
+        }
         if (options::menu_open()) {
             apply_option(window, options::menu_click(window, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), message == WM_RBUTTONDOWN));
             return 0;

@@ -37,6 +37,7 @@ bool fly_controls(float& forward, float& side, float& rise, bool& fast);
 void set_outputs(uint32_t slot, bool rumble, uint8_t leds);
 uint32_t menu_buttons();
 int held_physical();
+bool physical_held(int physical);
 padmap::Family shown_family();
 
 }

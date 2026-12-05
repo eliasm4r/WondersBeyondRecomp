@@ -634,6 +634,19 @@ int held_physical() {
     return -1;
 }
 
+bool physical_held(int physical) {
+    if (physical < 0 || physical >= padmap::kPhysicalCount) {
+        return false;
+    }
+    for (uint32_t slot = 0; slot < kSlots; slot++) {
+        Snapshot current = snapshot(slot);
+        if (current.connected && physical_state(current).held[static_cast<size_t>(physical)]) {
+            return true;
+        }
+    }
+    return false;
+}
+
 uint32_t menu_buttons() {
     uint32_t result = 0;
     for (uint32_t slot = 0; slot < kSlots; slot++) {
