@@ -10,6 +10,14 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.7.0-alpha · 2026-12-05
+
+### Added
+- **Chat in online multiplayer**: a chat box at the bottom left with the last 8 messages. Press **T** to write a message (up to 100 characters), or use the small button next to the field for 10 quick messages, shown to each player in their own language. Controllers open the quick messages with a right stick click, touch screens with the Chat button.
+
+### Improved
+- **Fountain water above 60 fps**: the ripple rings keep their shape and stay on the water in the images drawn between frames.
+
 ## v0.6.2-alpha · 2026-12-02
 
 ### Fixed

@@ -38,7 +38,7 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 
 ## Highlights
 
-- **Online multiplayer**: up to 4 players with a room code, in the **Multiplayer** tab of F1.
+- **Online multiplayer**: up to 4 players with a room code, in the **Multiplayer** tab of F1, with a chat (**T**) and quick messages.
 - **50 achievements** with bronze, silver, gold and diamond trophies, in the **Achievements** tab of F1.
 - **Up to 240 fps** and **wide screens** up to 32:9.
 - **Sharper picture**: up to 6x resolution and every menu, map and font in HD (Real-ESRGAN upscales, optional).
