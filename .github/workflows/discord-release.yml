@@ -64,4 +64,4 @@ jobs:
                                        headers={"Content-Type": "application/json",
                                                 "User-Agent": "github-release-announcer"})
           urllib.request.urlopen(req).read()
-          print("Posted", title)
+          print("Posted", payload["embeds"][0]["title"])
