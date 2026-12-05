@@ -6,6 +6,10 @@
 #include "wp/log.h"
 #include "wp/memory.h"
 
+#include <algorithm>
+#include <unordered_map>
+#include <unordered_set>
+
 #include <3ds.h>
 #include <citro3d.h>
 
@@ -18,7 +22,14 @@ namespace {
 struct Vertex {
     float position[4];
     float color[4];
+    float uv[2];
 };
+
+struct Texture {
+    C3D_Tex tex;
+};
+
+constexpr uint32_t kMaxTextureSide = 64;
 
 constexpr uint32_t kMaxVertices = 24 * 1024;
 constexpr uint32_t kDisplayTransfer = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
@@ -35,6 +46,99 @@ Vertex* g_vertices = nullptr;
 uint32_t g_used = 0;
 uint32_t g_batches = 0;
 uint32_t g_vertex_count = 0;
+uint16_t* g_staging = nullptr;
+std::unordered_map<uint64_t, Texture> g_textures;
+bool g_flush_textures = false;
+std::unordered_set<uint32_t> g_copy_targets;
+uint32_t g_uploads = 0;
+constexpr uint32_t kMaxUploadsPerFrame = 6;
+int g_env = -1;
+
+void drop_textures() {
+    for (auto& [key, texture] : g_textures) {
+        C3D_TexDelete(&texture.tex);
+    }
+    g_textures.clear();
+}
+
+uint32_t fitted_side(uint32_t side) {
+    uint32_t fitted = 8;
+    while (fitted < side && fitted < kMaxTextureSide) {
+        fitted <<= 1;
+    }
+    return fitted;
+}
+
+uint32_t morton(uint32_t x, uint32_t y) {
+    return (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3);
+}
+
+GPU_TEXTURE_WRAP_PARAM wrap(uint32_t mode) {
+    return mode == 1 ? GPU_REPEAT : mode == 2 ? GPU_MIRRORED_REPEAT : GPU_CLAMP_TO_EDGE;
+}
+
+C3D_Tex* texture_for(uint32_t map, bool& copied) {
+    TextureRequest request = describe_texture(map);
+    copied = g_copy_targets.count(request.address & kAddressMask) != 0;
+    if (copied || !request.valid || !request.supported) {
+        return nullptr;
+    }
+    SamplerParams params = sampler_params(map, false);
+    uint64_t key = request.key ^ (static_cast<uint64_t>(params.wrap_s | (params.wrap_t << 2)) << 60);
+    auto found = g_textures.find(key);
+    if (found != g_textures.end()) {
+        return &found->second.tex;
+    }
+    if (g_flush_textures || g_uploads >= kMaxUploadsPerFrame) {
+        return nullptr;
+    }
+    g_uploads++;
+    std::vector<std::vector<uint32_t>> levels = decode_levels(request);
+    if (levels.empty() || levels[0].size() < static_cast<size_t>(request.width) * request.height) {
+        return nullptr;
+    }
+    const std::vector<uint32_t>& pixels = levels[0];
+    uint32_t width = fitted_side(request.width);
+    uint32_t height = fitted_side(request.height);
+    Texture texture;
+    if (!C3D_TexInitVRAM(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), GPU_RGBA4)) {
+        g_flush_textures = true;
+        return nullptr;
+    }
+    uint32_t tiles_per_row = width / 8;
+    for (uint32_t y = 0; y < height; y++) {
+        uint32_t source_y = y * request.height / height;
+        uint32_t flipped = height - 1 - y;
+        for (uint32_t x = 0; x < width; x++) {
+            uint32_t source_x = x * request.width / width;
+            uint32_t c = pixels[static_cast<size_t>(source_y) * request.width + source_x];
+            uint16_t texel = static_cast<uint16_t>(((c >> 20) & 0xF) << 12 | ((c >> 12) & 0xF) << 8 | ((c >> 4) & 0xF) << 4 | ((c >> 28) & 0xF));
+            uint32_t tile = (flipped / 8) * tiles_per_row + x / 8;
+            g_staging[tile * 64 + morton(x & 7, flipped & 7)] = texel;
+        }
+    }
+    GSPGPU_FlushDataCache(g_staging, width * height * 2);
+    C3D_TexLoadImage(&texture.tex, g_staging, GPU_TEXFACE_2D, 0);
+    C3D_TexSetFilter(&texture.tex, GPU_LINEAR, GPU_NEAREST);
+    C3D_TexSetWrap(&texture.tex, wrap(params.wrap_s), wrap(params.wrap_t));
+    return &g_textures.emplace(key, texture).first->second.tex;
+}
+
+void use_env(bool textured) {
+    if (g_env == static_cast<int>(textured)) {
+        return;
+    }
+    g_env = textured;
+    C3D_TexEnv* env = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env);
+    if (textured) {
+        C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+    } else {
+        C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR);
+        C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    }
+}
 
 bool ready() {
     if (g_ready || g_failed) {
@@ -48,7 +152,8 @@ bool ready() {
     }
     g_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     g_vertices = static_cast<Vertex*>(linearAlloc(sizeof(Vertex) * kMaxVertices));
-    if (!g_target || !g_vertices) {
+    g_staging = static_cast<uint16_t*>(linearAlloc(kMaxTextureSide * kMaxTextureSide * 2));
+    if (!g_target || !g_vertices || !g_staging) {
         log::write("video", "no linear memory for the 3DS renderer");
         g_failed = true;
         return false;
@@ -62,13 +167,10 @@ bool ready() {
     AttrInfo_Init(attributes);
     AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 4);
     AttrInfo_AddLoader(attributes, 1, GPU_FLOAT, 4);
+    AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
     C3D_BufInfo* buffers = C3D_GetBufInfo();
     BufInfo_Init(buffers);
-    BufInfo_Add(buffers, g_vertices, sizeof(Vertex), 2, 0x10);
-    C3D_TexEnv* env = C3D_GetTexEnv(0);
-    C3D_TexEnvInit(env);
-    C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR);
-    C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    BufInfo_Add(buffers, g_vertices, sizeof(Vertex), 3, 0x210);
     C3D_CullFace(GPU_CULL_NONE);
     log::write("video", "3DS renderer ready, %lu KB of linear memory left", static_cast<unsigned long>(linearSpaceFree() >> 10));
     g_ready = true;
@@ -144,9 +246,14 @@ bool begin_frame() {
     }
     if (!g_in_frame) {
         C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        if (g_flush_textures) {
+            drop_textures();
+            g_flush_textures = false;
+        }
         C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, 0x000000FF, 0xFFFFFF);
         C3D_FrameDrawOn(g_target);
         g_used = 0;
+        g_uploads = 0;
         g_in_frame = true;
     }
     return true;
@@ -241,11 +348,23 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     if (count == 0 || !begin_frame() || g_used + count > kMaxVertices) {
         return;
     }
+    uint32_t order = bp_registers()[0x28];
+    bool copied = false;
+    C3D_Tex* texture = (order & 0x40) ? texture_for(order & 7, copied) : nullptr;
+    if (copied) {
+        return;
+    }
+    uint32_t coord = (order >> 3) & 7;
     Vertex* out = g_vertices + g_used;
     for (uint32_t i = 0; i < count; i++) {
         const ScreenVertex& in = vertices[i];
-        out[i] = {{in.x, in.y, in.z, in.w}, {in.color[0][0], in.color[0][1], in.color[0][2], in.color[0][3]}};
+        float q = in.uv[coord][2] == 0.0f ? 1.0f : in.uv[coord][2];
+        out[i] = {{in.x, in.y, in.z, in.w}, {in.color[0][0], in.color[0][1], in.color[0][2], in.color[0][3]}, {in.uv[coord][0] / q, in.uv[coord][1] / q}};
     }
+    if (texture) {
+        C3D_TexBind(0, texture);
+    }
+    use_env(texture != nullptr);
     GSPGPU_FlushDataCache(out, sizeof(Vertex) * count);
     apply_state();
     C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(g_used), static_cast<int>(count));
@@ -268,9 +387,13 @@ bool read_frame(std::vector<uint32_t>&, uint32_t&, uint32_t&) {
 
 void dump_copies(const char*) {}
 
-void copy_to_texture(uint32_t, uint32_t, int, int, int, int, bool, uint32_t, bool, bool, bool, const CopyFilter&) {}
+void copy_to_texture(uint32_t address, uint32_t, int, int, int, int, bool, uint32_t, bool, bool, bool, const CopyFilter&) {
+    g_copy_targets.insert(address & kAddressMask);
+}
 
-void invalidate_textures() {}
+void invalidate_textures() {
+    g_flush_textures = true;
+}
 
 void clear(int, int, int, int) {}
 
