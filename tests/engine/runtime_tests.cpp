@@ -692,6 +692,25 @@ void test_snapshot_blend() {
     CHECK(wp::presence::snapshot_at(shots, 0.5, 30.0f).position[0] == 0.0f);
     CHECK(wp::presence::snapshot_at(shots, 9.0, 30.0f).position[0] == 100.0f);
     CHECK(wp::presence::snapshot_at(shots, 2.5, 30.0f).position[0] == 100.0f);
+
+    std::vector<Snapshot> path;
+    wp::presence::add_snapshot(path, {0.0, {0.0f, 0.0f, 0.0f}, {}}, 32, 8.0f);
+    wp::presence::add_snapshot(path, {0.1, {1.0f, 0.0f, 0.0f}, {}}, 32, 8.0f);
+    wp::presence::add_snapshot(path, {0.2, {60.0f, 5.0f, -40.0f}, {}}, 32, 8.0f);
+    wp::presence::add_snapshot(path, {0.3, {2.0f, 0.0f, 0.0f}, {}}, 32, 8.0f);
+    CHECK(path.size() == 3);
+    CHECK(path[2].position[0] == 2.0f);
+    wp::presence::add_snapshot(path, {0.4, {200.0f, 0.0f, 0.0f}, {}}, 32, 8.0f);
+    wp::presence::add_snapshot(path, {0.5, {201.0f, 0.0f, 0.0f}, {}}, 32, 8.0f);
+    CHECK(path.size() == 5);
+    CHECK(path[3].position[0] == 200.0f);
+    std::vector<Snapshot> run;
+    for (int i = 0; i < 40; i++) {
+        wp::presence::add_snapshot(run, {i * 0.033, {i * 6.0f, 0.0f, 0.0f}, {}}, 32, 8.0f);
+    }
+    CHECK(run.size() == 32);
+    CHECK(run.back().position[0] == 39 * 6.0f);
+    CHECK(run.front().position[0] == 8 * 6.0f);
 }
 
 void test_online_menu() {

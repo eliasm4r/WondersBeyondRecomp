@@ -595,6 +595,31 @@ std::string clean_chat(const std::string& text) {
     return out.substr(first, out.find_last_not_of(' ') - first + 1);
 }
 
+void add_snapshot(std::vector<Snapshot>& snapshots, const Snapshot& snapshot, size_t kept, float spike) {
+    snapshots.push_back(snapshot);
+    size_t count = snapshots.size();
+    if (count >= 3) {
+        auto apart = [](const Snapshot& a, const Snapshot& b) {
+            float sum = 0.0f;
+            for (int axis = 0; axis < 3; axis++) {
+                float step = a.position[axis] - b.position[axis];
+                sum += step * step;
+            }
+            return std::sqrt(sum);
+        };
+        const Snapshot& before = snapshots[count - 3];
+        const Snapshot& middle = snapshots[count - 2];
+        float around = apart(before, snapshot);
+        float limit = std::max(spike, around * 3.0f);
+        if (apart(before, middle) > limit && apart(middle, snapshot) > limit) {
+            snapshots.erase(snapshots.begin() + static_cast<std::ptrdiff_t>(count - 2));
+        }
+    }
+    while (snapshots.size() > kept) {
+        snapshots.erase(snapshots.begin());
+    }
+}
+
 Snapshot snapshot_at(const std::vector<Snapshot>& snapshots, double time, float teleport) {
     if (snapshots.empty()) {
         return {};

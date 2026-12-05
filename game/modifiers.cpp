@@ -350,10 +350,12 @@ void player_move(Cpu& c, HleFunction original) {
     uint32_t now = body + kBodyPosition;
     static const bool from_environment = (online::start_from_environment(), true);
     (void)from_environment;
-    if (online::running()) {
+    static uint32_t last_followed = 0;
+    if (online::running() && !puppets_owns(rd32(player + kPlayerAccessor))) {
         float distance = 0.0f;
         bool followed = g_field_camera && rd32(g_field_camera + kCameraFollowed) == rd32(player + kObjectHandle);
         if (followed) {
+            last_followed = player;
             distance = -1.0f;
             g_controlled_accessor = rd32(player + kPlayerAccessor);
             g_sound_module = module_at(g_controlled_accessor, kSoundSlot);
@@ -365,6 +367,8 @@ void player_move(Cpu& c, HleFunction original) {
                 g_drawn[i] = rdf32(model + kDrawnPosition + 4 * kDrawnRow * i);
                 g_drawn_valid = std::fabs(g_drawn[i] - g_controlled_position[i]) < kDrawnReach;
             }
+        } else if (player == last_followed) {
+            distance = -0.5f;
         } else if (g_field_camera) {
             uint32_t target = g_field_camera + kCameraTarget;
             for (uint32_t i = 0; i < 3; i++) {
@@ -374,7 +378,7 @@ void player_move(Cpu& c, HleFunction original) {
         }
         if (!g_shown.valid || distance < g_shown.distance) {
             uint32_t turned = body + kBodyRotation;
-            std::array<float, 3> place = distance < 0.0f && g_drawn_valid ? g_drawn : vector_at(now);
+            std::array<float, 3> place = followed && g_drawn_valid ? g_drawn : vector_at(now);
             g_shown = {true, distance, place, {rdf32(turned), rdf32(turned + 4), rdf32(turned + 8)}, rd16(player + kPlayerCharacter)};
         }
     }

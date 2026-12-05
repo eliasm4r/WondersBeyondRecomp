@@ -91,6 +91,7 @@ constexpr double kShownBehind = 0.08;
 constexpr double kClockRelax = 0.0002;
 constexpr size_t kKeptSnapshots = 32;
 constexpr float kTeleport = 30.0f;
+constexpr float kSpike = 8.0f;
 constexpr float kRunning = 0.06f;
 constexpr float kGroundLift = 0.5f;
 constexpr float kBaseAgree = 0.5f;
@@ -574,10 +575,7 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         }
         puppet.sequence = peer.sequence;
         if (puppet.snapshots.empty() || sent > puppet.snapshots.back().time) {
-            puppet.snapshots.push_back({sent, peer.position, peer.pose.rotation});
-        }
-        if (puppet.snapshots.size() > kKeptSnapshots) {
-            puppet.snapshots.erase(puppet.snapshots.begin());
+            presence::add_snapshot(puppet.snapshots, {sent, peer.position, peer.pose.rotation}, kKeptSnapshots, kSpike);
         }
     }
     presence::Snapshot shown = presence::snapshot_at(puppet.snapshots, now - puppet.clock_gap - kShownBehind, kTeleport);
@@ -866,6 +864,10 @@ bool puppets_shot_starting(uint32_t accessor) {
 
 bool puppets_blocks_motion(uint32_t accessor) {
     return !g_starting_motion && std::any_of(g_puppets.begin(), g_puppets.end(), [&](const Puppet& puppet) { return puppet.ready && puppet.accessor == accessor; });
+}
+
+bool puppets_owns(uint32_t accessor) {
+    return accessor != 0 && std::any_of(g_puppets.begin(), g_puppets.end(), [&](const Puppet& puppet) { return puppet.accessor == accessor; });
 }
 
 uint32_t puppets_model_object(Cpu& c, uint32_t accessor) {

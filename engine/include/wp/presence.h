@@ -48,6 +48,7 @@ struct Snapshot {
 };
 
 Snapshot snapshot_at(const std::vector<Snapshot>& snapshots, double time, float teleport);
+void add_snapshot(std::vector<Snapshot>& snapshots, const Snapshot& snapshot, size_t kept, float spike);
 
 struct Peer {
     uint32_t id = 0;
