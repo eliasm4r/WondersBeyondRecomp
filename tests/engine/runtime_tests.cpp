@@ -524,6 +524,11 @@ void test_presence_rejoin() {
         old_id = peer.name == "Guest" ? peer.id : old_id;
     }
     first.reset();
+    for (int i = 0; i < 20; i++) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        host.pump(now);
+        other.pump(now);
+    }
     now += 1.0;
     Link again;
     CHECK(again.join("127.0.0.1", host.port(), "Guest"));

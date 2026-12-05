@@ -25,6 +25,7 @@ Every change to WondersBeyondRecomp, newest first.
 - **Controllers not found** after the game had been started once through Steam.
 - **The game window** now opens in front of the other windows on Windows.
 - **The title screen demo video** is no longer cut by the option that skips videos.
+- **Other players hidden in some story scenes**: they are now kept shown while your hero is not being moved, as in scenes that cut between camera shots.
 
 ## v0.6.2-alpha · 2026-12-02
 
