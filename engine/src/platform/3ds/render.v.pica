@@ -1,0 +1,14 @@
+.constf turn(-1.0, -1.0, -1.0, 1.0)
+
+.out out_position position
+.out out_color color
+
+.alias in_position v0
+.alias in_color v1
+
+.proc main
+    mov r0, in_position
+    mul out_position, turn, r0.yxzw
+    mov out_color, in_color
+    end
+.end

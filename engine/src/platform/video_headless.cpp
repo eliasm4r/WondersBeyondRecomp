@@ -1,6 +1,7 @@
 #include "wp/video.h"
 
 #include "wp/gx.h"
+#include "wp/gx_render.h"
 #include "wp/log.h"
 
 #include <chrono>
@@ -19,7 +20,11 @@ void serve_main_thread() {
 }
 
 void present() {
+#ifdef WP_3DS
+    gx::run_frame_task([] { gx::render::present_frame(nullptr, 0.0); });
+#else
     gx::process();
+#endif
 }
 
 void update_statistics(double) {}
