@@ -22,14 +22,15 @@ namespace {
 struct Vertex {
     float position[4];
     float color[4];
-    float uv[2];
+    float uv[2][2];
 };
 
 struct Texture {
     C3D_Tex tex;
+    uint32_t used = 0;
 };
 
-constexpr uint32_t kMaxTextureSide = 64;
+constexpr uint32_t kMaxTextureSide = 128;
 
 constexpr uint32_t kMaxVertices = 24 * 1024;
 constexpr uint32_t kDisplayTransfer = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
@@ -51,10 +52,322 @@ std::unordered_map<uint64_t, Texture> g_textures;
 bool g_flush_textures = false;
 std::unordered_set<uint32_t> g_copy_targets;
 uint32_t g_uploads = 0;
+uint32_t g_frame = 0;
 constexpr uint32_t kMaxUploadsPerFrame = 6;
-int g_env = -1;
+uint64_t g_env_key = ~0ull;
+
+enum class Kind { Zero, One, Previous, Texture0, Texture1, Raster, Constant };
+
+struct Input {
+    Kind kind = Kind::Zero;
+    bool alpha = false;
+    uint32_t constant = 0;
+};
+
+struct Part {
+    GPU_TEVSRC source[3] = {GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS};
+    int operand[3] = {0, 0, 0};
+    GPU_COMBINEFUNC func = GPU_REPLACE;
+    GPU_TEVSCALE scale = GPU_TEVSCALE_1;
+};
+
+struct Translation {
+    uint32_t stages = 0;
+    int units[2] = {-1, -1};
+    uint32_t coords[2] = {0, 0};
+    uint32_t channel = 0;
+};
+
+Translation g_translation;
+C3D_Tex* g_bound[2] = {nullptr, nullptr};
+
+uint32_t clamp8(int32_t value) {
+    return static_cast<uint32_t>(std::clamp<int32_t>(value, 0, 255));
+}
+
+int32_t signed11(uint32_t value) {
+    int32_t v = static_cast<int32_t>(value & 0x7FF);
+    return (v & 0x400) ? v - 0x800 : v;
+}
+
+void register_value(const uint32_t* words, uint32_t index, uint32_t rgba[4]) {
+    uint32_t ra = words[2 * index];
+    uint32_t bg = words[2 * index + 1];
+    rgba[0] = clamp8(signed11(ra));
+    rgba[3] = clamp8(signed11(ra >> 12));
+    rgba[2] = clamp8(signed11(bg));
+    rgba[1] = clamp8(signed11(bg >> 12));
+}
+
+uint32_t splat(uint32_t value) {
+    return value | (value << 8) | (value << 16) | (value << 24);
+}
+
+Input constant_input(uint32_t value) {
+    Input input;
+    input.kind = Kind::Constant;
+    input.constant = value;
+    return input;
+}
+
+Input kind_input(Kind kind, bool alpha) {
+    Input input;
+    input.kind = kind;
+    input.alpha = alpha;
+    return input;
+}
+
+GPU_TEVSRC source_of(const Input& input, uint32_t& constant, bool& constant_used) {
+    switch (input.kind) {
+    case Kind::Previous:
+        return GPU_PREVIOUS;
+    case Kind::Texture0:
+        return GPU_TEXTURE0;
+    case Kind::Texture1:
+        return GPU_TEXTURE1;
+    case Kind::Raster:
+        return GPU_PRIMARY_COLOR;
+    default:
+        if (!constant_used) {
+            constant = input.kind == Kind::One ? 0xFFFFFFFFu : input.kind == Kind::Zero ? 0u : input.constant;
+            constant_used = true;
+        }
+        return GPU_CONSTANT;
+    }
+}
+
+bool is_zero(const Input& x) {
+    return x.kind == Kind::Zero || (x.kind == Kind::Constant && x.constant == 0);
+}
+
+bool is_one(const Input& x) {
+    return x.kind == Kind::One || (x.kind == Kind::Constant && x.constant == 0xFFFFFFFFu);
+}
+
+Part build_part(const Input& a, const Input& b, const Input& c, const Input& d, uint32_t control, bool alpha, uint32_t& constant, bool& constant_used) {
+    Part part;
+    uint32_t bias = (control >> 16) & 3;
+    uint32_t scale = (control >> 20) & 3;
+    bool subtract = ((control >> 18) & 1) != 0;
+    part.scale = scale == 1 ? GPU_TEVSCALE_2 : scale == 2 ? GPU_TEVSCALE_4 : GPU_TEVSCALE_1;
+    Input sources[3];
+    bool inverted[3] = {false, false, false};
+    uint32_t used = 1;
+    bool has_d = !is_zero(d);
+    if (bias == 3) {
+        sources[0] = d;
+        part.func = GPU_REPLACE;
+    } else if (is_zero(c) || is_one(c) || (is_zero(a) && is_zero(b))) {
+        const Input& x = is_one(c) ? b : a;
+        if (is_zero(c) ? is_zero(a) : is_zero(x)) {
+            sources[0] = d;
+            part.func = GPU_REPLACE;
+        } else if (has_d) {
+            sources[0] = subtract ? d : x;
+            sources[1] = subtract ? x : d;
+            used = 2;
+            part.func = subtract ? GPU_SUBTRACT : (bias == 2 ? GPU_ADD_SIGNED : GPU_ADD);
+        } else {
+            sources[0] = x;
+            part.func = GPU_REPLACE;
+        }
+    } else if (is_zero(a) || is_zero(b)) {
+        sources[0] = is_zero(a) ? b : a;
+        sources[1] = c;
+        inverted[1] = is_zero(b);
+        used = 2;
+        part.func = GPU_MODULATE;
+        if (has_d && !subtract) {
+            sources[2] = d;
+            used = 3;
+            part.func = GPU_MULTIPLY_ADD;
+        }
+    } else {
+        sources[0] = b;
+        sources[1] = a;
+        sources[2] = c;
+        used = 3;
+        part.func = GPU_INTERPOLATE;
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        uint32_t from = i < used ? i : 0;
+        const Input& input = sources[from];
+        bool invert = inverted[from];
+        part.source[i] = source_of(input, constant, constant_used);
+        if (alpha) {
+            part.operand[i] = invert ? GPU_TEVOP_A_ONE_MINUS_SRC_ALPHA : GPU_TEVOP_A_SRC_ALPHA;
+        } else if (input.alpha) {
+            part.operand[i] = invert ? GPU_TEVOP_RGB_ONE_MINUS_SRC_ALPHA : GPU_TEVOP_RGB_SRC_ALPHA;
+        } else {
+            part.operand[i] = invert ? GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR : GPU_TEVOP_RGB_SRC_COLOR;
+        }
+    }
+    return part;
+}
+
+void translate_tev(const bool present[2]) {
+    static constexpr uint32_t kFractions[8] = {255, 223, 191, 159, 128, 96, 64, 32};
+    static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS};
+    const uint32_t* bp = bp_registers();
+    const uint32_t* konst = konst_registers();
+    uint32_t stages = std::min<uint32_t>(((bp[0x00] >> 10) & 15) + 1, 6);
+    Translation translation;
+    translation.stages = stages;
+    uint32_t kvalues[4][4];
+    for (uint32_t k = 0; k < 4; k++) {
+        register_value(konst, k, kvalues[k]);
+    }
+    uint32_t written_color = 0;
+    uint32_t written_alpha = 0;
+    bool channel_set = false;
+    for (uint32_t i = 0; i < stages; i++) {
+        uint32_t order_word = bp[0x28 + i / 2];
+        uint32_t order = (i & 1) ? (order_word >> 12) : order_word;
+        uint32_t ksel_word = bp[0xF6 + i / 2];
+        uint32_t ksel = (i & 1) ? ((ksel_word >> 14) & 0x3FF) : ((ksel_word >> 4) & 0x3FF);
+        uint32_t ce = bp[0xC0 + 2 * i];
+        uint32_t ae = bp[0xC1 + 2 * i];
+        Kind tex = Kind::One;
+        if (order & 0x40) {
+            int map = static_cast<int>(order & 7);
+            for (int u = 0; u < 2; u++) {
+                if (translation.units[u] < 0) {
+                    translation.units[u] = map;
+                    translation.coords[u] = (order >> 3) & 7;
+                }
+                if (translation.units[u] == map) {
+                    if (present[u]) {
+                        tex = u == 0 ? Kind::Texture0 : Kind::Texture1;
+                    }
+                    break;
+                }
+            }
+        }
+        uint32_t chan = (order >> 7) & 7;
+        Kind ras = Kind::Zero;
+        if (chan == 0 || chan == 1) {
+            ras = Kind::Raster;
+            if (!channel_set) {
+                translation.channel = chan;
+                channel_set = true;
+            }
+        }
+        auto konst_value = [&](uint32_t sel, bool color) -> uint32_t {
+            if (sel < 8) {
+                return splat(kFractions[sel]);
+            }
+            if (color && sel >= 12 && sel < 16) {
+                const uint32_t* k = kvalues[sel - 12];
+                return k[0] | (k[1] << 8) | (k[2] << 16) | (k[3] << 24);
+            }
+            if (sel >= 16) {
+                return splat(kvalues[(sel - 16) & 3][(sel - 16) >> 2]);
+            }
+            return 0;
+        };
+        auto reg = [&](uint32_t index, bool alpha_only) -> Input {
+            bool written = alpha_only ? ((written_alpha >> index) & 1) != 0 : ((written_color >> index) & 1) != 0;
+            if (written) {
+                return kind_input(Kind::Previous, alpha_only);
+            }
+            uint32_t v[4];
+            register_value(bp + 0xE0, index, v);
+            return constant_input(alpha_only ? splat(v[3]) : (v[0] | (v[1] << 8) | (v[2] << 16) | (v[3] << 24)));
+        };
+        auto color_input = [&](uint32_t sel) -> Input {
+            if (sel < 8) {
+                return reg(sel >> 1, (sel & 1) != 0);
+            }
+            switch (sel) {
+            case 8: return kind_input(tex, false);
+            case 9: return kind_input(tex, true);
+            case 10: return kind_input(ras, false);
+            case 11: return kind_input(ras, true);
+            case 12: return kind_input(Kind::One, false);
+            case 13: return constant_input(0x80808080u);
+            case 14: return constant_input(konst_value(ksel & 31, true));
+            default: return Input{};
+            }
+        };
+        auto alpha_input = [&](uint32_t sel) -> Input {
+            if (sel < 4) {
+                return reg(sel, true);
+            }
+            switch (sel) {
+            case 4: return kind_input(tex, true);
+            case 5: return kind_input(ras, true);
+            case 6: return constant_input(konst_value((ksel >> 5) & 31, false));
+            default: return Input{};
+            }
+        };
+        uint32_t color_constant = 0;
+        uint32_t alpha_constant = 0;
+        bool color_used = false;
+        bool alpha_used = false;
+        Part color = build_part(color_input((ce >> 12) & 15), color_input((ce >> 8) & 15), color_input((ce >> 4) & 15), color_input(ce & 15), ce, false,
+                                color_constant, color_used);
+        Part alpha = build_part(alpha_input((ae >> 13) & 7), alpha_input((ae >> 10) & 7), alpha_input((ae >> 7) & 7), alpha_input((ae >> 4) & 7), ae, true,
+                                alpha_constant, alpha_used);
+        C3D_TexEnv* env = C3D_GetTexEnv(static_cast<int>(i));
+        C3D_TexEnvInit(env);
+        C3D_TexEnvSrc(env, C3D_RGB, color.source[0], color.source[1], color.source[2]);
+        C3D_TexEnvSrc(env, C3D_Alpha, alpha.source[0], alpha.source[1], alpha.source[2]);
+        C3D_TexEnvOpRgb(env, static_cast<GPU_TEVOP_RGB>(color.operand[0]), static_cast<GPU_TEVOP_RGB>(color.operand[1]),
+                        static_cast<GPU_TEVOP_RGB>(color.operand[2]));
+        C3D_TexEnvOpAlpha(env, static_cast<GPU_TEVOP_A>(alpha.operand[0]), static_cast<GPU_TEVOP_A>(alpha.operand[1]), static_cast<GPU_TEVOP_A>(alpha.operand[2]));
+        C3D_TexEnvFunc(env, C3D_RGB, color.func);
+        C3D_TexEnvFunc(env, C3D_Alpha, alpha.func);
+        C3D_TexEnvScale(env, C3D_RGB, color.scale);
+        C3D_TexEnvScale(env, C3D_Alpha, alpha.scale);
+        C3D_TexEnvColor(env, (color_constant & 0x00FFFFFFu) | (alpha_constant & 0xFF000000u));
+        written_color |= 1u << ((ce >> 22) & 3);
+        written_alpha |= 1u << ((ae >> 22) & 3);
+    }
+    for (uint32_t i = stages; i < 6; i++) {
+        C3D_TexEnvInit(C3D_GetTexEnv(static_cast<int>(i)));
+    }
+    uint32_t test = bp[0xF3];
+    uint32_t first = (test >> 16) & 7;
+    uint32_t second = (test >> 19) & 7;
+    uint32_t logic = (test >> 22) & 3;
+    if (logic == 0 && first != 7) {
+        C3D_AlphaTest(true, kTests[first], static_cast<int>(test & 255));
+    } else if (logic == 0 && second != 7) {
+        C3D_AlphaTest(true, kTests[second], static_cast<int>((test >> 8) & 255));
+    } else {
+        C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    }
+    g_translation = translation;
+}
+
+uint64_t tev_key(const bool present[2]) {
+    const uint32_t* bp = bp_registers();
+    const uint32_t* konst = konst_registers();
+    uint64_t hash = 1469598103934665603ull;
+    auto mix = [&](uint32_t value) { hash = (hash ^ value) * 1099511628211ull; };
+    mix(bp[0x00] & 0x3C00);
+    for (uint32_t i = 0x28; i < 0x2B; i++) {
+        mix(bp[i]);
+    }
+    for (uint32_t i = 0xC0; i < 0xCC; i++) {
+        mix(bp[i]);
+    }
+    for (uint32_t i = 0xE0; i < 0xE8; i++) {
+        mix(bp[i]);
+    }
+    for (uint32_t i = 0xF3; i < 0xFA; i++) {
+        mix(bp[i]);
+    }
+    for (uint32_t i = 0; i < 8; i++) {
+        mix(konst[i]);
+    }
+    mix(static_cast<uint32_t>(present[0]) | (static_cast<uint32_t>(present[1]) << 1));
+    return hash;
+}
 
 void drop_textures() {
+    g_bound[0] = nullptr;
+    g_bound[1] = nullptr;
     for (auto& [key, texture] : g_textures) {
         C3D_TexDelete(&texture.tex);
     }
@@ -85,8 +398,20 @@ C3D_Tex* texture_for(uint32_t map, bool& copied) {
     }
     SamplerParams params = sampler_params(map, false);
     uint64_t key = request.key ^ (static_cast<uint64_t>(params.wrap_s | (params.wrap_t << 2)) << 60);
+    size_t words = request.size / 4;
+    const uint32_t* data = reinterpret_cast<const uint32_t*>(request.source);
+    for (size_t i = 0; i < 16 && words > 0; i++) {
+        key = (key ^ data[i * words / 16]) * 1099511628211ull;
+    }
+    if (request.tlut) {
+        const uint32_t* palette = reinterpret_cast<const uint32_t*>(request.tlut);
+        for (uint32_t i = 0; i < 4; i++) {
+            key = (key ^ palette[i]) * 1099511628211ull;
+        }
+    }
     auto found = g_textures.find(key);
     if (found != g_textures.end()) {
+        found->second.used = g_frame;
         return &found->second.tex;
     }
     if (g_flush_textures || g_uploads >= kMaxUploadsPerFrame) {
@@ -101,9 +426,31 @@ C3D_Tex* texture_for(uint32_t map, bool& copied) {
     uint32_t width = fitted_side(request.width);
     uint32_t height = fitted_side(request.height);
     Texture texture;
-    if (!C3D_TexInitVRAM(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), GPU_RGBA4)) {
-        g_flush_textures = true;
-        return nullptr;
+    texture.used = g_frame;
+    auto allocate = [&] {
+        return C3D_TexInitVRAM(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), GPU_RGBA4) ||
+               C3D_TexInit(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), GPU_RGBA4);
+    };
+    if (!allocate()) {
+        C3D_FrameSplit(0);
+        for (auto it = g_textures.begin(); it != g_textures.end();) {
+            if (it->second.used + 1 < g_frame) {
+                if (g_bound[0] == &it->second.tex) {
+                    g_bound[0] = nullptr;
+                }
+                if (g_bound[1] == &it->second.tex) {
+                    g_bound[1] = nullptr;
+                }
+                C3D_TexDelete(&it->second.tex);
+                it = g_textures.erase(it);
+            } else {
+                ++it;
+            }
+        }
+        if (!allocate()) {
+            g_flush_textures = true;
+            return nullptr;
+        }
     }
     uint32_t tiles_per_row = width / 8;
     for (uint32_t y = 0; y < height; y++) {
@@ -122,22 +469,6 @@ C3D_Tex* texture_for(uint32_t map, bool& copied) {
     C3D_TexSetFilter(&texture.tex, GPU_LINEAR, GPU_NEAREST);
     C3D_TexSetWrap(&texture.tex, wrap(params.wrap_s), wrap(params.wrap_t));
     return &g_textures.emplace(key, texture).first->second.tex;
-}
-
-void use_env(bool textured) {
-    if (g_env == static_cast<int>(textured)) {
-        return;
-    }
-    g_env = textured;
-    C3D_TexEnv* env = C3D_GetTexEnv(0);
-    C3D_TexEnvInit(env);
-    if (textured) {
-        C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
-    } else {
-        C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR);
-        C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
-    }
 }
 
 bool ready() {
@@ -168,9 +499,10 @@ bool ready() {
     AttrInfo_AddLoader(attributes, 0, GPU_FLOAT, 4);
     AttrInfo_AddLoader(attributes, 1, GPU_FLOAT, 4);
     AttrInfo_AddLoader(attributes, 2, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(attributes, 3, GPU_FLOAT, 2);
     C3D_BufInfo* buffers = C3D_GetBufInfo();
     BufInfo_Init(buffers);
-    BufInfo_Add(buffers, g_vertices, sizeof(Vertex), 3, 0x210);
+    BufInfo_Add(buffers, g_vertices, sizeof(Vertex), 4, 0x3210);
     C3D_CullFace(GPU_CULL_NONE);
     log::write("video", "3DS renderer ready, %lu KB of linear memory left", static_cast<unsigned long>(linearSpaceFree() >> 10));
     g_ready = true;
@@ -219,15 +551,16 @@ GPU_BLENDEQUATION equation(BlendOperation operation) {
 
 void apply_state() {
     static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS};
-    static uint32_t depth_word = ~0u;
     static uint32_t blend_word = ~0u;
     const uint32_t* bp = bp_registers();
     uint32_t depth = bp[0x40] & 0x1F;
-    if (depth != depth_word) {
-        depth_word = depth;
-        C3D_DepthTest((depth & 1) != 0, kTests[(depth >> 1) & 7], (depth & 0x10) ? GPU_WRITE_ALL : GPU_WRITE_COLOR);
-    }
     uint32_t blend_mode = bp[0x41] & 0xFFFF;
+    uint32_t mask = ((blend_mode & 8) ? (GPU_WRITE_RED | GPU_WRITE_GREEN | GPU_WRITE_BLUE) : 0) | ((blend_mode & 16) ? GPU_WRITE_ALPHA : 0) | ((depth & 0x11) == 0x11 ? GPU_WRITE_DEPTH : 0);
+    static uint32_t state_word = ~0u;
+    if ((depth | (mask << 8)) != state_word) {
+        state_word = depth | (mask << 8);
+        C3D_DepthTest(true, (depth & 1) ? kTests[(depth >> 1) & 7] : GPU_ALWAYS, static_cast<GPU_WRITEMASK>(mask));
+    }
     if (blend_mode != blend_word) {
         blend_word = blend_mode;
         BlendState blend = blend_state(blend_mode, true, false, true);
@@ -254,6 +587,7 @@ bool begin_frame() {
         C3D_FrameDrawOn(g_target);
         g_used = 0;
         g_uploads = 0;
+        g_frame++;
         g_in_frame = true;
     }
     return true;
@@ -348,23 +682,45 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     if (count == 0 || !begin_frame() || g_used + count > kMaxVertices) {
         return;
     }
-    uint32_t order = bp_registers()[0x28];
-    bool copied = false;
-    C3D_Tex* texture = (order & 0x40) ? texture_for(order & 7, copied) : nullptr;
-    if (copied) {
-        return;
+    bool present[2] = {true, true};
+    uint64_t key = tev_key(present);
+    if (key != g_env_key) {
+        translate_tev(present);
+        g_env_key = key;
     }
-    uint32_t coord = (order >> 3) & 7;
+    C3D_Tex* textures[2] = {nullptr, nullptr};
+    for (int u = 0; u < 2; u++) {
+        if (g_translation.units[u] >= 0) {
+            bool copied = false;
+            textures[u] = texture_for(static_cast<uint32_t>(g_translation.units[u]), copied);
+            if (copied) {
+                return;
+            }
+        }
+        present[u] = textures[u] != nullptr || g_translation.units[u] < 0;
+    }
+    if (!present[0] || !present[1]) {
+        translate_tev(present);
+        g_env_key = ~0ull;
+    }
+    for (int u = 0; u < 2; u++) {
+        if (textures[u] && textures[u] != g_bound[u]) {
+            C3D_TexBind(u, textures[u]);
+            g_bound[u] = textures[u];
+        }
+    }
+    uint32_t channel = g_translation.channel;
+    uint32_t c0 = g_translation.coords[0];
+    uint32_t c1 = g_translation.coords[1];
     Vertex* out = g_vertices + g_used;
     for (uint32_t i = 0; i < count; i++) {
         const ScreenVertex& in = vertices[i];
-        float q = in.uv[coord][2] == 0.0f ? 1.0f : in.uv[coord][2];
-        out[i] = {{in.x, in.y, in.z, in.w}, {in.color[0][0], in.color[0][1], in.color[0][2], in.color[0][3]}, {in.uv[coord][0] / q, in.uv[coord][1] / q}};
+        float q0 = in.uv[c0][2] == 0.0f ? 1.0f : in.uv[c0][2];
+        float q1 = in.uv[c1][2] == 0.0f ? 1.0f : in.uv[c1][2];
+        out[i] = {{in.x, in.y, in.z, in.w},
+                  {in.color[channel][0], in.color[channel][1], in.color[channel][2], in.color[channel][3]},
+                  {{in.uv[c0][0] / q0, in.uv[c0][1] / q0}, {in.uv[c1][0] / q1, in.uv[c1][1] / q1}}};
     }
-    if (texture) {
-        C3D_TexBind(0, texture);
-    }
-    use_env(texture != nullptr);
     GSPGPU_FlushDataCache(out, sizeof(Vertex) * count);
     apply_state();
     C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(g_used), static_cast<int>(count));
@@ -391,9 +747,7 @@ void copy_to_texture(uint32_t address, uint32_t, int, int, int, int, bool, uint3
     g_copy_targets.insert(address & kAddressMask);
 }
 
-void invalidate_textures() {
-    g_flush_textures = true;
-}
+void invalidate_textures() {}
 
 void clear(int, int, int, int) {}
 

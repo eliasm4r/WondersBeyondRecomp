@@ -326,6 +326,9 @@ Sample device_sample(uint32_t channel) {
         std::fprintf(stderr, "input window=%p focused=%d", window, focused ? 1 : 0);
         std::fputc(10, stderr);
     }
+#ifdef WP_3DS
+    return gamepad_sample(channel, sideways_grip());
+#endif
     if (channel != 0) {
         return gamepad_sample(channel, sideways_grip());
     }
