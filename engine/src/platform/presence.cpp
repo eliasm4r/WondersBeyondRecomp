@@ -58,6 +58,7 @@ constexpr uint32_t kEventKinds = 11;
 constexpr size_t kMaxOthers = 3;
 constexpr size_t kKeptEvents = kMostEvents * 4;
 constexpr double kPeerTimeout = 5.0;
+constexpr double kRejoinSilence = 0.5;
 constexpr float kLargestCoordinate = 1e6f;
 constexpr int kMaxPacketsPerPump = 64;
 constexpr int kPortGuesses = 8;
@@ -808,9 +809,24 @@ void Link::accept(const uint8_t* data, size_t size, const void* source, bool rel
     if (!decode(data, size, incoming) || incoming.id == m_impl->id) {
         return;
     }
+    auto forget_rejoined = [&] {
+        if (std::any_of(m_peers.begin(), m_peers.end(), [&](const Peer& p) { return p.id == incoming.id; })) {
+            return;
+        }
+        for (auto old = m_peers.begin(); old != m_peers.end();) {
+            if (old->name == incoming.name && now - old->seen > kRejoinSilence) {
+                uint32_t gone = old->id;
+                m_impl->clients.erase(std::remove_if(m_impl->clients.begin(), m_impl->clients.end(), [&](const Client& c) { return c.id == gone; }), m_impl->clients.end());
+                old = m_peers.erase(old);
+            } else {
+                ++old;
+            }
+        }
+    };
     if (m_impl->hosting) {
         auto client = std::find_if(m_impl->clients.begin(), m_impl->clients.end(), [&](const Client& c) { return c.id == incoming.id; });
         if (client == m_impl->clients.end()) {
+            forget_rejoined();
             if (m_impl->clients.size() >= kMaxOthers) {
                 return;
             }
@@ -829,6 +845,9 @@ void Link::accept(const uint8_t* data, size_t size, const void* source, bool rel
         m_impl->targets.clear();
     } else if (!same_address(m_impl->server, from)) {
         return;
+    }
+    if (!m_impl->hosting) {
+        forget_rejoined();
     }
     auto peer = std::find_if(m_peers.begin(), m_peers.end(), [&](const Peer& p) { return p.id == incoming.id; });
     if (peer != m_peers.end() && static_cast<int32_t>(incoming.sequence - peer->sequence) <= 0) {

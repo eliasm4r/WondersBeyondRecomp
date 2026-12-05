@@ -9,6 +9,7 @@
 #include <fstream>
 #include <functional>
 #include <map>
+#include <memory>
 #include <random>
 #include <set>
 #include <sstream>
@@ -492,6 +493,68 @@ void test_chat() {
     CHECK(std::string(wp::keymap::action(wp::keymap::Action::Chat).defaults) == "T");
     CHECK(wp::keymap::setting_key(static_cast<size_t>(wp::keymap::Action::Chat)) == "keys.chat");
     CHECK(!wp::chat::holds_key('T'));
+}
+
+void test_presence_rejoin() {
+    using wp::presence::Link;
+    Link host;
+    CHECK(host.host(0, "Host"));
+    Link other;
+    CHECK(other.join("127.0.0.1", host.port(), "Other"));
+    auto first = std::make_unique<Link>();
+    CHECK(first->join("127.0.0.1", host.port(), "Guest"));
+    double now = 1.0;
+    auto exchange = [&](Link* guest, int rounds) {
+        for (int round = 0; round < rounds; round++) {
+            now += 0.02;
+            guest->send({1.0f, 0.0f, 0.0f});
+            other.send({2.0f, 0.0f, 0.0f});
+            host.send({3.0f, 0.0f, 0.0f});
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            host.pump(now);
+            guest->pump(now);
+            other.pump(now);
+        }
+    };
+    exchange(first.get(), 10);
+    CHECK(host.peers().size() == 2);
+    CHECK(other.peers().size() == 2);
+    uint32_t old_id = 0;
+    for (const auto& peer : host.peers()) {
+        old_id = peer.name == "Guest" ? peer.id : old_id;
+    }
+    first.reset();
+    now += 1.0;
+    Link again;
+    CHECK(again.join("127.0.0.1", host.port(), "Guest"));
+    exchange(&again, 10);
+    auto guests = [](const std::vector<wp::presence::Peer>& peers, uint32_t& id) {
+        int count = 0;
+        for (const auto& peer : peers) {
+            if (peer.name == "Guest") {
+                count++;
+                id = peer.id;
+            }
+        }
+        return count;
+    };
+    uint32_t seen_id = 0;
+    CHECK(guests(host.peers(), seen_id) == 1);
+    CHECK(seen_id != old_id);
+    CHECK(guests(other.peers(), seen_id) == 1);
+    CHECK(seen_id != old_id);
+    Link twin;
+    CHECK(twin.join("127.0.0.1", host.port(), "Guest"));
+    for (int round = 0; round < 10; round++) {
+        now += 0.02;
+        again.send({1.0f, 0.0f, 0.0f});
+        twin.send({4.0f, 0.0f, 0.0f});
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        host.pump(now);
+        again.pump(now);
+        twin.pump(now);
+    }
+    CHECK(guests(host.peers(), seen_id) == 2);
 }
 
 void test_presence_session() {
@@ -3556,6 +3619,7 @@ int main() {
     test_save_backups();
     test_presence();
     test_chat();
+    test_presence_rejoin();
     test_presence_session();
     test_discord_invite();
     test_achievement_rules();
