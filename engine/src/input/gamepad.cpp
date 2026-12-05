@@ -14,6 +14,13 @@
 #include <mutex>
 #include <thread>
 
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
+
 #include "wp/attraction.h"
 #include "wp/input.h"
 #include "wp/log.h"
@@ -476,6 +483,12 @@ void worker() {
     if (settings::flag("input.real_wiimotes", "WP_REAL_WIIMOTES")) {
         SDL_SetHint(SDL_HINT_JOYSTICK_HIDAPI_WII, "0");
     }
+#ifdef _WIN32
+    if (!GetModuleHandleA("GameOverlayRenderer64.dll")) {
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, "", SDL_HINT_OVERRIDE);
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "", SDL_HINT_OVERRIDE);
+    }
+#endif
     if (!SDL_Init(SDL_INIT_GAMEPAD)) {
         log::write("input", "SDL gamepad support unavailable: %s", SDL_GetError());
         return;
