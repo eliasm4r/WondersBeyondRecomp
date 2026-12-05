@@ -847,6 +847,16 @@ void step(Cpu& c, bool active, uint32_t frame) {
 
 }
 
+std::vector<std::array<float, 3>> puppets_positions() {
+    std::vector<std::array<float, 3>> positions;
+    for (const Puppet& puppet : g_puppets) {
+        if (puppet.ready) {
+            positions.push_back(puppet.position);
+        }
+    }
+    return positions;
+}
+
 bool puppets_position(uint32_t peer, std::array<float, 3>& position) {
     for (const Puppet& puppet : g_puppets) {
         if (puppet.peer == peer && puppet.ready) {

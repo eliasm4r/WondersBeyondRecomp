@@ -596,6 +596,33 @@ std::string clean_chat(const std::string& text) {
     return out.substr(first, out.find_last_not_of(' ') - first + 1);
 }
 
+std::array<float, 3> push_apart(const std::array<float, 3>& own, const std::vector<std::array<float, 3>>& others, float radius, float strength) {
+    std::array<float, 3> result = own;
+    for (const std::array<float, 3>& other : others) {
+        if (std::fabs(other[1] - own[1]) > radius * 2.0f) {
+            continue;
+        }
+        float dx = own[0] - other[0];
+        float dz = own[2] - other[2];
+        float distance = std::sqrt(dx * dx + dz * dz);
+        if (distance >= radius) {
+            continue;
+        }
+        if (distance < 0.001f) {
+            dx = 1.0f;
+            dz = 0.0f;
+            distance = 1.0f;
+        } else {
+            dx /= distance;
+            dz /= distance;
+        }
+        float step = (radius - std::min(distance, radius)) * strength;
+        result[0] += dx * step;
+        result[2] += dz * step;
+    }
+    return result;
+}
+
 void add_snapshot(std::vector<Snapshot>& snapshots, const Snapshot& snapshot, size_t kept, float spike) {
     snapshots.push_back(snapshot);
     size_t count = snapshots.size();

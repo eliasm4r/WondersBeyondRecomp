@@ -48,6 +48,7 @@ struct Snapshot {
 };
 
 Snapshot snapshot_at(const std::vector<Snapshot>& snapshots, double time, float teleport);
+std::array<float, 3> push_apart(const std::array<float, 3>& own, const std::vector<std::array<float, 3>>& others, float radius, float strength);
 void add_snapshot(std::vector<Snapshot>& snapshots, const Snapshot& snapshot, size_t kept, float spike);
 
 struct Peer {

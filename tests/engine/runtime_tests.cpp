@@ -774,6 +774,21 @@ void test_snapshot_blend() {
     CHECK(run.size() == 32);
     CHECK(run.back().position[0] == 39 * 6.0f);
     CHECK(run.front().position[0] == 8 * 6.0f);
+
+    using Place = std::array<float, 3>;
+    Place alone = wp::presence::push_apart({0.0f, 0.0f, 0.0f}, {{10.0f, 0.0f, 0.0f}}, 2.5f, 0.25f);
+    CHECK(alone[0] == 0.0f && alone[2] == 0.0f);
+    Place near = wp::presence::push_apart({1.0f, 0.0f, 0.0f}, {{0.0f, 0.0f, 0.0f}}, 2.5f, 0.25f);
+    CHECK(std::fabs(near[0] - 1.375f) < 1e-4f && near[2] == 0.0f);
+    Place same = wp::presence::push_apart({3.0f, 1.0f, 3.0f}, {{3.0f, 1.0f, 3.0f}}, 2.5f, 0.25f);
+    CHECK(same[0] > 3.0f && same[1] == 1.0f);
+    Place above = wp::presence::push_apart({0.0f, 20.0f, 0.0f}, {{0.5f, 0.0f, 0.0f}}, 2.5f, 0.25f);
+    CHECK(above[0] == 0.0f);
+    Place walked = {1.0f, 0.0f, 0.0f};
+    for (int i = 0; i < 60; i++) {
+        walked = wp::presence::push_apart(walked, {{0.0f, 0.0f, 0.0f}}, 2.5f, 0.25f);
+    }
+    CHECK(walked[0] > 2.4f && walked[0] <= 2.5f);
 }
 
 void test_online_menu() {

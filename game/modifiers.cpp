@@ -54,6 +54,8 @@ constexpr uint32_t kFirstPointer = 0x80000000;
 int g_frames_since_move = 1000;
 constexpr int kPlayerActiveFrames = 4;
 constexpr int kVisitFrames = 30;
+constexpr float kPushRadius = 2.5f;
+constexpr float kPushStrength = 0.25f;
 constexpr uint32_t kPlacedFlag = 0xb;
 constexpr uint32_t kPlacedExtra = 0xc;
 constexpr uint32_t kPlacedFlagShift = 16;
@@ -373,6 +375,11 @@ void player_move(Cpu& c, HleFunction original) {
                 for (uint32_t i = 0; i < 3; i++) {
                     wrf32(c.r[4] + 4 * i, visit_at[i]);
                 }
+            } else {
+                std::array<float, 3> target = vector_at(c.r[4]);
+                std::array<float, 3> pushed = presence::push_apart(target, puppets_positions(), kPushRadius, kPushStrength);
+                wrf32(c.r[4], pushed[0]);
+                wrf32(c.r[4] + 8, pushed[2]);
             }
             distance = -1.0f;
             g_controlled_accessor = rd32(player + kPlayerAccessor);
