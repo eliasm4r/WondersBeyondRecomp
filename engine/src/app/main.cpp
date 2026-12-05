@@ -2,6 +2,9 @@
 #include <windows.h>
 #include <timeapi.h>
 #endif
+#ifdef __3DS__
+#include <3ds.h>
+#endif
 
 #include <chrono>
 #include <csignal>
@@ -406,8 +409,21 @@ void enter_game_folder(const char* argument) {
     }
 }
 
+#ifdef __3DS__
+constexpr size_t kGameStack = size_t{2} << 20;
+#else
+constexpr size_t kGameStack = size_t{512} << 20;
+#endif
+
 int main(int argc, char** argv) {
     std::set_terminate(report_terminate);
+#ifdef __3DS__
+    osSetSpeedupEnable(true);
+    setenv("WP_HEADLESS", "1", 1);
+    setenv("WP_HLE_AUDIO", "1", 1);
+    setenv("WP_ROOT", "sdmc:/pokepark2", 0);
+    setenv("WP_LOG_FILE", "sdmc:/pokepark2/log.txt", 0);
+#endif
 #ifdef __ANDROID__
     forward_output();
     if (!enter_android_folder()) {
@@ -451,7 +467,7 @@ int main(int argc, char** argv) {
     std::signal(SIGILL, report_crash);
     std::signal(SIGFPE, report_crash);
     std::signal(SIGABRT, report_crash);
-    wp::start_with_stack(size_t{512} << 20, [argc, argv] {
+    wp::start_with_stack(kGameStack, [argc, argv] {
         wp::host_stacks::watch_current_thread("game");
         std::exit(run(argc, argv));
     });

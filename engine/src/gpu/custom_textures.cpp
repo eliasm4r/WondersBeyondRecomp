@@ -406,7 +406,7 @@ void dump(const std::filesystem::path& directory, const TextureName& name, const
         }
     }
     for (uint32_t level = 0; level < pixels.size(); level++) {
-        state.queue.push_back({directory / (level_name(full, level) + ".png"), pixels[level], std::max(width >> level, 1u), std::max(height >> level, 1u)});
+        state.queue.push_back({directory / (level_name(full, level) + ".png"), pixels[level], std::max<uint32_t>(width >> level, 1), std::max<uint32_t>(height >> level, 1)});
     }
     if (!state.started) {
         state.started = true;

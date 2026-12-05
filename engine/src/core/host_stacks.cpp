@@ -1,6 +1,6 @@
 #include "wp/host_stacks.h"
 
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__3DS__)
 #ifdef __ANDROID__
 #include <unwind.h>
 
@@ -22,7 +22,7 @@
 
 namespace wp::host_stacks {
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__3DS__)
 
 void watch_current_thread(const char*) {}
 

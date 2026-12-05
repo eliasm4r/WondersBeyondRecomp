@@ -5,3 +5,6 @@ target_include_directories(wp_dolphin_dsp SYSTEM PUBLIC "${WP_DOLPHIN_DIR}" "${C
 target_compile_features(wp_dolphin_dsp PUBLIC cxx_std_20)
 set_target_properties(wp_dolphin_dsp PROPERTIES CXX_STANDARD 20)
 target_compile_options(wp_dolphin_dsp PRIVATE -O2)
+if(NINTENDO_3DS)
+    target_sources(wp_dolphin_dsp PRIVATE "${CMAKE_SOURCE_DIR}/engine/src/platform/3ds/dsp_capture.cpp")
+endif()

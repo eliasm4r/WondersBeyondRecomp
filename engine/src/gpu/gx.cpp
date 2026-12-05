@@ -509,7 +509,7 @@ const uint8_t* array_element_live(uint32_t array, uint32_t index) {
 const uint8_t* array_element(uint32_t array, uint32_t index) {
     const ArrayState& state = g_arrays[array];
     size_t offset = static_cast<size_t>(index) * state.stride;
-    if (static_cast<size_t>((state.address + offset) & kAddressMask) + kArrayReadMargin > kPhysicalSize) {
+    if (static_cast<size_t>(wp::offset(state.address + offset)) + kArrayReadMargin > kPhysicalSize) {
         static const uint8_t zeros[kArrayReadMargin] = {};
         return zeros;
     }
@@ -913,9 +913,13 @@ double thread_seconds(ThreadClock thread) {
 using ThreadClock = clockid_t;
 
 ThreadClock current_thread_clock() {
+#ifdef __3DS__
+    return CLOCK_MONOTONIC;
+#else
     clockid_t clock = CLOCK_THREAD_CPUTIME_ID;
     pthread_getcpuclockid(pthread_self(), &clock);
     return clock;
+#endif
 }
 
 double thread_seconds(ThreadClock clock) {
@@ -1644,7 +1648,7 @@ bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertice
             continue;
         }
         size_t bytes = static_cast<size_t>(range.last - range.first) * state.stride + range.size;
-        if (bytes > budget || static_cast<size_t>(state.address & kAddressMask) + offset + bytes + kArrayReadMargin > kPhysicalSize) {
+        if (bytes > budget || static_cast<size_t>(wp::offset(state.address)) + offset + bytes + kArrayReadMargin > kPhysicalSize) {
             return false;
         }
         budget -= bytes;
@@ -2363,7 +2367,7 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
         uint32_t address = be32(data + 1);
         uint32_t length = be32(data + 5);
         g_stats.lists++;
-        if (static_cast<uint64_t>(address & 0x1FFFFFFF) + length > kPhysicalSize) {
+        if (static_cast<uint64_t>(offset(address)) + length > kPhysicalSize) {
             std::fprintf(stderr, "GX display list out of range: address=%08x length=%08x list=%d\n", address, length, list);
             g_stats.unknown++;
             return 9;

@@ -96,7 +96,7 @@ void deliver_decrementer(Cpu& c) {
 #ifdef _WIN32
     if (setjmp(point) == 0) {
 #else
-    if (_setjmp(point) == 0) {
+    if (WP_SETJMP(point) == 0) {
 #endif
         c = interrupted;
         c.spr[26] = interrupted.lr;
@@ -185,7 +185,7 @@ double idle_share() {
 }
 
 void set_retrace_speed(uint32_t speed) {
-    g_retrace_speed = std::max(1u, speed);
+    g_retrace_speed = std::max<uint32_t>(1, speed);
 }
 
 void interrupt_left() {

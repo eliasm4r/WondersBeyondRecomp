@@ -4,7 +4,7 @@
 
 #include "wp/fiber.h"
 
-#if defined(__ANDROID__) && !defined(WP_ASM_FIBERS)
+#if (defined(__ANDROID__) || defined(__3DS__)) && !defined(WP_ASM_FIBERS)
 #define WP_ASM_FIBERS
 #endif
 
@@ -184,6 +184,39 @@ constexpr size_t kReturnSlot = 56;
 constexpr size_t kFiberSlot = 40;
 constexpr size_t kControlSlot = 0;
 constexpr bool kControlWords = true;
+#elif defined(__arm__)
+asm(R"ASM(
+.text
+.arm
+.globl wp_fiber_swap
+.type wp_fiber_swap, %function
+.p2align 2
+wp_fiber_swap:
+    push {r4-r11, lr}
+    sub sp, sp, #4
+    vpush {d8-d15}
+    str sp, [r0]
+    mov sp, r1
+    vpop {d8-d15}
+    add sp, sp, #4
+    pop {r4-r11, pc}
+.size wp_fiber_swap, .-wp_fiber_swap
+
+.globl wp_fiber_begin
+.type wp_fiber_begin, %function
+.p2align 2
+wp_fiber_begin:
+    mov r0, r4
+    mov lr, #0
+    b wp_fiber_main
+.size wp_fiber_begin, .-wp_fiber_begin
+)ASM");
+
+constexpr size_t kSavedBytes = 104;
+constexpr size_t kReturnSlot = 100;
+constexpr size_t kFiberSlot = 68;
+constexpr size_t kControlSlot = 0;
+constexpr bool kControlWords = false;
 #else
 #error "no fiber switch for this processor"
 #endif

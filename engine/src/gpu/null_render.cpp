@@ -12,7 +12,7 @@ uint32_t g_vertices = 0;
 }
 
 bool guest_range_valid(uint32_t address, size_t size) {
-    return static_cast<size_t>(address & kAddressMask) + size <= kPhysicalSize;
+    return static_cast<size_t>(offset(address)) + size <= kPhysicalSize;
 }
 
 void take_statistics(uint32_t& batches, uint32_t& vertices, double& seconds) {

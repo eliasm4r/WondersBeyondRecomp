@@ -252,6 +252,10 @@ bool fetch(const char* host, const char* method, const std::string& address, con
     env->DeleteLocalRef(activity);
     return ok;
 }
+#elif defined(__3DS__)
+bool fetch(const char*, const char*, const std::string&, const Bytes*, uint64_t, Reply&) {
+    return false;
+}
 #else
 std::string shell_quoted(const std::string& text) {
     std::string out = "'";

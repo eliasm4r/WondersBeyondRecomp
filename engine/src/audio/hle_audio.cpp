@@ -96,7 +96,7 @@ void write_pair(uint32_t address, uint32_t value) {
 }
 
 int16_t clamp16(int32_t value) {
-    return static_cast<int16_t>(std::clamp(value, -32768, 32767));
+    return static_cast<int16_t>(std::clamp<int32_t>(value, -32768, 32767));
 }
 
 int32_t read_sample(Voice& v) {

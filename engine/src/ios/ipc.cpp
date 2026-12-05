@@ -140,7 +140,7 @@ void update_ipc() {
 }
 
 uint32_t& backing(uint32_t address) {
-    return *reinterpret_cast<uint32_t*>(g_memory + (address & kAddressMask));
+    return *reinterpret_cast<uint32_t*>(g_memory + offset(address));
 }
 
 }

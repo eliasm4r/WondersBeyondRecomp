@@ -40,7 +40,11 @@ constexpr uint32_t kJumpFprOffset = 0x60;
 constexpr uint32_t kJumpFpscrOffset = 0x180;
 constexpr uint32_t kFirstSavedRegister = 13;
 constexpr uint32_t kFirstSavedFloat = 14;
+#ifdef WP_3DS
+constexpr size_t kFiberStackSize = 1u << 20;
+#else
 constexpr size_t kFiberStackSize = 4u << 20;
+#endif
 constexpr uint32_t kStateOffset = 0x1A2;
 constexpr uint16_t kStateException = 2;
 
@@ -216,7 +220,7 @@ void restore_jump(Cpu& c, uint32_t buffer) {
 #ifdef _WIN32
     std::longjmp(*point, 1);
 #else
-    _longjmp(*point, 1);
+    WP_LONGJMP(*point, 1);
 #endif
 }
 

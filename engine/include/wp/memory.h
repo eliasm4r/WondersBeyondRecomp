@@ -8,7 +8,21 @@ namespace wp {
 constexpr uint32_t kAddressMask = 0x1FFFFFFF;
 constexpr uint32_t kLockedCacheBase = 0xE0000000;
 constexpr uint32_t kLockedCacheSize = 0x4000;
+#ifdef WP_3DS
+constexpr uint32_t kGuestMem1Size = 0x01800000;
+constexpr uint32_t kGuestMem2Size = 0x04000000;
+constexpr uint32_t kPhysicalSize = kGuestMem1Size + kGuestMem2Size;
+
+constexpr uint32_t offset(uint32_t address) {
+    return (address & 0x0FFFFFFF) + ((address >> 28) & 1) * kGuestMem1Size;
+}
+#else
 constexpr uint32_t kPhysicalSize = 0x14000000;
+
+constexpr uint32_t offset(uint32_t address) {
+    return address & kAddressMask;
+}
+#endif
 constexpr size_t kMemorySize = kPhysicalSize + kLockedCacheSize;
 
 extern uint8_t* g_memory;
@@ -34,7 +48,7 @@ inline uint8_t* host(uint32_t address) {
     if ((address & 0xF0000000) == kLockedCacheBase) {
         return g_memory + kPhysicalSize + (address & (kLockedCacheSize - 1));
     }
-    return g_memory + (address & kAddressMask);
+    return g_memory + offset(address);
 }
 
 inline uint8_t rd8(uint32_t address) {
@@ -46,7 +60,7 @@ inline uint16_t rd16(uint32_t address) {
         return mmio::read16(address);
     }
     uint16_t value;
-    std::memcpy(&value, g_memory + (address & kAddressMask), sizeof value);
+    std::memcpy(&value, g_memory + offset(address), sizeof value);
     return __builtin_bswap16(value);
 }
 
@@ -55,7 +69,7 @@ inline uint32_t rd32(uint32_t address) {
         return mmio::read32(address);
     }
     uint32_t value;
-    std::memcpy(&value, g_memory + (address & kAddressMask), sizeof value);
+    std::memcpy(&value, g_memory + offset(address), sizeof value);
     return __builtin_bswap32(value);
 }
 
@@ -82,7 +96,7 @@ inline void wr8(uint32_t address, uint8_t value) {
         mmio::write8(address, value);
         return;
     }
-    g_memory[address & kAddressMask] = value;
+    g_memory[offset(address)] = value;
 }
 
 inline void wr16(uint32_t address, uint16_t value) {
@@ -91,7 +105,7 @@ inline void wr16(uint32_t address, uint16_t value) {
         return;
     }
     value = __builtin_bswap16(value);
-    std::memcpy(g_memory + (address & kAddressMask), &value, sizeof value);
+    std::memcpy(g_memory + offset(address), &value, sizeof value);
 }
 
 inline void wr32(uint32_t address, uint32_t value) {
@@ -100,7 +114,7 @@ inline void wr32(uint32_t address, uint32_t value) {
         return;
     }
     value = __builtin_bswap32(value);
-    std::memcpy(g_memory + (address & kAddressMask), &value, sizeof value);
+    std::memcpy(g_memory + offset(address), &value, sizeof value);
 }
 
 inline void wr64(uint32_t address, uint64_t value) {
@@ -109,7 +123,7 @@ inline void wr64(uint32_t address, uint64_t value) {
         return;
     }
     value = __builtin_bswap64(value);
-    std::memcpy(g_memory + (address & kAddressMask), &value, sizeof value);
+    std::memcpy(g_memory + offset(address), &value, sizeof value);
 }
 
 inline void wr16_reversed(uint32_t address, uint16_t value) {

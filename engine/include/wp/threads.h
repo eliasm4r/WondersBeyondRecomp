@@ -2,6 +2,14 @@
 
 #include <csetjmp>
 
+#ifdef __3DS__
+#define WP_SETJMP setjmp
+#define WP_LONGJMP longjmp
+#else
+#define WP_SETJMP _setjmp
+#define WP_LONGJMP _longjmp
+#endif
+
 #include "wp/cpu.h"
 
 namespace wp {

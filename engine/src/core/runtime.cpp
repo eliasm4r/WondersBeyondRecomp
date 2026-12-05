@@ -10,7 +10,7 @@
 #include <windows.h>
 #elif defined(__ANDROID__)
 #include <unwind.h>
-#else
+#elif !defined(__3DS__)
 #include <execinfo.h>
 #endif
 #endif
@@ -200,6 +200,9 @@ size_t capture_host_frames(void** frames) {
     FoundFrames found{frames, 0};
     _Unwind_Backtrace(add_host_frame, &found);
     return found.count;
+#elif defined(__3DS__)
+    (void)frames;
+    return 0;
 #else
     return static_cast<size_t>(backtrace(frames, static_cast<int>(kHostFrames)));
 #endif
@@ -317,7 +320,7 @@ void locked_cache_dma(Cpu& c) {
     uint32_t cache = dmal & 0xFFFFFFE0;
     uint32_t bytes = blocks * kBlockSize;
     uint32_t cache_offset = cache & (kLockedCacheSize - 1);
-    if (cache_offset + bytes > kLockedCacheSize || memory + bytes > kPhysicalSize) {
+    if (cache_offset + bytes > kLockedCacheSize || offset(memory) + bytes > kPhysicalSize) {
         fail("locked cache DMA out of range: memory=%08x cache=%08x blocks=%u", memory, cache, blocks);
     }
     if (dmal & kDmaLoad) {

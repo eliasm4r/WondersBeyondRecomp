@@ -603,7 +603,7 @@ bool frees_pending(uint32_t pool) {
 }
 
 bool heap_block(uint32_t block) {
-    return (block & 3) == 0 && !slow_address(block) && (block & kAddressMask) + kBlockNext + 4 <= kPhysicalSize;
+    return (block & 3) == 0 && !slow_address(block) && offset(block) + kBlockNext + 4 <= kPhysicalSize;
 }
 
 uint32_t largest_free(uint32_t heap) {

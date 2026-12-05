@@ -560,11 +560,11 @@ TextureRequest describe_texture(uint32_t map) {
         while ((largest >> available) != 0) {
             available++;
         }
-        request.levels = std::min({requested, available, 12u});
+        request.levels = std::min<uint32_t>({requested, available, 12u});
     }
     auto level_size = [&](uint32_t level) {
-        uint32_t level_width = std::max(request.width >> level, 1u);
-        uint32_t level_height = std::max(request.height >> level, 1u);
+        uint32_t level_width = std::max<uint32_t>(request.width >> level, 1);
+        uint32_t level_height = std::max<uint32_t>(request.height >> level, 1);
         uint32_t padded_width = (level_width + layout.block_width - 1) / layout.block_width * layout.block_width;
         uint32_t padded_height = (level_height + layout.block_height - 1) / layout.block_height * layout.block_height;
         return static_cast<size_t>(padded_width / layout.block_width) * (padded_height / layout.block_height) * block_bytes(request.format);
@@ -608,8 +608,8 @@ uint64_t texture_hash(const TextureRequest& request) {
 std::vector<std::vector<uint32_t>> decode_levels(const TextureRequest& request) {
     std::vector<std::vector<uint32_t>> pixels(request.levels);
     for (uint32_t level = 0; level < request.levels; level++) {
-        uint32_t level_width = std::max(request.width >> level, 1u);
-        uint32_t level_height = std::max(request.height >> level, 1u);
+        uint32_t level_width = std::max<uint32_t>(request.width >> level, 1);
+        uint32_t level_height = std::max<uint32_t>(request.height >> level, 1);
         pixels[level] = decode_texture(request.source + request.offsets[level], level_width, level_height, request.format, request.tlut, request.tlut_format);
     }
     return pixels;

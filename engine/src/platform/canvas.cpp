@@ -30,7 +30,7 @@ struct Font {
 };
 
 std::string matched_font(const char* pattern) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__3DS__)
     (void)pattern;
     return "";
 #else

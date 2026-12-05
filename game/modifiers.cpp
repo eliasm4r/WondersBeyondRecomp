@@ -303,7 +303,7 @@ void modifiers_frame(Cpu& c, bool park) {
     }
     int percent = change > 0 ? gained() : prices();
     int32_t scaled = static_cast<int32_t>(static_cast<int64_t>(change) * percent / 100);
-    last = std::clamp(last + scaled, 0, kMaxBerries);
+    last = std::clamp<int32_t>(last + scaled, 0, kMaxBerries);
     if (scaled != change) {
         log::write("cheats", "berries %+d become %+d", change, scaled);
         wr32(address, static_cast<uint32_t>(last));
