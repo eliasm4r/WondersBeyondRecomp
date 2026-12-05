@@ -650,6 +650,10 @@ void window_thread(bool visible) {
         set_fullscreen(window, true);
     }
     update_insets(window);
+#ifdef _WIN32
+    SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "1");
+    SDL_RaiseWindow(window);
+#endif
 #ifdef __ANDROID__
     SDL_AddEventWatch(on_app_event, nullptr);
     if (SDL_InitSubSystem(SDL_INIT_SENSOR)) {
