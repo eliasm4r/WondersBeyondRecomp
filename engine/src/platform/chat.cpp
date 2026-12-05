@@ -5,7 +5,6 @@
 #include <mutex>
 
 #include "wp/attraction.h"
-#include "wp/disc.h"
 #include "wp/gamepad.h"
 #include "wp/ghosts.h"
 #include "wp/input.h"
@@ -29,9 +28,12 @@ constexpr double kFadeSeconds = 1.0;
 constexpr int kEnter = 0x0D;
 constexpr int kEscape = 0x1B;
 constexpr int kBackspace = 0x08;
+constexpr int kTab = 0x09;
 constexpr int kUp = 0x26;
 constexpr int kDown = 0x28;
 constexpr uint32_t kRepeating = gamepad::kMenuUp | gamepad::kMenuDown;
+
+enum class Source { Keyboard, Pad, Touch };
 
 struct Entry {
     uint32_t id = 0;
@@ -44,19 +46,14 @@ std::mutex g_mutex;
 std::deque<Entry> g_history;
 Clock::time_point g_last_message{};
 Mode g_mode = Mode::Closed;
+Source g_source = Source::Keyboard;
 size_t g_selected = 0;
 std::string g_typed;
-bool g_from_keyboard = false;
 bool g_swallow_key_letter = false;
 Clock::time_point g_opened_at{};
 bool g_was_running = false;
 bool g_pad_was_held = false;
 options::Repeat g_repeat(kRepeating, 400, 120);
-
-const char* game_label(const char* key) {
-    std::string language = disc::game_language();
-    return language.empty() ? ui::label(key) : ui::label(key, ui::language_of(language));
-}
 
 size_t characters(const std::string& text) {
     size_t count = 0;
@@ -75,15 +72,23 @@ void add_entry(Entry entry) {
 }
 
 void set_mode(Mode mode) {
-    g_mode = mode;
-    if (mode != Mode::Typing) {
-        g_typed.clear();
-    }
     if (mode == Mode::Closed) {
-        g_from_keyboard = false;
+        g_typed.clear();
         g_swallow_key_letter = false;
     }
+    if (mode == Mode::Quick && g_mode != Mode::Quick) {
+        g_selected = 0;
+    }
+    g_mode = mode;
     input::set_chat_blocked(mode != Mode::Closed);
+}
+
+void open_with(Source source, Mode mode) {
+    g_source = source;
+    g_typed.clear();
+    g_swallow_key_letter = source == Source::Keyboard;
+    g_opened_at = Clock::now();
+    set_mode(mode);
 }
 
 void send(uint32_t quick, const std::string& text) {
@@ -97,20 +102,21 @@ void send(uint32_t quick, const std::string& text) {
     set_mode(Mode::Closed);
 }
 
-void choose(size_t row) {
-    if (row < kQuickCount) {
-        send(static_cast<uint32_t>(row + 1), "");
+void send_typed() {
+    std::string typed = g_typed;
+    if (presence::clean_chat(typed).empty()) {
+        set_mode(Mode::Closed);
     } else {
-        set_mode(Mode::Typing);
+        send(0, typed);
     }
 }
 
-void open_picking(bool from_keyboard) {
-    g_selected = from_keyboard ? kQuickCount : 0;
-    g_from_keyboard = from_keyboard;
-    g_swallow_key_letter = from_keyboard;
-    g_opened_at = Clock::now();
-    set_mode(Mode::Picking);
+void leave_quick() {
+    set_mode(g_source == Source::Pad ? Mode::Closed : Mode::Typing);
+}
+
+void move_selection(int step) {
+    g_selected = (g_selected + kQuickCount + static_cast<size_t>(step + static_cast<int>(kQuickCount))) % kQuickCount;
 }
 
 bool chat_pad_held() {
@@ -197,28 +203,38 @@ void poll() {
     uint32_t fired = g_repeat.update(video::window_focused() ? gamepad::menu_buttons() : 0, now);
     if (g_mode == Mode::Closed) {
         if (pad_pressed) {
-            open_picking(false);
+            open_with(Source::Pad, Mode::Quick);
         }
         return;
     }
-    if (pad_pressed || (fired & gamepad::kMenuCancel)) {
+    if (pad_pressed) {
         set_mode(Mode::Closed);
         return;
     }
-    if (g_mode != Mode::Picking) {
+    if (g_mode == Mode::Typing) {
+        if (fired & gamepad::kMenuCancel) {
+            set_mode(Mode::Closed);
+        } else if (fired & (gamepad::kMenuUp | gamepad::kMenuRight)) {
+            g_source = Source::Pad;
+            set_mode(Mode::Quick);
+        } else if (fired & gamepad::kMenuAccept) {
+            send_typed();
+        }
+        return;
+    }
+    if (fired & gamepad::kMenuCancel) {
+        g_source = Source::Pad;
+        leave_quick();
         return;
     }
     if (fired & gamepad::kMenuUp) {
-        g_selected = g_selected == 0 ? kQuickCount : g_selected - 1;
-        g_swallow_key_letter = false;
+        move_selection(-1);
     }
     if (fired & gamepad::kMenuDown) {
-        g_selected = g_selected >= kQuickCount ? 0 : g_selected + 1;
-        g_swallow_key_letter = false;
+        move_selection(1);
     }
     if (fired & gamepad::kMenuAccept) {
-        g_from_keyboard = false;
-        choose(g_selected);
+        send(static_cast<uint32_t>(g_selected + 1), "");
     }
 }
 
@@ -226,40 +242,37 @@ bool key(int vk, bool repeat, bool control) {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_mode == Mode::Closed) {
         if (!repeat && !control && online::running() && !options::menu_open() && input::bindings().has(keymap::Action::Chat, vk)) {
-            open_picking(true);
+            open_with(Source::Keyboard, Mode::Typing);
             return true;
         }
         return false;
     }
-    if (vk == kEscape) {
-        if (!repeat) {
+    if (g_mode == Mode::Typing) {
+        if (vk == kEscape && !repeat) {
             set_mode(Mode::Closed);
-        }
-        return true;
-    }
-    if (g_mode == Mode::Picking) {
-        if (vk == kUp) {
-            g_selected = g_selected == 0 ? kQuickCount : g_selected - 1;
-        } else if (vk == kDown) {
-            g_selected = g_selected >= kQuickCount ? 0 : g_selected + 1;
         } else if (vk == kEnter && !repeat) {
-            choose(g_selected);
-        } else if (!repeat && !control && vk >= '0' && vk <= '9') {
-            send(vk == '0' ? kQuickCount : static_cast<uint32_t>(vk - '0'), "");
-        } else if (!repeat && !control && vk >= 0x60 && vk <= 0x69) {
-            send(vk == 0x60 ? kQuickCount : static_cast<uint32_t>(vk - 0x60), "");
+            send_typed();
+        } else if (vk == kBackspace) {
+            erase_last(g_typed);
+        } else if ((vk == kTab || vk == kUp) && !repeat) {
+            g_source = Source::Keyboard;
+            set_mode(Mode::Quick);
         }
         return true;
     }
-    if (vk == kEnter && !repeat) {
-        std::string typed = g_typed;
-        if (presence::clean_chat(typed).empty()) {
-            set_mode(Mode::Closed);
-        } else {
-            send(0, typed);
-        }
-    } else if (vk == kBackspace) {
-        erase_last(g_typed);
+    if ((vk == kEscape || vk == kTab) && !repeat) {
+        g_source = Source::Keyboard;
+        leave_quick();
+    } else if (vk == kUp) {
+        move_selection(-1);
+    } else if (vk == kDown) {
+        move_selection(1);
+    } else if (vk == kEnter && !repeat) {
+        send(static_cast<uint32_t>(g_selected + 1), "");
+    } else if (!repeat && !control && vk >= '0' && vk <= '9') {
+        send(vk == '0' ? kQuickCount : static_cast<uint32_t>(vk - '0'), "");
+    } else if (!repeat && !control && vk >= 0x60 && vk <= 0x69) {
+        send(vk == 0x60 ? kQuickCount : static_cast<uint32_t>(vk - 0x60), "");
     }
     return true;
 }
@@ -271,22 +284,18 @@ bool text(const std::string& utf8) {
     }
     bool swallow = g_swallow_key_letter && Clock::now() - g_opened_at < std::chrono::milliseconds(150);
     g_swallow_key_letter = false;
-    if (g_mode == Mode::Picking) {
-        if (!g_from_keyboard) {
+    if (swallow && g_typed.empty() && (utf8 == "t" || utf8 == "T")) {
+        return true;
+    }
+    if (g_mode == Mode::Quick) {
+        if (g_source != Source::Keyboard || (utf8.size() == 1 && utf8[0] >= '0' && utf8[0] <= '9')) {
             return true;
         }
-        if (swallow && (utf8 == "t" || utf8 == "T")) {
-            return true;
+        std::string typed = g_typed;
+        if (append_typed(typed, utf8)) {
+            set_mode(Mode::Typing);
+            g_typed = typed;
         }
-        if (utf8.size() == 1 && utf8[0] >= '0' && utf8[0] <= '9') {
-            return true;
-        }
-        std::string typed;
-        if (!append_typed(typed, utf8) || typed == " ") {
-            return true;
-        }
-        set_mode(Mode::Typing);
-        g_typed = typed;
         return true;
     }
     append_typed(g_typed, utf8);
@@ -317,28 +326,24 @@ bool tap(int x, int y) {
     if (g_mode == Mode::Closed) {
         return false;
     }
-    if (g_mode == Mode::Picking && row >= 0) {
-        g_from_keyboard = false;
-        choose(static_cast<size_t>(row));
-    } else if (g_mode == Mode::Typing && row >= 0) {
-        return true;
+    if (row == kButtonRow) {
+        set_mode(g_mode == Mode::Quick ? Mode::Typing : Mode::Quick);
+    } else if (row == kInputRow) {
+        if (g_mode == Mode::Quick) {
+            set_mode(Mode::Typing);
+        }
+    } else if (g_mode == Mode::Quick && row >= 0 && row < static_cast<int>(kQuickCount)) {
+        send(static_cast<uint32_t>(row + 1), "");
     } else {
         set_mode(Mode::Closed);
     }
     return true;
 }
 
-void open_from_keyboard() {
-    std::lock_guard<std::mutex> lock(g_mutex);
-    if (online::running()) {
-        open_picking(true);
-    }
-}
-
 void open_from_touch() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (online::running()) {
-        open_picking(false);
+    if (online::running() && g_mode == Mode::Closed) {
+        open_with(Source::Touch, Mode::Typing);
     }
 }
 
@@ -356,7 +361,7 @@ bool open() {
 
 bool wants_text() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    return g_mode == Mode::Typing || (g_mode == Mode::Picking && g_from_keyboard);
+    return g_mode == Mode::Typing || (g_mode == Mode::Quick && g_source == Source::Keyboard);
 }
 
 bool holds_key(int vk) {
@@ -370,18 +375,18 @@ View view() {
         return result;
     }
     for (const Entry& entry : g_history) {
-        result.history.push_back({entry.name, online::player_color(entry.id), entry.quick != 0 ? game_label(quick_key(entry.quick).c_str()) : entry.text});
+        result.history.push_back({entry.name, online::player_color(entry.id), entry.quick != 0 ? ui::label(quick_key(entry.quick).c_str()) : entry.text});
     }
     result.mode = g_mode;
     result.selected = g_selected;
-    if (g_mode == Mode::Picking) {
+    if (g_mode == Mode::Quick) {
         for (uint32_t quick = 1; quick <= kQuickCount; quick++) {
-            result.choices.push_back(game_label(quick_key(quick).c_str()));
+            result.choices.push_back(ui::label(quick_key(quick).c_str()));
         }
-        result.choices.push_back(game_label("chat.write"));
     }
     result.typed = g_typed;
     if (g_mode != Mode::Closed) {
+        result.placeholder = ui::label("chat.write");
         result.opacity = kOpaque;
     } else if (!g_history.empty()) {
         result.opacity = fade_step(std::chrono::duration<double>(Clock::now() - g_last_message).count());

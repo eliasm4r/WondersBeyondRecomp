@@ -9,8 +9,10 @@ namespace wp::chat {
 
 constexpr uint32_t kQuickCount = 10;
 constexpr size_t kHistory = 8;
+constexpr int kButtonRow = static_cast<int>(kQuickCount);
+constexpr int kInputRow = kButtonRow + 1;
 
-enum class Mode { Closed, Picking, Typing };
+enum class Mode { Closed, Typing, Quick };
 
 struct Line {
     std::string name;
@@ -24,6 +26,7 @@ struct View {
     size_t selected = 0;
     std::vector<std::string> choices;
     std::string typed;
+    std::string placeholder;
     unsigned opacity = 0;
 };
 
@@ -39,7 +42,6 @@ bool key(int vk, bool repeat, bool control);
 bool text(const std::string& utf8);
 void paste(const std::string& utf8);
 bool tap(int x, int y);
-void open_from_keyboard();
 void open_from_touch();
 void close();
 bool open();

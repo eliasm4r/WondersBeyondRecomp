@@ -28,6 +28,8 @@ constexpr uint32_t kWhite = 0xFFFFFF;
 constexpr uint32_t kChosen = 0xD8303A48;
 constexpr uint32_t kChosenText = 0xFFE066;
 constexpr uint32_t kHintText = 0xB8C0C8;
+constexpr uint32_t kField = 0xC0222A36;
+constexpr uint32_t kQuickBox = 0xE6101418;
 constexpr auto kStale = std::chrono::milliseconds(500);
 constexpr auto kToastTime = std::chrono::seconds(5);
 constexpr auto kListEvery = std::chrono::milliseconds(250);
@@ -207,7 +209,7 @@ void refresh_panels() {
     }
     chat::View chat_view = chat::view();
     bool chat_changed = chat_view.mode != g_chat.mode || chat_view.selected != g_chat.selected || chat_view.typed != g_chat.typed ||
-                        chat_view.opacity != g_chat.opacity || chat_view.choices != g_chat.choices || chat_view.history.size() != g_chat.history.size();
+                        chat_view.opacity != g_chat.opacity || chat_view.choices != g_chat.choices || chat_view.placeholder != g_chat.placeholder || chat_view.history.size() != g_chat.history.size();
     for (size_t i = 0; !chat_changed && i < chat_view.history.size(); i++) {
         const chat::Line& a = chat_view.history[i];
         const chat::Line& b = g_chat.history[i];
@@ -321,16 +323,18 @@ options::Image render(options::Rect& placed, bool show_markers) {
         std::string prefix;
         uint32_t prefix_color = kWhite;
         std::string text;
-        uint32_t color = kWhite;
-        bool chosen = false;
-        int choice = -1;
     };
     std::vector<ChatRow> chat_rows;
-    bool chat_shown = g_chat.opacity > 0 && (!g_chat.history.empty() || g_chat.mode != chat::Mode::Closed);
+    bool chat_open = g_chat.mode != chat::Mode::Closed;
+    bool chat_shown = g_chat.opacity > 0 && (!g_chat.history.empty() || chat_open);
     int chat_left = 0;
     int chat_top = 0;
     int chat_right = 0;
     int chat_bottom = 0;
+    int quick_left = 0;
+    int quick_top = 0;
+    int quick_right = 0;
+    int quick_bottom = 0;
     int chat_width = std::min(g_picture.width - margin * 2, std::max(text_height * 22, g_picture.width * 2 / 5));
     if (chat_shown && chat_width > padding * 4) {
         int inner = chat_width - padding * 2;
@@ -349,35 +353,8 @@ options::Image render(options::Rect& placed, bool show_markers) {
                 chat_rows.push_back(std::move(row));
             }
         }
-        for (size_t i = 0; i < g_chat.choices.size(); i++) {
-            ChatRow row;
-            bool last = i + 1 == g_chat.choices.size();
-            row.prefix = last ? "" : std::to_string((i + 1) % 10) + "  ";
-            row.prefix_color = kHintText;
-            row.text = g_chat.choices[i];
-            row.chosen = i == g_chat.selected;
-            row.color = row.chosen ? kChosenText : kWhite;
-            row.choice = static_cast<int>(i);
-            chat_rows.push_back(std::move(row));
-        }
-        if (g_chat.mode == chat::Mode::Typing) {
-            std::string typed = g_chat.typed + "_";
-            while (!typed.empty() && canvas::text_width(face, "> " + typed) > inner) {
-                size_t cut = 1;
-                while (cut < typed.size() && (static_cast<unsigned char>(typed[cut]) & 0xC0) == 0x80) {
-                    cut++;
-                }
-                typed.erase(0, cut);
-            }
-            ChatRow row;
-            row.prefix = "> ";
-            row.prefix_color = kChosenText;
-            row.text = typed;
-            row.choice = 0;
-            chat_rows.push_back(std::move(row));
-        }
-        int chat_height = box_height * static_cast<int>(chat_rows.size()) + padding;
-        bool on_top = g_chat.mode == chat::Mode::Typing && touch::in_use();
+        int chat_height = box_height * static_cast<int>(chat_rows.size()) + padding + (chat_open ? box_height + padding / 2 : 0);
+        bool on_top = chat_open && touch::in_use();
         chat_left = on_top ? g_picture.x + (g_picture.width - chat_width) / 2 : g_picture.x + margin;
         chat_right = chat_left + chat_width;
         chat_top = on_top ? g_picture.y + margin : std::max(g_picture.y, g_picture.y + g_picture.height - margin - chat_height);
@@ -386,11 +363,32 @@ options::Image render(options::Rect& placed, bool show_markers) {
         top = std::min(top, chat_top);
         right = std::max(right, chat_right);
         bottom = std::max(bottom, chat_bottom);
+        if (!g_chat.choices.empty()) {
+            int widest = 0;
+            for (const std::string& choice : g_chat.choices) {
+                widest = std::max(widest, static_cast<int>(std::ceil(canvas::text_width(face, choice))));
+            }
+            int quick_width = std::min(chat_width, widest + padding * 3);
+            int quick_height = box_height * static_cast<int>(g_chat.choices.size()) + padding;
+            quick_right = chat_right;
+            quick_left = quick_right - quick_width;
+            if (on_top) {
+                quick_top = chat_bottom + padding / 2;
+                quick_bottom = std::min(g_picture.y + g_picture.height, quick_top + quick_height);
+            } else {
+                quick_bottom = chat_top - padding / 2;
+                quick_top = std::max(g_picture.y, quick_bottom - quick_height);
+            }
+            left = std::min(left, quick_left);
+            top = std::min(top, quick_top);
+            right = std::max(right, quick_right);
+            bottom = std::max(bottom, quick_bottom);
+        }
     } else {
-        chat_rows.clear();
+        chat_shown = false;
     }
     g_chat_rows.clear();
-    if ((labels.empty() && panels.empty() && chat_rows.empty()) || right <= left || bottom <= top) {
+    if ((labels.empty() && panels.empty() && !chat_shown) || right <= left || bottom <= top) {
         return image;
     }
     int width = right - left;
@@ -417,7 +415,13 @@ options::Image render(options::Rect& placed, bool show_markers) {
             y += box_height;
         }
     }
-    if (!chat_rows.empty()) {
+    if (chat_shown) {
+        auto keep_row = [&](int index, int row_left, int row_top, int row_right, int row_bottom) {
+            if (g_chat_rows.size() <= static_cast<size_t>(index)) {
+                g_chat_rows.resize(static_cast<size_t>(index) + 1);
+            }
+            g_chat_rows[static_cast<size_t>(index)] = options::Rect{row_left + left, row_top + top, row_right - row_left, row_bottom - row_top};
+        };
         int x0 = chat_left - left;
         int x1 = chat_right - left;
         int y0 = chat_top - top;
@@ -428,20 +432,69 @@ options::Image render(options::Rect& placed, bool show_markers) {
             if (y + box_height > y1) {
                 break;
             }
-            if (row.chosen) {
-                canvas.fill_round(x0 + padding / 2, y, x1 - padding / 2, y + box_height, std::max(2, box_height / 4), kChosen);
-            }
             int x = x0 + padding;
             if (!row.prefix.empty()) {
                 canvas.text(face, row.prefix_color, row.prefix, x, y, x1 - padding, y + box_height, canvas::Align::Left, true);
                 x += static_cast<int>(std::ceil(canvas::text_width(face, row.prefix)));
             }
-            canvas.text(face, row.color, row.text, std::min(x, x1 - padding), y, x1 - padding, y + box_height, canvas::Align::Left, true);
-            if (row.choice >= 0) {
-                g_chat_rows.resize(static_cast<size_t>(row.choice) + 1);
-                g_chat_rows[static_cast<size_t>(row.choice)] = options::Rect{chat_left, top + y, chat_width, box_height};
-            }
+            canvas.text(face, kWhite, row.text, std::min(x, x1 - padding), y, x1 - padding, y + box_height, canvas::Align::Left, true);
             y += box_height;
+        }
+        if (chat_open) {
+            int field_top = y1 - padding / 2 - box_height;
+            int field_bottom = y1 - padding / 2;
+            int button_right = x1 - padding / 2;
+            int button_left = button_right - box_height * 3 / 2;
+            int field_left = x0 + padding / 2;
+            int field_right = button_left - padding / 2;
+            int round = std::max(2, box_height / 4);
+            canvas.fill_round(field_left, field_top, field_right, field_bottom, round, kField);
+            bool quick = g_chat.mode == chat::Mode::Quick;
+            canvas.fill_round(button_left, field_top, button_right, field_bottom, round, quick ? kChosen : kField);
+            uint32_t dots = quick ? kChosenText : kWhite;
+            int dot = std::max(2, text_height / 6);
+            int middle = (button_left + button_right) / 2;
+            int gap = dot * 3;
+            for (int i = -1; i <= 1; i++) {
+                canvas.circle(static_cast<float>(middle + i * gap), (field_top + field_bottom) * 0.5f, dot * 0.6f, (0xFFu << 24) | dots);
+            }
+            int text_left = field_left + padding / 2;
+            int text_right = field_right - padding / 2;
+            if (g_chat.typed.empty()) {
+                canvas.text(face, kHintText, g_chat.placeholder, text_left, field_top, text_right, field_bottom, canvas::Align::Left, true);
+            } else {
+                std::string typed = g_chat.typed + "_";
+                while (!typed.empty() && canvas::text_width(face, typed) > text_right - text_left) {
+                    size_t cut = 1;
+                    while (cut < typed.size() && (static_cast<unsigned char>(typed[cut]) & 0xC0) == 0x80) {
+                        cut++;
+                    }
+                    typed.erase(0, cut);
+                }
+                canvas.text(face, kWhite, typed, text_left, field_top, text_right, field_bottom, canvas::Align::Left, true);
+            }
+            keep_row(chat::kInputRow, field_left, field_top, field_right, field_bottom);
+            keep_row(chat::kButtonRow, button_left, field_top, button_right, field_bottom);
+        }
+        if (!g_chat.choices.empty() && quick_bottom > quick_top) {
+            int q0 = quick_left - left;
+            int q1 = quick_right - left;
+            int qt = quick_top - top;
+            int qb = quick_bottom - top;
+            canvas.fill_round(q0, qt, q1, qb, std::max(3, box_height / 3), kQuickBox);
+            int row_top = qt + padding / 2;
+            for (size_t i = 0; i < g_chat.choices.size(); i++) {
+                if (row_top + box_height > qb) {
+                    break;
+                }
+                bool chosen = i == g_chat.selected;
+                if (chosen) {
+                    canvas.fill_round(q0 + padding / 2, row_top, q1 - padding / 2, row_top + box_height, std::max(2, box_height / 4), kChosen);
+                }
+                canvas.text(face, chosen ? kChosenText : kWhite, g_chat.choices[i], q0 + padding, row_top, q1 - padding, row_top + box_height, canvas::Align::Left, true);
+                keep_row(static_cast<int>(i), q0, row_top, q1, row_top + box_height);
+                row_top += box_height;
+            }
         }
         if (g_chat.opacity < chat::kOpaque) {
             for (int py = std::max(0, y0); py < std::min(height, y1); py++) {
