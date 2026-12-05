@@ -4,6 +4,10 @@
 #endif
 #ifdef __3DS__
 #include <3ds.h>
+
+extern "C" {
+u32 __ctru_linear_heap_size = 4u << 20;
+}
 #endif
 
 #include <chrono>
@@ -253,9 +257,13 @@ int run(int argc, char** argv) {
     std::string extracted = argc > 1 ? argv[1] : !g_second_game_data.empty() ? g_second_game_data : wp::game::description().data_directory;
     int timeout_seconds = argc > 2 ? std::atoi(argv[2]) : 0;
 
+#ifdef __3DS__
+    wp::log::write("boot", "application memory %lu KB free, linear %lu KB free", static_cast<unsigned long>(osGetMemRegionFree(MEMREGION_APPLICATION) >> 10),
+                   static_cast<unsigned long>(linearSpaceFree() >> 10));
+#endif
     wp::g_memory = static_cast<uint8_t*>(std::calloc(wp::kMemorySize, 1));
     if (!wp::g_memory) {
-        std::fputs("cannot allocate guest memory\n", stderr);
+        std::fprintf(stderr, "cannot allocate guest memory (%lu KB)\n", static_cast<unsigned long>(wp::kMemorySize >> 10));
         return 1;
     }
     uint32_t entry = 0;
