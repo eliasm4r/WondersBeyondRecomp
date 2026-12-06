@@ -71,8 +71,13 @@ constexpr uint8_t kAccelOneG = 0x9A;
 constexpr std::array<uint8_t, 24> kEeprom16D0 = {0x00, 0x00, 0x00, 0xFF, 0x11, 0xEE, 0x00, 0x00, 0x33, 0xCC, 0x44, 0xBB,
                                                  0x00, 0x00, 0x66, 0x99, 0x77, 0x88, 0x00, 0x00, 0x2B, 0x01, 0xE8, 0x13};
 
+#ifdef WP_3DS
+constexpr auto kReportInterval = std::chrono::microseconds(30000);
+constexpr double kReportSeconds = 0.03;
+#else
 constexpr auto kReportInterval = std::chrono::microseconds(5000);
 constexpr double kReportSeconds = 0.005;
+#endif
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kGravity = 9.80665;
 constexpr double kMaxTilt = kPi / 3.0;
