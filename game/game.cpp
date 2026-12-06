@@ -899,7 +899,7 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     }
     uint8_t movie = rd8(kMoviePlayer + kMovieState);
 #ifdef WP_3DS
-    if (movie == kMoviePlaying && enabled()) {
+    if (movie == kMoviePlaying && enabled() && !title) {
         log::write("game", "movie skipped");
         wr8(kMoviePlayer + kMovieState, kMovieEnded);
         movie = kMovieEnded;

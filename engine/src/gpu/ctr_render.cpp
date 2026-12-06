@@ -302,6 +302,37 @@ void find_units(int units[3]) {
     }
 }
 
+void video_combiners() {
+    struct Step {
+        GPU_TEVSRC texture;
+        GPU_TEVOP_RGB operand;
+        uint32_t constant;
+    };
+    static constexpr Step kSteps[5] = {{GPU_TEXTURE2, GPU_TEVOP_RGB_SRC_COLOR, 0x4A4A4A},
+                                       {GPU_TEXTURE0, GPU_TEVOP_RGB_SRC_COLOR, 0x810000},
+                                       {GPU_TEXTURE0, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, 0x001900},
+                                       {GPU_TEXTURE1, GPU_TEVOP_RGB_SRC_COLOR, 0x000066},
+                                       {GPU_TEXTURE1, GPU_TEVOP_RGB_ONE_MINUS_SRC_COLOR, 0x003400}};
+    for (int i = 0; i < 6; i++) {
+        C3D_TexEnv* env = C3D_GetTexEnv(i);
+        C3D_TexEnvInit(env);
+        C3D_TexEnvSrc(env, C3D_Alpha, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+        C3D_TexEnvFunc(env, C3D_Alpha, GPU_REPLACE);
+        if (i == 5) {
+            C3D_TexEnvSrc(env, C3D_RGB, GPU_PREVIOUS, GPU_CONSTANT, GPU_CONSTANT);
+            C3D_TexEnvFunc(env, C3D_RGB, GPU_SUBTRACT);
+            C3D_TexEnvScale(env, C3D_RGB, GPU_TEVSCALE_4);
+            C3D_TexEnvColor(env, 0xFF452B38);
+            continue;
+        }
+        C3D_TexEnvSrc(env, C3D_RGB, kSteps[i].texture, GPU_CONSTANT, GPU_PREVIOUS);
+        C3D_TexEnvOpRgb(env, kSteps[i].operand, GPU_TEVOP_RGB_SRC_COLOR, GPU_TEVOP_RGB_SRC_COLOR);
+        C3D_TexEnvFunc(env, C3D_RGB, i == 0 ? GPU_MODULATE : GPU_MULTIPLY_ADD);
+        C3D_TexEnvColor(env, 0xFF000000u | kSteps[i].constant);
+    }
+    C3D_TexEnvBufUpdate(C3D_Both, 0);
+}
+
 void translate_tev(const bool present[3]) {
     flush_pending();
     static constexpr uint32_t kFractions[8] = {255, 223, 191, 159, 128, 96, 64, 32};
@@ -454,6 +485,9 @@ void translate_tev(const bool present[3]) {
     }
     C3D_TexEnvBufUpdate(C3D_RGB, static_cast<int>(updates[0]));
     C3D_TexEnvBufUpdate(C3D_Alpha, static_cast<int>(updates[1]));
+    if (stages == 6 && bp[0xC0] == 0x00F8E2 && bp[0xC2] == 0x10F8E0 && translation.units[2] >= 0 && present[0] && present[1] && present[2]) {
+        video_combiners();
+    }
     uint32_t test = bp[0xF3];
     uint32_t first = (test >> 16) & 7;
     uint32_t second = (test >> 19) & 7;
