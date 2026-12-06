@@ -6,7 +6,7 @@
 #include <3ds.h>
 
 extern "C" {
-u32 __ctru_linear_heap_size = 94u << 20;
+u32 __ctru_linear_heap_size = 98u << 20;
 u32 __ctru_heap_size = 26u << 20;
 }
 #endif

@@ -4,11 +4,13 @@
 .out out_color color
 .out out_uv texcoord0
 .out out_uv1 texcoord1
+.out out_uv2 texcoord2
 
 .alias in_position v0
 .alias in_color v1
 .alias in_uv v2
 .alias in_uv1 v3
+.alias in_uv2 v4
 
 .proc main
     mov r0, in_position
@@ -16,5 +18,6 @@
     mov out_color, in_color
     mov out_uv, in_uv
     mov out_uv1, in_uv1
+    mov out_uv2, in_uv2
     end
 .end
