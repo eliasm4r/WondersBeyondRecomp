@@ -7,6 +7,7 @@
 #include "wp/memory.h"
 
 #include <algorithm>
+#include <cstring>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -31,6 +32,8 @@ struct Texture {
 };
 
 constexpr uint32_t kMaxTextureSide = 128;
+constexpr uint32_t kMaxGrayTextureSide = 256;
+constexpr size_t kStagingBytes = 256 * 256;
 
 constexpr uint32_t kMaxVertices = 24 * 1024;
 constexpr uint32_t kDisplayTransfer = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
@@ -45,14 +48,27 @@ DVLB_s* g_shader_binary = nullptr;
 shaderProgram_s g_program;
 Vertex* g_vertices = nullptr;
 uint32_t g_used = 0;
+uint32_t g_flushed = 0;
+bool g_texture_copied = false;
 uint32_t g_batches = 0;
 uint32_t g_vertex_count = 0;
-uint16_t* g_staging = nullptr;
+uint8_t* g_staging = nullptr;
 std::unordered_map<uint64_t, Texture> g_textures;
 bool g_flush_textures = false;
 std::unordered_set<uint32_t> g_copy_targets;
+
+struct CopyTexture {
+    C3D_Tex tex;
+    float u0, v0, u1, v1;
+    uint32_t used;
+};
+
+constexpr size_t kMaxCopyTextures = 4;
+std::unordered_map<uint32_t, CopyTexture> g_copy_textures;
 uint32_t g_uploads = 0;
 uint32_t g_frame = 0;
+uint32_t g_clear_color = 0x000000FF;
+uint32_t g_clear_depth = 0xFFFFFF;
 constexpr uint32_t kMaxUploadsPerFrame = 6;
 uint64_t g_env_key = ~0ull;
 
@@ -80,6 +96,17 @@ struct Translation {
 
 Translation g_translation;
 C3D_Tex* g_bound[2] = {nullptr, nullptr};
+int g_pending_start = 0;
+uint32_t g_queued = 0;
+int g_pending_count = 0;
+uint32_t g_pending_state = 0;
+
+void flush_pending() {
+    if (g_pending_count) {
+        C3D_DrawArrays(GPU_TRIANGLES, g_pending_start, g_pending_count);
+        g_pending_count = 0;
+    }
+}
 
 uint32_t clamp8(int32_t value) {
     return static_cast<uint32_t>(std::clamp<int32_t>(value, 0, 255));
@@ -206,6 +233,7 @@ Part build_part(const Input& a, const Input& b, const Input& c, const Input& d, 
 }
 
 void translate_tev(const bool present[2]) {
+    flush_pending();
     static constexpr uint32_t kFractions[8] = {255, 223, 191, 159, 128, 96, 64, 32};
     static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS};
     const uint32_t* bp = bp_registers();
@@ -365,6 +393,34 @@ uint64_t tev_key(const bool present[2]) {
     return hash;
 }
 
+void flush_vertices() {
+    if (g_used > g_flushed) {
+        GSPGPU_FlushDataCache(g_vertices + g_flushed, sizeof(Vertex) * (g_used - g_flushed));
+        g_flushed = g_used;
+    }
+}
+
+void restart_frame() {
+    flush_pending();
+    flush_vertices();
+    C3D_RenderTargetSetOutput(nullptr, GFX_TOP, GFX_LEFT, 0);
+    C3D_FrameEnd(0);
+    C3D_RenderTargetSetOutput(g_target, GFX_TOP, GFX_LEFT, kDisplayTransfer);
+    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    C3D_FrameDrawOn(g_target);
+    g_used = 0;
+    g_flushed = 0;
+    g_bound[0] = g_bound[1] = nullptr;
+    g_env_key = ~0ull;
+    g_queued = 0;
+}
+
+void make_room() {
+    if (g_in_frame && (gpuCmdBufSize - gpuCmdBufOffset < 16384 || g_queued >= 12)) {
+        restart_frame();
+    }
+}
+
 void drop_textures() {
     g_bound[0] = nullptr;
     g_bound[1] = nullptr;
@@ -374,9 +430,9 @@ void drop_textures() {
     g_textures.clear();
 }
 
-uint32_t fitted_side(uint32_t side) {
+uint32_t fitted_side(uint32_t side, uint32_t limit) {
     uint32_t fitted = 8;
-    while (fitted < side && fitted < kMaxTextureSide) {
+    while (fitted < side && fitted < limit) {
         fitted <<= 1;
     }
     return fitted;
@@ -390,10 +446,21 @@ GPU_TEXTURE_WRAP_PARAM wrap(uint32_t mode) {
     return mode == 1 ? GPU_REPEAT : mode == 2 ? GPU_MIRRORED_REPEAT : GPU_CLAMP_TO_EDGE;
 }
 
-C3D_Tex* texture_for(uint32_t map, bool& copied) {
+C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
     TextureRequest request = describe_texture(map);
+    copy = nullptr;
     copied = g_copy_targets.count(request.address & kAddressMask) != 0;
-    if (copied || !request.valid || !request.supported) {
+    if (copied) {
+        auto found = g_copy_textures.find(request.address & kAddressMask);
+        if (found != g_copy_textures.end()) {
+            found->second.used = g_frame;
+            copy = &found->second;
+            copied = false;
+            return &found->second.tex;
+        }
+        return nullptr;
+    }
+    if (!request.valid || !request.supported) {
         return nullptr;
     }
     SamplerParams params = sampler_params(map, false);
@@ -423,16 +490,23 @@ C3D_Tex* texture_for(uint32_t map, bool& copied) {
         return nullptr;
     }
     const std::vector<uint32_t>& pixels = levels[0];
-    uint32_t width = fitted_side(request.width);
-    uint32_t height = fitted_side(request.height);
+    bool gray = request.format <= 3;
+    GPU_TEXCOLOR color_format = gray ? GPU_LA4 : request.format == 4 ? GPU_RGB565 : request.format == 14 ? GPU_RGBA5551 : GPU_RGBA4;
+    uint32_t limit = gray ? kMaxGrayTextureSide : kMaxTextureSide;
+    uint32_t width = fitted_side(request.width, limit);
+    uint32_t height = fitted_side(request.height, limit);
     Texture texture;
     texture.used = g_frame;
     auto allocate = [&] {
-        return C3D_TexInitVRAM(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), GPU_RGBA4) ||
-               C3D_TexInit(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), GPU_RGBA4);
+        return C3D_TexInitVRAM(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), color_format) ||
+               C3D_TexInit(&texture.tex, static_cast<u16>(width), static_cast<u16>(height), color_format);
     };
     if (!allocate()) {
+        make_room();
+        flush_pending();
+        flush_vertices();
         C3D_FrameSplit(0);
+        g_queued += 1;
         for (auto it = g_textures.begin(); it != g_textures.end();) {
             if (it->second.used + 1 < g_frame) {
                 if (g_bound[0] == &it->second.tex) {
@@ -459,13 +533,33 @@ C3D_Tex* texture_for(uint32_t map, bool& copied) {
         for (uint32_t x = 0; x < width; x++) {
             uint32_t source_x = x * request.width / width;
             uint32_t c = pixels[static_cast<size_t>(source_y) * request.width + source_x];
-            uint16_t texel = static_cast<uint16_t>(((c >> 20) & 0xF) << 12 | ((c >> 12) & 0xF) << 8 | ((c >> 4) & 0xF) << 4 | ((c >> 28) & 0xF));
+            uint32_t r = c & 0xFF;
+            uint32_t g = (c >> 8) & 0xFF;
+            uint32_t b = (c >> 16) & 0xFF;
+            uint32_t a = c >> 24;
             uint32_t tile = (flipped / 8) * tiles_per_row + x / 8;
-            g_staging[tile * 64 + morton(x & 7, flipped & 7)] = texel;
+            uint32_t index = tile * 64 + morton(x & 7, flipped & 7);
+            if (gray) {
+                g_staging[index] = static_cast<uint8_t>((r & 0xF0) | (a >> 4));
+                continue;
+            }
+            uint16_t texel;
+            if (color_format == GPU_RGB565) {
+                texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+            } else if (color_format == GPU_RGBA5551) {
+                texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | (a >> 7));
+            } else {
+                texel = static_cast<uint16_t>((r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | (a >> 4));
+            }
+            std::memcpy(g_staging + index * 2, &texel, sizeof texel);
         }
     }
-    GSPGPU_FlushDataCache(g_staging, width * height * 2);
+    GSPGPU_FlushDataCache(g_staging, width * height * (gray ? 1 : 2));
+    make_room();
+    flush_pending();
+    flush_vertices();
     C3D_TexLoadImage(&texture.tex, g_staging, GPU_TEXFACE_2D, 0);
+    g_queued += 2;
     C3D_TexSetFilter(&texture.tex, GPU_LINEAR, GPU_NEAREST);
     C3D_TexSetWrap(&texture.tex, wrap(params.wrap_s), wrap(params.wrap_t));
     return &g_textures.emplace(key, texture).first->second.tex;
@@ -476,14 +570,23 @@ bool ready() {
         return g_ready;
     }
     gfxInitDefault();
-    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE)) {
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    {
+        u16 width = 0;
+        u16 height = 0;
+        u8* bottom = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
+        std::memset(bottom, 0, static_cast<size_t>(width) * height * 3);
+        gfxFlushBuffers();
+        gfxScreenSwapBuffers(GFX_BOTTOM, false);
+    }
+    if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 2)) {
         log::write("video", "citro3d could not start");
         g_failed = true;
         return false;
     }
     g_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     g_vertices = static_cast<Vertex*>(linearAlloc(sizeof(Vertex) * kMaxVertices));
-    g_staging = static_cast<uint16_t*>(linearAlloc(kMaxTextureSide * kMaxTextureSide * 2));
+    g_staging = static_cast<uint8_t*>(linearAlloc(kStagingBytes));
     if (!g_target || !g_vertices || !g_staging) {
         log::write("video", "no linear memory for the 3DS renderer");
         g_failed = true;
@@ -583,9 +686,11 @@ bool begin_frame() {
             drop_textures();
             g_flush_textures = false;
         }
-        C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, 0x000000FF, 0xFFFFFF);
+        C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
         C3D_FrameDrawOn(g_target);
         g_used = 0;
+        g_queued = 0;
+        g_flushed = 0;
         g_uploads = 0;
         g_frame++;
         g_in_frame = true;
@@ -679,9 +784,13 @@ GpuFigures gpu_figures() {
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     g_batches++;
     g_vertex_count += count;
-    if (count == 0 || !begin_frame() || g_used + count > kMaxVertices) {
+    if (count == 0 || count > kMaxVertices || !begin_frame()) {
         return;
     }
+    if (g_used + count > kMaxVertices) {
+        restart_frame();
+    }
+    make_room();
     bool present[2] = {true, true};
     uint64_t key = tev_key(present);
     if (key != g_env_key) {
@@ -689,10 +798,11 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
         g_env_key = key;
     }
     C3D_Tex* textures[2] = {nullptr, nullptr};
+    const CopyTexture* copies[2] = {nullptr, nullptr};
     for (int u = 0; u < 2; u++) {
         if (g_translation.units[u] >= 0) {
             bool copied = false;
-            textures[u] = texture_for(static_cast<uint32_t>(g_translation.units[u]), copied);
+            textures[u] = texture_for(static_cast<uint32_t>(g_translation.units[u]), copied, copies[u]);
             if (copied) {
                 return;
             }
@@ -705,6 +815,7 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     }
     for (int u = 0; u < 2; u++) {
         if (textures[u] && textures[u] != g_bound[u]) {
+            flush_pending();
             C3D_TexBind(u, textures[u]);
             g_bound[u] = textures[u];
         }
@@ -720,20 +831,40 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
         out[i] = {{in.x, in.y, in.z, in.w},
                   {in.color[channel][0], in.color[channel][1], in.color[channel][2], in.color[channel][3]},
                   {{in.uv[c0][0] / q0, in.uv[c0][1] / q0}, {in.uv[c1][0] / q1, in.uv[c1][1] / q1}}};
+        for (int u = 0; u < 2; u++) {
+            if (const CopyTexture* copy = copies[u]) {
+                float s = out[i].uv[u][0];
+                float t = out[i].uv[u][1];
+                out[i].uv[u][0] = copy->u0 + t * (copy->u1 - copy->u0);
+                out[i].uv[u][1] = copy->v0 + s * (copy->v1 - copy->v0);
+            }
+        }
     }
-    GSPGPU_FlushDataCache(out, sizeof(Vertex) * count);
-    apply_state();
-    C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(g_used), static_cast<int>(count));
+    const uint32_t* bp = bp_registers();
+    uint32_t state = (bp[0x40] & 0x1F) | ((bp[0x41] & 0xFFFF) << 8);
+    if (g_pending_count && state == g_pending_state && g_pending_start + g_pending_count == static_cast<int>(g_used)) {
+        g_pending_count += static_cast<int>(count);
+    } else {
+        flush_pending();
+        apply_state();
+        g_pending_state = state;
+        g_pending_start = static_cast<int>(g_used);
+        g_pending_count = static_cast<int>(count);
+    }
     g_used += count;
 }
 
-void copy_to_framebuffer(int, int, int, int, bool, const CopyFilter&) {}
-
-bool present_frame(void*, double) {
+void copy_to_framebuffer(int, int, int, int, bool, const CopyFilter&) {
+    g_texture_copied = false;
     if (g_in_frame) {
+        flush_pending();
+        flush_vertices();
         C3D_FrameEnd(0);
         g_in_frame = false;
     }
+}
+
+bool present_frame(void*, double) {
     return true;
 }
 
@@ -743,12 +874,70 @@ bool read_frame(std::vector<uint32_t>&, uint32_t&, uint32_t&) {
 
 void dump_copies(const char*) {}
 
-void copy_to_texture(uint32_t address, uint32_t, int, int, int, int, bool, uint32_t, bool, bool, bool, const CopyFilter&) {
-    g_copy_targets.insert(address & kAddressMask);
+void copy_to_texture(uint32_t address, uint32_t, int x, int y, int width, int height, bool, uint32_t, bool, bool depth, bool, const CopyFilter&) {
+    address &= kAddressMask;
+    g_copy_targets.insert(address);
+    g_texture_copied = true;
+    if (depth || !g_in_frame) {
+        return;
+    }
+    auto found = g_copy_textures.find(address);
+    if (found == g_copy_textures.end()) {
+        if (g_copy_textures.size() >= kMaxCopyTextures) {
+            auto oldest = g_copy_textures.begin();
+            for (auto it = g_copy_textures.begin(); it != g_copy_textures.end(); ++it) {
+                if (it->second.used < oldest->second.used) {
+                    oldest = it;
+                }
+            }
+            if (oldest->second.used + 1 >= g_frame) {
+                return;
+            }
+            flush_pending();
+            C3D_TexDelete(&oldest->second.tex);
+            g_copy_textures.erase(oldest);
+        }
+        CopyTexture entry{};
+        if (!C3D_TexInitVRAM(&entry.tex, 256, 512, GPU_RGBA8)) {
+            return;
+        }
+        C3D_TexSetFilter(&entry.tex, GPU_LINEAR, GPU_LINEAR);
+        C3D_TexSetWrap(&entry.tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        found = g_copy_textures.emplace(address, entry).first;
+    }
+    CopyTexture& copy = found->second;
+    copy.used = g_frame;
+    float left = 2.0f * x / kEfbWidth - 1.0f;
+    float right = 2.0f * (x + width) / kEfbWidth - 1.0f;
+    float top = 1.0f - 2.0f * y / kEfbHeight;
+    float bottom = 1.0f - 2.0f * (y + height) / kEfbHeight;
+    copy.u0 = (top + 1.0f) * 0.5f * 240.0f / 256.0f;
+    copy.u1 = (bottom + 1.0f) * 0.5f * 240.0f / 256.0f;
+    copy.v0 = (1.0f - left) * 0.5f * 400.0f / 512.0f;
+    copy.v1 = (1.0f - right) * 0.5f * 400.0f / 512.0f;
+    make_room();
+    flush_pending();
+    flush_vertices();
+    C3D_SyncTextureCopy(static_cast<u32*>(g_target->frameBuf.colorBuf), GX_BUFFER_DIM(480, 0), static_cast<u32*>(copy.tex.data), GX_BUFFER_DIM(480, 32), 7680 * 50, GX_TRANSFER_RAW_COPY(1));
+    g_queued += 2;
+    if (g_bound[0] == &copy.tex || g_bound[1] == &copy.tex) {
+        g_bound[0] = g_bound[1] = nullptr;
+    }
 }
 
 void invalidate_textures() {}
 
-void clear(int, int, int, int) {}
+void clear(int, int, int, int) {
+    const uint32_t* bp = bp_registers();
+    g_clear_color = ((bp[0x4F] & 0xFF) << 24) | ((bp[0x50] >> 8 & 0xFF) << 16) | ((bp[0x50] & 0xFF) << 8) | 0xFF;
+    g_clear_depth = bp[0x51] & 0xFFFFFF;
+    bool keep_color = g_texture_copied;
+    g_texture_copied = false;
+    if (g_in_frame) {
+        flush_pending();
+        flush_vertices();
+        C3D_RenderTargetClear(g_target, keep_color ? C3D_CLEAR_DEPTH : C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
+    }
+}
 
 }

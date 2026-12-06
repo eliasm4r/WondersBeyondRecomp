@@ -65,3 +65,4 @@ address,name
 0x801fd570,TargetAround
 0x800bb3f0,SlotSearch
 0x800c4680,VisibilityStep
+0x8029a060,Checksum

@@ -35,9 +35,11 @@ void scan() {
     }
     hidScanInput();
     g_held = hidKeysHeld();
-    static uint32_t scans = 0;
+    static u64 checked = 0;
     static u32 scripted = 0;
-    if (++scans % 20 == 0) {
+    u64 now = svcGetSystemTick();
+    if (now - checked > SYSCLOCK_ARM11) {
+        checked = now;
         scripted = 0;
         if (FILE* file = std::fopen("sdmc:/pokepark2/press.txt", "rb")) {
             char text[64] = {};
@@ -103,9 +105,10 @@ State poll(uint32_t slot, bool sideways) {
         return state;
     }
     scan();
+    static const padmap::Mapping mapping = padmap::current_mapping();
     state.connected = true;
     uint32_t& b = state.buttons;
-    b |= padmap::buttons(physical_state(), padmap::current_mapping());
+    b |= padmap::buttons(physical_state(), mapping);
     bool left = (g_held & KEY_DLEFT) != 0 || g_left_x < -kThreshold;
     bool right = (g_held & KEY_DRIGHT) != 0 || g_left_x > kThreshold;
     bool up = (g_held & KEY_DUP) != 0 || g_left_y < -kThreshold;

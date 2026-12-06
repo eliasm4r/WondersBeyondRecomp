@@ -11,6 +11,12 @@
 #include <string>
 #include <thread>
 
+#ifdef WP_3DS
+namespace wp {
+void put_ahead_of_game();
+}
+#endif
+
 namespace wp::log {
 
 namespace {
@@ -59,6 +65,9 @@ struct LogFile {
     }
 
     void run() {
+#ifdef WP_3DS
+        put_ahead_of_game();
+#endif
         std::string text;
         while (true) {
             {

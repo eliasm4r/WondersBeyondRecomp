@@ -764,6 +764,13 @@ bool movie_skip_step(uint32_t owner, bool playing) {
         skip = MovieSkip{};
         skip.scene = owner;
     }
+#ifdef WP_3DS
+    if (enabled() && playing) {
+        log::write("game", "movie skipped");
+        wr8(kMoviePlayer + kMovieState, kMovieEnded);
+        return true;
+    }
+#endif
     bool held = (input::held(0) & kSkipButtons) != 0;
     if (!held) {
         skip.armed = true;
@@ -891,6 +898,13 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
         lift_movie_veil(0.0);
     }
     uint8_t movie = rd8(kMoviePlayer + kMovieState);
+#ifdef WP_3DS
+    if (movie == kMoviePlaying && enabled()) {
+        log::write("game", "movie skipped");
+        wr8(kMoviePlayer + kMovieState, kMovieEnded);
+        movie = kMovieEnded;
+    }
+#endif
     if (now - g_movie_scene_seen > kLoneMovieMs) {
         bool playing = movie == kMoviePlaying && !title;
         if (playing || g_lone_movie) {
@@ -1000,6 +1014,38 @@ void audio_hardware_setup(Cpu& c, HleFunction original) {
     }
 }
 
+void checksum(Cpu& c, HleFunction) {
+    constexpr uint32_t kNibbleTable = 0x8041b9d0;
+    static uint32_t table[256];
+    static bool ready = false;
+    if (!ready) {
+        uint32_t nibbles[16];
+        for (int i = 0; i < 16; i++) {
+            nibbles[i] = rd32(kNibbleTable + i * 4);
+        }
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t crc = i;
+            crc = (crc >> 4) ^ nibbles[crc & 0xF];
+            crc = (crc >> 4) ^ nibbles[crc & 0xF];
+            table[i] = crc;
+        }
+        ready = true;
+    }
+    uint32_t address = c.r[3];
+    uint32_t length = c.r[4];
+    uint32_t crc = 0xFFFFFFFFu;
+    while (length) {
+        uint32_t run = std::min<uint32_t>(length, 0x10000 - (address & 0xFFFF));
+        const uint8_t* bytes = host(address);
+        for (uint32_t i = 0; i < run; i++) {
+            crc = (crc >> 8) ^ table[(crc ^ bytes[i]) & 0xFF];
+        }
+        address += run;
+        length -= run;
+    }
+    c.r[3] = ~crc;
+}
+
 void dsp_mail_taken(Cpu& c, HleFunction original) {
     ensure_audio_layout();
     if (hle_audio::active()) {
@@ -1057,7 +1103,7 @@ HookFunction hook(const char* name) {
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},
                    {"AudioSystemInit", audio_hardware_setup}, {"AudioRateConverterInit", audio_hardware_setup}, {"MixerDspInit", audio_hardware_setup},
-                   {"DspCheckMailToDsp", dsp_mail_taken}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},
+                   {"DspCheckMailToDsp", dsp_mail_taken}, {"Checksum", checksum}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},
                    {"AuxBInput", aux_buffer<1, false>}, {"AuxBOutput", aux_buffer<1, true>}, {"AuxCInput", aux_buffer<2, false>},
                    {"AuxCOutput", aux_buffer<2, true>}, {"AiRegisterDmaCallback", ai_register_callback}, {"AiInitDma", ai_init_dma},
                    {"AiStartDma", ai_start_dma}, {"AiStopDma", ai_stop_dma}};

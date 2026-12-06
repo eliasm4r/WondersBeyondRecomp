@@ -105,7 +105,11 @@ FastClock::time_point FastClock::now() noexcept {
 #elif defined(__3DS__)
 FastClock::time_point FastClock::now() noexcept {
     constexpr double kNanosecondsPerTick = 1000000000.0 / 268111856.0;
-    return time_point(duration(static_cast<int64_t>(static_cast<double>(svcGetSystemTick()) * kNanosecondsPerTick)));
+    constexpr uint64_t kWhole = static_cast<uint64_t>(kNanosecondsPerTick);
+    constexpr uint64_t kFraction = static_cast<uint64_t>((kNanosecondsPerTick - static_cast<double>(kWhole)) * 4294967296.0 + 0.5);
+    uint64_t ticks = svcGetSystemTick();
+    uint64_t nanoseconds = ticks * kWhole + (((ticks & 0xFFFFFFFFu) * kFraction) >> 32) + (ticks >> 32) * kFraction;
+    return time_point(duration(static_cast<int64_t>(nanoseconds)));
 }
 #else
 FastClock::time_point FastClock::now() noexcept {

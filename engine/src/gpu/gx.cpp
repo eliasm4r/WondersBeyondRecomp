@@ -47,6 +47,12 @@
 #include <psapi.h>
 #endif
 
+#ifdef WP_3DS
+namespace wp {
+bool start_on_second_core(void (*entry)());
+}
+#endif
+
 namespace wp::gx {
 
 namespace {
@@ -2865,7 +2871,13 @@ void enqueue(GpuItem item) {
     std::unique_lock<std::mutex> hold(g_gpu.lock);
     if (!g_gpu.started) {
         g_gpu.started = true;
+#ifdef WP_3DS
+        if (!start_on_second_core(gpu_thread)) {
+            std::thread(gpu_thread).detach();
+        }
+#else
         std::thread(gpu_thread).detach();
+#endif
     }
     if (item.frame) {
         if (g_gpu.frames >= kMaxFramesAhead) {

@@ -208,7 +208,11 @@ void poll_interrupts(Cpu& c) {
     bool masked = g_in_interrupt || !(c.msr & kMsrExternalInterrupt);
     if (masked && quick_polls < kMaxQuickPolls && decrementer_imminent()) {
         quick_polls++;
+#ifdef WP_3DS
+        g_poll_counter = 64;
+#else
         g_poll_counter = 1;
+#endif
         return;
     }
     g_poll_counter = interval;

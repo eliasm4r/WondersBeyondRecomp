@@ -25,6 +25,12 @@
 #include "wp/memory.h"
 #include "wp/settings.h"
 
+#ifdef WP_3DS
+namespace wp {
+void put_ahead_of_game();
+}
+#endif
+
 namespace wp::audio {
 
 namespace {
@@ -379,6 +385,9 @@ void output_thread() {
 }
 #else
 void output_thread() {
+#ifdef WP_3DS
+    put_ahead_of_game();
+#endif
     Clock::time_point last = Clock::now();
     double owed = 0.0;
     while (true) {

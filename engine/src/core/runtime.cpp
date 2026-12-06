@@ -394,10 +394,12 @@ uint64_t wall_clock_ticks() {
 extern "C" uint64_t svcGetSystemTick(void);
 
 uint64_t time_base() {
-    constexpr double kTimeBasePerTick = static_cast<double>(kTimeBaseHz) / 268111856.0;
+    constexpr uint64_t kScale = static_cast<uint64_t>(static_cast<double>(kTimeBaseHz) / 268111856.0 * 4294967296.0 + 0.5);
     static const uint64_t origin = svcGetSystemTick();
     static const uint64_t start = wall_clock_ticks();
-    return start + static_cast<uint64_t>(static_cast<double>(svcGetSystemTick() - origin) * kTimeBasePerTick);
+    uint64_t elapsed = svcGetSystemTick() - origin;
+    uint64_t low = ((elapsed & 0xFFFFFFFFu) * kScale) >> 32;
+    return start + low + (elapsed >> 32) * kScale;
 }
 #else
 uint64_t time_base() {
