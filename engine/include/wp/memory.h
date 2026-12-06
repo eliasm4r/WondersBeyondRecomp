@@ -3,6 +3,12 @@
 #include <cstdint>
 #include <cstring>
 
+#ifdef WP_3DS
+#define WP_MEMORY_INLINE [[gnu::always_inline]] inline
+#else
+#define WP_MEMORY_INLINE inline
+#endif
+
 namespace wp {
 
 constexpr uint32_t kAddressMask = 0x1FFFFFFF;
@@ -13,7 +19,7 @@ constexpr uint32_t kGuestMem1Size = 0x01800000;
 constexpr uint32_t kGuestMem2Size = 0x04000000;
 constexpr uint32_t kPhysicalSize = kGuestMem1Size + kGuestMem2Size;
 
-constexpr uint32_t offset(uint32_t address) {
+[[gnu::always_inline]] constexpr uint32_t offset(uint32_t address) {
     return (address & 0x0FFFFFFF) + ((address >> 28) & 1) * kGuestMem1Size;
 }
 
@@ -21,7 +27,7 @@ constexpr uint32_t kIoSize = 0x40000;
 #else
 constexpr uint32_t kPhysicalSize = 0x14000000;
 
-constexpr uint32_t offset(uint32_t address) {
+[[gnu::always_inline]] constexpr uint32_t offset(uint32_t address) {
     return address & kAddressMask;
 }
 
@@ -44,11 +50,11 @@ void write64(uint32_t address, uint64_t value);
 
 constexpr uint32_t kSlowAddresses = 0xCC000000;
 
-constexpr bool slow_address(uint32_t address) {
+[[gnu::always_inline]] constexpr bool slow_address(uint32_t address) {
     return address >= kSlowAddresses;
 }
 
-inline uint8_t* host(uint32_t address) {
+WP_MEMORY_INLINE uint8_t* host(uint32_t address) {
     if ((address & 0xF0000000) == kLockedCacheBase) {
         return g_memory + kPhysicalSize + (address & (kLockedCacheSize - 1));
     }
@@ -60,11 +66,11 @@ inline uint8_t* host(uint32_t address) {
     return g_memory + offset(address);
 }
 
-inline uint8_t rd8(uint32_t address) {
+WP_MEMORY_INLINE uint8_t rd8(uint32_t address) {
     return *host(address);
 }
 
-inline uint16_t rd16(uint32_t address) {
+WP_MEMORY_INLINE uint16_t rd16(uint32_t address) {
     if (__builtin_expect(slow_address(address), 0)) {
         return mmio::read16(address);
     }
@@ -73,7 +79,7 @@ inline uint16_t rd16(uint32_t address) {
     return __builtin_bswap16(value);
 }
 
-inline uint32_t rd32(uint32_t address) {
+WP_MEMORY_INLINE uint32_t rd32(uint32_t address) {
     if (__builtin_expect(slow_address(address), 0)) {
         return mmio::read32(address);
     }
@@ -82,25 +88,25 @@ inline uint32_t rd32(uint32_t address) {
     return __builtin_bswap32(value);
 }
 
-inline uint64_t rd64(uint32_t address) {
+WP_MEMORY_INLINE uint64_t rd64(uint32_t address) {
     uint64_t value;
     std::memcpy(&value, host(address), sizeof value);
     return __builtin_bswap64(value);
 }
 
-inline uint16_t rd16_reversed(uint32_t address) {
+WP_MEMORY_INLINE uint16_t rd16_reversed(uint32_t address) {
     uint16_t value;
     std::memcpy(&value, host(address), sizeof value);
     return value;
 }
 
-inline uint32_t rd32_reversed(uint32_t address) {
+WP_MEMORY_INLINE uint32_t rd32_reversed(uint32_t address) {
     uint32_t value;
     std::memcpy(&value, host(address), sizeof value);
     return value;
 }
 
-inline void wr8(uint32_t address, uint8_t value) {
+WP_MEMORY_INLINE void wr8(uint32_t address, uint8_t value) {
     if (__builtin_expect(slow_address(address), 0)) {
         mmio::write8(address, value);
         return;
@@ -108,7 +114,7 @@ inline void wr8(uint32_t address, uint8_t value) {
     g_memory[offset(address)] = value;
 }
 
-inline void wr16(uint32_t address, uint16_t value) {
+WP_MEMORY_INLINE void wr16(uint32_t address, uint16_t value) {
     if (__builtin_expect(slow_address(address), 0)) {
         mmio::write16(address, value);
         return;
@@ -117,7 +123,7 @@ inline void wr16(uint32_t address, uint16_t value) {
     std::memcpy(g_memory + offset(address), &value, sizeof value);
 }
 
-inline void wr32(uint32_t address, uint32_t value) {
+WP_MEMORY_INLINE void wr32(uint32_t address, uint32_t value) {
     if (__builtin_expect(slow_address(address), 0)) {
         mmio::write32(address, value);
         return;
@@ -126,7 +132,7 @@ inline void wr32(uint32_t address, uint32_t value) {
     std::memcpy(g_memory + offset(address), &value, sizeof value);
 }
 
-inline void wr64(uint32_t address, uint64_t value) {
+WP_MEMORY_INLINE void wr64(uint32_t address, uint64_t value) {
     if (__builtin_expect(slow_address(address), 0)) {
         mmio::write64(address, value);
         return;
@@ -135,35 +141,35 @@ inline void wr64(uint32_t address, uint64_t value) {
     std::memcpy(g_memory + offset(address), &value, sizeof value);
 }
 
-inline void wr16_reversed(uint32_t address, uint16_t value) {
+WP_MEMORY_INLINE void wr16_reversed(uint32_t address, uint16_t value) {
     std::memcpy(host(address), &value, sizeof value);
 }
 
-inline void wr32_reversed(uint32_t address, uint32_t value) {
+WP_MEMORY_INLINE void wr32_reversed(uint32_t address, uint32_t value) {
     std::memcpy(host(address), &value, sizeof value);
 }
 
-inline float rdf32(uint32_t address) {
+WP_MEMORY_INLINE float rdf32(uint32_t address) {
     uint32_t bits = rd32(address);
     float value;
     std::memcpy(&value, &bits, sizeof value);
     return value;
 }
 
-inline double rdf64(uint32_t address) {
+WP_MEMORY_INLINE double rdf64(uint32_t address) {
     uint64_t bits = rd64(address);
     double value;
     std::memcpy(&value, &bits, sizeof value);
     return value;
 }
 
-inline void wrf32(uint32_t address, float value) {
+WP_MEMORY_INLINE void wrf32(uint32_t address, float value) {
     uint32_t bits;
     std::memcpy(&bits, &value, sizeof bits);
     wr32(address, bits);
 }
 
-inline void wrf64(uint32_t address, double value) {
+WP_MEMORY_INLINE void wrf64(uint32_t address, double value) {
     uint64_t bits;
     std::memcpy(&bits, &value, sizeof bits);
     wr64(address, bits);

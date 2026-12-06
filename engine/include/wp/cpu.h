@@ -77,21 +77,21 @@ struct TraceScope {
 #define WP_ENTER(address) ((void)0)
 #endif
 
-inline uint32_t rotl(uint32_t value, uint32_t amount) {
+WP_MEMORY_INLINE uint32_t rotl(uint32_t value, uint32_t amount) {
     amount &= 31;
     return amount ? (value << amount) | (value >> (32 - amount)) : value;
 }
 
-inline void record(Cpu& c, uint32_t value) {
+WP_MEMORY_INLINE void record(Cpu& c, uint32_t value) {
     int32_t s = static_cast<int32_t>(value);
     c.cr[0] = static_cast<uint8_t>((s < 0 ? 8 : s > 0 ? 4 : 2) | c.xer_so);
 }
 
-inline bool cr_get(const Cpu& c, uint32_t bit) {
+WP_MEMORY_INLINE bool cr_get(const Cpu& c, uint32_t bit) {
     return (c.cr[bit >> 2] >> (3 - (bit & 3))) & 1;
 }
 
-inline void cr_set(Cpu& c, uint32_t bit, bool value) {
+WP_MEMORY_INLINE void cr_set(Cpu& c, uint32_t bit, bool value) {
     uint8_t mask = static_cast<uint8_t>(1u << (3 - (bit & 3)));
     if (value) {
         c.cr[bit >> 2] |= mask;
@@ -128,13 +128,13 @@ inline void mtxer(Cpu& c, uint32_t value) {
     c.xer_byte_count = value & 0x7F;
 }
 
-inline void compare_signed(Cpu& c, uint32_t field, uint32_t a, uint32_t b) {
+WP_MEMORY_INLINE void compare_signed(Cpu& c, uint32_t field, uint32_t a, uint32_t b) {
     int32_t x = static_cast<int32_t>(a);
     int32_t y = static_cast<int32_t>(b);
     c.cr[field] = static_cast<uint8_t>((x < y ? 8 : x > y ? 4 : 2) | c.xer_so);
 }
 
-inline void compare_unsigned(Cpu& c, uint32_t field, uint32_t a, uint32_t b) {
+WP_MEMORY_INLINE void compare_unsigned(Cpu& c, uint32_t field, uint32_t a, uint32_t b) {
     c.cr[field] = static_cast<uint8_t>((a < b ? 8 : a > b ? 4 : 2) | c.xer_so);
 }
 
@@ -208,11 +208,11 @@ inline uint32_t sraw(Cpu& c, uint32_t value, uint32_t amount) {
     return static_cast<uint32_t>(s >> amount);
 }
 
-inline uint32_t sign_extend8(uint32_t value) {
+WP_MEMORY_INLINE uint32_t sign_extend8(uint32_t value) {
     return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int8_t>(value)));
 }
 
-inline uint32_t sign_extend16(uint32_t value) {
+WP_MEMORY_INLINE uint32_t sign_extend16(uint32_t value) {
     return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(value)));
 }
 
@@ -220,13 +220,13 @@ inline double round_single(double value) {
     return static_cast<double>(static_cast<float>(value));
 }
 
-inline uint64_t fpr_bits(double value) {
+WP_MEMORY_INLINE uint64_t fpr_bits(double value) {
     uint64_t bits;
     std::memcpy(&bits, &value, sizeof bits);
     return bits;
 }
 
-inline double fpr_from_bits(uint64_t bits) {
+WP_MEMORY_INLINE double fpr_from_bits(uint64_t bits) {
     double value;
     std::memcpy(&value, &bits, sizeof value);
     return value;

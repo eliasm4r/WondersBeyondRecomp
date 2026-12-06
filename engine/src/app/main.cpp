@@ -7,7 +7,7 @@
 
 extern "C" {
 u32 __ctru_linear_heap_size = 94u << 20;
-u32 __ctru_heap_size = 62u << 20;
+u32 __ctru_heap_size = 26u << 20;
 }
 #endif
 
