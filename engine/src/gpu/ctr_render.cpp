@@ -1073,8 +1073,8 @@ void copy_to_texture(uint32_t address, uint32_t, int x, int y, int width, int he
     float right = view_x(static_cast<float>(x + width));
     float top = view_y(static_cast<float>(y));
     float bottom = view_y(static_cast<float>(y + height));
-    float near_row = std::clamp((1.0f - right) * 0.5f * 400.0f, 0.0f, 400.0f);
-    float far_row = std::clamp((1.0f - left) * 0.5f * 400.0f, 0.0f, 400.0f);
+    float near_row = std::clamp((1.0f + left) * 0.5f * 400.0f, 0.0f, 400.0f);
+    float far_row = std::clamp((1.0f + right) * 0.5f * 400.0f, 0.0f, 400.0f);
     uint32_t first_tile = static_cast<uint32_t>(near_row) / 8;
     uint32_t last_tile = std::max(first_tile + 1, std::min<uint32_t>(50, (static_cast<uint32_t>(far_row) + 7) / 8));
     uint32_t rows = fitted_side((last_tile - first_tile) * 8, 512);
@@ -1117,8 +1117,8 @@ void copy_to_texture(uint32_t address, uint32_t, int x, int y, int width, int he
     float height_texels = static_cast<float>(copy.rows);
     copy.u0 = (top + 1.0f) * 0.5f * 240.0f / 256.0f;
     copy.u1 = (bottom + 1.0f) * 0.5f * 240.0f / 256.0f;
-    copy.v0 = ((1.0f - left) * 0.5f * 400.0f - base) / height_texels;
-    copy.v1 = ((1.0f - right) * 0.5f * 400.0f - base) / height_texels;
+    copy.v0 = 1.0f - ((1.0f + left) * 0.5f * 400.0f - base) / height_texels;
+    copy.v1 = 1.0f - ((1.0f + right) * 0.5f * 400.0f - base) / height_texels;
     make_room();
     flush_pending();
     flush_vertices();

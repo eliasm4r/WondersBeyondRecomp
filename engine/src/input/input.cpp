@@ -439,6 +439,9 @@ void set_auto_confirm(bool enabled, uint32_t buttons) {
 }
 
 bool gamepad_in_use() {
+#ifdef __3DS__
+    return true;
+#endif
     return g_gamepad_in_use;
 }
 

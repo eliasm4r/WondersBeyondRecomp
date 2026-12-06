@@ -9,6 +9,9 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
+#ifdef __3DS__
+#include <malloc.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -102,6 +105,8 @@ size_t private_memory_mb() {
         return counters.PrivateUsage >> 20;
     }
     return 0;
+#elif defined(__3DS__)
+    return static_cast<size_t>(mallinfo().uordblks) >> 20;
 #else
     std::FILE* file = std::fopen("/proc/self/statm", "r");
     unsigned long long pages = 0;
