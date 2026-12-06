@@ -838,10 +838,21 @@ struct alignas(64) DrawOutput {
     bool recorded = false;
 };
 
+#ifdef __3DS__
+uint32_t outcode(const ScreenVertex& v) {
+    return v.w <= 0.0f ? 0 : (v.x < -v.w) | (v.x > v.w) << 1 | (v.y < -v.w) << 2 | (v.y > v.w) << 3;
+}
+#endif
+
 void emit_triangle(DrawOutput& out, const Prepared& a, const Prepared& b, const Prepared& c) {
     if (!a.valid || !b.valid || !c.valid || culled(a.vertex, b.vertex, c.vertex)) {
         return;
     }
+#ifdef __3DS__
+    if (outcode(a.vertex) & outcode(b.vertex) & outcode(c.vertex)) {
+        return;
+    }
+#endif
     out.triangles.push_back(a.vertex);
     out.triangles.push_back(b.vertex);
     out.triangles.push_back(c.vertex);
@@ -1098,6 +1109,42 @@ void build_draw(const DrawJob& job, std::vector<Prepared>& vertices, DrawOutput&
     Vertex raw[3];
     Vertex vertex;
     begin_vertex(vertex);
+    std::vector<ScreenVertex>& triangles = out.triangles;
+    triangles.clear();
+    out.prepared = vertices.data();
+    out.source_of.clear();
+    uint32_t primitive = (command >> 3) & 7;
+#ifdef __3DS__
+    if (primitive < 5 && !g_capture && !g_log_draws && !g_recording) {
+        static std::vector<Vertex> decoded;
+        static std::vector<std::array<float, 3>> eyes;
+        decoded.resize(count);
+        eyes.resize(count);
+        uint32_t outside = 0xF;
+        for (uint32_t i = 0; i < count; i++) {
+            decode_vertex(layout, stream, vertex);
+            decoded[i] = vertex;
+            Prepared& prepared = vertices[i];
+            std::memset(&prepared.vertex, 0, sizeof prepared.vertex);
+            transform_position(decoded[i], eyes[i].data());
+            float screen[4] = {0, 0, 0, 1};
+            prepared.valid = project(eyes[i].data(), screen);
+            prepared.vertex.x = screen[0];
+            prepared.vertex.y = screen[1];
+            prepared.vertex.z = screen[2];
+            prepared.vertex.w = screen[3];
+            outside &= prepared.valid ? outcode(prepared.vertex) : 0;
+        }
+        out.recorded = false;
+        if (outside) {
+            return;
+        }
+        for (uint32_t i = 0; i < count; i++) {
+            rasterize_colors(decoded[i], eyes[i].data(), vertices[i].vertex.color);
+            generate_texture_coordinates(decoded[i], vertices[i].vertex.uv);
+        }
+    } else
+#endif
     for (uint32_t i = 0; i < count; i++) {
         decode_vertex(layout, stream, vertex);
         if (i < 3) {
@@ -1105,11 +1152,6 @@ void build_draw(const DrawJob& job, std::vector<Prepared>& vertices, DrawOutput&
         }
         prepare(vertex, vertices[i]);
     }
-    std::vector<ScreenVertex>& triangles = out.triangles;
-    triangles.clear();
-    out.prepared = vertices.data();
-    out.source_of.clear();
-    uint32_t primitive = (command >> 3) & 7;
     switch (primitive) {
     case 0:
     case 1:

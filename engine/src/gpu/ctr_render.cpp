@@ -7,6 +7,7 @@
 #include "wp/memory.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstring>
 #include <unordered_map>
 #include <unordered_set>
@@ -984,8 +985,36 @@ void copy_to_framebuffer(int, int y, int, int height, bool, const CopyFilter&) {
     if (g_in_frame) {
         flush_pending();
         flush_vertices();
+        static u64 checked = 0;
+        u8* shown = nullptr;
+        if (svcGetSystemTick() - checked > SYSCLOCK_ARM11) {
+            checked = svcGetSystemTick();
+            if (std::remove("sdmc:/pokepark2/shot.txt") == 0) {
+                shown = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+            }
+        }
         C3D_FrameEnd(0);
         g_in_frame = false;
+        if (shown) {
+            gspWaitForPPF();
+            if (std::FILE* file = std::fopen("sdmc:/pokepark2/shot.bmp", "wb")) {
+                const uint32_t size = 54 + 400 * 240 * 3;
+                uint8_t header[54] = {'B', 'M'};
+                const uint32_t fields[][2] = {{2, size}, {10, 54}, {14, 40}, {18, 400}, {22, 240}, {26, 1 | 24 << 16}, {34, 400 * 240 * 3}};
+                for (const auto& field : fields) {
+                    std::memcpy(header + field[0], &field[1], 4);
+                }
+                std::fwrite(header, 1, sizeof header, file);
+                std::vector<uint8_t> row(400 * 3);
+                for (int r = 0; r < 240; ++r) {
+                    for (int x = 0; x < 400; ++x) {
+                        std::memcpy(&row[x * 3], shown + (x * 240 + r) * 3, 3);
+                    }
+                    std::fwrite(row.data(), 1, row.size(), file);
+                }
+                std::fclose(file);
+            }
+        }
     }
 }
 
