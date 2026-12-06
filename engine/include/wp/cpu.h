@@ -291,6 +291,9 @@ inline double software_fma(double a, double b, double c) {
 }
 
 inline double fused_multiply_add(double a, double b, double c) {
+#ifdef WP_3DS
+    return a * b + c;
+#endif
     return g_hardware_fma ? hardware_fma(a, b, c) : software_fma(a, b, c);
 }
 
@@ -391,6 +394,9 @@ inline double reciprocal_sqrt_estimate(double value) {
 }
 
 inline double force25(double value) {
+#ifdef WP_3DS
+    return value;
+#endif
     uint64_t integral = fpr_bits(value);
     uint64_t exponent = integral & 0x7FF0000000000000ull;
     uint64_t fraction = integral & 0x000FFFFFFFFFFFFFull;
@@ -410,6 +416,9 @@ inline double force25(double value) {
 [[gnu::always_inline]] inline double madd_single(double a, double c, double b) {
     double rounded = force25(c);
     double result = fused_multiply_add(a, rounded, b);
+#ifdef WP_3DS
+    return result;
+#endif
     uint64_t bits = fpr_bits(result);
     if ((bits & 0x1FFFFFFFull) == 0x10000000ull) {
         double a_prime = b - result;
