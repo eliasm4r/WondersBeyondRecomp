@@ -839,8 +839,12 @@ struct alignas(64) DrawOutput {
 };
 
 #ifdef __3DS__
+uint32_t outcode(float x, float y, float w) {
+    return w <= 0.0f ? 0 : (x < -w) | (x > w) << 1 | (y < -w) << 2 | (y > w) << 3;
+}
+
 uint32_t outcode(const ScreenVertex& v) {
-    return v.w <= 0.0f ? 0 : (v.x < -v.w) | (v.x > v.w) << 1 | (v.y < -v.w) << 2 | (v.y > v.w) << 3;
+    return outcode(v.x, v.y, v.w);
 }
 #endif
 
@@ -1116,32 +1120,54 @@ void build_draw(const DrawJob& job, std::vector<Prepared>& vertices, DrawOutput&
     uint32_t primitive = (command >> 3) & 7;
 #ifdef __3DS__
     if (primitive < 5 && !g_capture && !g_log_draws && !g_recording) {
-        static std::vector<Vertex> decoded;
         static std::vector<std::array<float, 3>> eyes;
-        decoded.resize(count);
+        static std::vector<std::array<float, 4>> screens;
+        static std::vector<uint8_t> valid;
         eyes.resize(count);
-        uint32_t outside = 0xF;
-        for (uint32_t i = 0; i < count; i++) {
-            decode_vertex(layout, stream, vertex);
-            decoded[i] = vertex;
-            Prepared& prepared = vertices[i];
-            std::memset(&prepared.vertex, 0, sizeof prepared.vertex);
-            transform_position(decoded[i], eyes[i].data());
-            float screen[4] = {0, 0, 0, 1};
-            prepared.valid = project(eyes[i].data(), screen);
-            prepared.vertex.x = screen[0];
-            prepared.vertex.y = screen[1];
-            prepared.vertex.z = screen[2];
-            prepared.vertex.w = screen[3];
-            outside &= prepared.valid ? outcode(prepared.vertex) : 0;
+        screens.resize(count);
+        valid.resize(count);
+        const uint32_t position_at = (layout.position_matrix ? 1 : 0) + __builtin_popcount(layout.texture_matrices);
+        const uint32_t step = component_size(layout.position.format);
+        uint32_t outside = layout.position.mode == kNone ? 0 : 0xF;
+        uint32_t computed = 0;
+        for (; outside && computed < count; computed++) {
+            const uint32_t i = computed;
+            const uint8_t* at = data + i * layout.size;
+            Vertex& v = vertex;
+            if (layout.position_matrix) {
+                v.position_matrix = at[0] & 0x3F;
+            }
+            at += position_at;
+            const uint8_t* p = fetch(layout.position, 0, at);
+            for (uint32_t k = 0; k < layout.position.components; k++) {
+                v.position[k] = read_number(p + k * step, layout.position.format, layout.position.shift);
+            }
+            transform_position(v, eyes[i].data());
+            screens[i] = {0, 0, 0, 1};
+            valid[i] = project(eyes[i].data(), screens[i].data());
+            outside &= valid[i] ? outcode(screens[i][0], screens[i][1], screens[i][3]) : 0;
         }
         out.recorded = false;
         if (outside) {
             return;
         }
+        begin_vertex(vertex);
         for (uint32_t i = 0; i < count; i++) {
-            rasterize_colors(decoded[i], eyes[i].data(), vertices[i].vertex.color);
-            generate_texture_coordinates(decoded[i], vertices[i].vertex.uv);
+            decode_vertex(layout, stream, vertex);
+            Prepared& prepared = vertices[i];
+            std::memset(&prepared.vertex, 0, sizeof prepared.vertex);
+            if (i >= computed) {
+                transform_position(vertex, eyes[i].data());
+                screens[i] = {0, 0, 0, 1};
+                valid[i] = project(eyes[i].data(), screens[i].data());
+            }
+            prepared.valid = valid[i];
+            prepared.vertex.x = screens[i][0];
+            prepared.vertex.y = screens[i][1];
+            prepared.vertex.z = screens[i][2];
+            prepared.vertex.w = screens[i][3];
+            rasterize_colors(vertex, eyes[i].data(), prepared.vertex.color);
+            generate_texture_coordinates(vertex, prepared.vertex.uv);
         }
     } else
 #endif
