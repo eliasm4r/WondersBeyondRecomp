@@ -1864,3 +1864,11 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 - Two identical models close together (two players on the same hero) made the in-between images swap single parts between them: each part took the nearest copy of the last frame, and a tail or a foot can be nearer to the other model's. When a part has the same number of copies (2 to 4) in both frames, `pair_runs` now pairs all copies at once with the assignment of smallest total distance. In a test with a twin running around the player, frames where only some parts crossed went from about 90 a minute to 2; whole-model swaps, which are real changes of draw order, are kept. Position over the network was measured smooth at 60/60, 60/240 and 240/60 fps, so the flicker with different settings came from these images only.
 - Tepig's charge goes through `EffectOn` and Pikachu's Thunderbolt through the beam events. In a test with a hero forced at load, no damage was logged on either side when the replayed shots flew.
 - Sound replay scales f1, which goes to parameter 0 of the CRI player. That parameter is volume in the usual CRI numbering, but the binary has no names to prove it.
+
+## 3DS movies
+
+- The Wii decodes Mobiclip movies (MOC5, 640x448, 29.97 fps) in game code: on the 3DS the picture and its sound took about 55 % of the game thread, so the title ran at 5-7 fps. No outside tool reads MOC5.
+- The PC build dumps each movie once with `WP_DUMP_MOVIE=<dir>` (raw YUV 4:2:0 from the planes at `[player+0x84]+0x14/0x1c/0x24`, GX I8 tiles) and `WP_DUMP_AUDIO=<dir>/audio.wav`. The log gives the audio frame where each movie starts and ends.
+- `tools/movie_3ds.py <log> <dir> <sd>/pokepark2/game/movies` encodes MPEG-1 320x224 30 fps with MP2 sound. The sound span is resampled to the picture count, because the dumped sound runs about 1.4 % short.
+- On the 3DS, `MoviePlayerUpdate` hands a playing movie to pl_mpeg when `game/movies/<name>.mpg` exists and skips the game decoder. The renderer swaps the three plane textures of the YUV combiner setup (unit 0 Cb, 1 Cr, 2 Y) for L8 textures stored transposed, like the screen copies whose coordinates `draw()` swaps. Sound goes to NDSP channel 1. Title: 29 fps with sound, against 5-7.
+- Opening each disc file for every read cost 30-40 ms per read in Azahar; the last file now stays open.

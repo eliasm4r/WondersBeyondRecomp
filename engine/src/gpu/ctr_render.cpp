@@ -5,6 +5,7 @@
 
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/native_movie.h"
 
 #include <algorithm>
 #include <cstdio>
@@ -586,6 +587,64 @@ uint32_t morton(uint32_t x, uint32_t y) {
     return (x & 1) | ((y & 1) << 1) | ((x & 2) << 1) | ((y & 2) << 2) | ((x & 4) << 2) | ((y & 4) << 3);
 }
 
+CopyTexture g_movie[3] = {};
+uint32_t g_movie_sequence = 0;
+
+uint32_t power_of_two(uint32_t value) {
+    uint32_t side = 8;
+    while (side < value) {
+        side <<= 1;
+    }
+    return side;
+}
+
+void write_movie_plane(CopyTexture& copy, const uint8_t* source, unsigned width, unsigned height, unsigned stride) {
+    uint32_t across = power_of_two(height);
+    uint32_t down = power_of_two(width);
+    if (!copy.tex.data || copy.tex.width != across || copy.tex.height != down) {
+        if (copy.tex.data) {
+            unbind(&copy.tex);
+            C3D_TexDelete(&copy.tex);
+        }
+        if (!C3D_TexInit(&copy.tex, static_cast<u16>(across), static_cast<u16>(down), GPU_L8)) {
+            copy.tex.data = nullptr;
+            return;
+        }
+        C3D_TexSetFilter(&copy.tex, GPU_LINEAR, GPU_LINEAR);
+        C3D_TexSetWrap(&copy.tex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+        std::memset(copy.tex.data, 0, copy.tex.size);
+    }
+    uint8_t* out = static_cast<uint8_t*>(copy.tex.data);
+    uint32_t tiles_per_row = across / 8;
+    for (uint32_t x = 0; x < width; x++) {
+        uint32_t row = down - 1 - x;
+        for (uint32_t y = 0; y < height; y++) {
+            out[((row / 8) * tiles_per_row + y / 8) * 64 + morton(y & 7, row & 7)] = source[y * stride + x];
+        }
+    }
+    GSPGPU_FlushDataCache(copy.tex.data, copy.tex.size);
+    copy.u0 = 0.0f;
+    copy.u1 = static_cast<float>(height) / across;
+    copy.v0 = 0.0f;
+    copy.v1 = static_cast<float>(width) / down;
+    unbind(&copy.tex);
+}
+
+bool movie_textures() {
+    const uint32_t* bp = bp_registers();
+    if (bp[0xC0] != 0x00F8E2 || bp[0xC2] != 0x10F8E0 || !native_movie::active()) {
+        return false;
+    }
+    native_movie::newest(g_movie_sequence, [](const native_movie::Planes& planes) {
+        static constexpr int kPlaneForUnit[3] = {1, 2, 0};
+        for (int u = 0; u < 3; u++) {
+            int p = kPlaneForUnit[u];
+            write_movie_plane(g_movie[u], planes.data[p], planes.width[p], planes.height[p], planes.stride[p]);
+        }
+    });
+    return g_movie[0].tex.data && g_movie[1].tex.data && g_movie[2].tex.data;
+}
+
 GPU_TEXTURE_WRAP_PARAM wrap(uint32_t mode) {
     return mode == 1 ? GPU_REPEAT : mode == 2 ? GPU_MIRRORED_REPEAT : GPU_CLAMP_TO_EDGE;
 }
@@ -945,8 +1004,12 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     find_units(units);
     C3D_Tex* textures[3] = {nullptr, nullptr, nullptr};
     const CopyTexture* copies[3] = {nullptr, nullptr, nullptr};
+    bool movie = movie_textures();
     for (int u = 0; u < 3; u++) {
-        if (units[u] >= 0) {
+        if (movie) {
+            textures[u] = &g_movie[u].tex;
+            copies[u] = &g_movie[u];
+        } else if (units[u] >= 0) {
             bool copied = false;
             textures[u] = texture_for(static_cast<uint32_t>(units[u]), copied, copies[u]);
             if (copied) {

@@ -303,7 +303,18 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         if (!g_watched_part.empty() && it->path.find(g_watched_part) != std::string::npos) {
             g_watched_read = now_nanoseconds();
         }
-        std::FILE* file = std::fopen(it->path.c_str(), "rb");
+        static std::mutex open_mutex;
+        static std::string open_path;
+        static std::FILE* open_file = nullptr;
+        std::lock_guard<std::mutex> open_lock(open_mutex);
+        if (open_path != it->path) {
+            if (open_file) {
+                std::fclose(open_file);
+            }
+            open_file = std::fopen(it->path.c_str(), "rb");
+            open_path = it->path;
+        }
+        std::FILE* file = open_file;
         if (logging) {
             std::fprintf(stderr, "disc read %llx+%x -> %08x from %s%s\n", static_cast<unsigned long long>(offset), length,
                          destination, it->path.c_str(), file ? "" : " (missing)");
@@ -311,7 +322,6 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         if (file) {
             std::fseek(file, static_cast<long>(start - it->offset), SEEK_SET);
             std::fread(output + (start - offset), 1, static_cast<size_t>(stop - start), file);
-            std::fclose(file);
         }
         double spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         log::write("disc", "read %u bytes from %s%s in %.2f ms", static_cast<uint32_t>(stop - start), it->path.c_str(), file ? "" : " (missing)", spent);

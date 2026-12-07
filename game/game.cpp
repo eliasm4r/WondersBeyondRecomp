@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #include "attractions.h"
@@ -23,6 +25,9 @@
 #include "wp/keymap.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#ifdef WP_3DS
+#include "wp/native_movie.h"
+#endif
 #include "wp/runtime.h"
 #include "wp/settings.h"
 #include "wp/touch.h"
@@ -807,9 +812,90 @@ bool movie_skip_step(uint32_t owner, bool playing) {
 }
 
 constexpr uint32_t kMoviePicture = 0x28;
+constexpr uint32_t kMoviePictures = 0x24;
+constexpr uint32_t kMovieWidth = 0x0c;
+constexpr uint32_t kMovieHeight = 0x10;
+constexpr uint32_t kMovieName = 0x3a;
+constexpr uint32_t kMovieFrame = 0x84;
+constexpr uint32_t kFramePlanes[3] = {0x14, 0x1c, 0x24};
+
+std::string movie_name(uint32_t player) {
+    std::string name;
+    for (uint32_t i = 0; i < 64; i++) {
+        char letter = static_cast<char>(rd8(player + kMovieName + i));
+        if (letter == 0) {
+            break;
+        }
+        name += letter;
+    }
+    size_t slash = name.find_last_of('/');
+    size_t dot = name.find_last_of('.');
+    return name.substr(slash == std::string::npos ? 0 : slash + 1, dot == std::string::npos || dot < slash ? std::string::npos : dot - slash - 1);
+}
+
+#ifndef WP_3DS
+void dump_movie_picture(uint32_t player, const char* directory) {
+    static std::FILE* file = nullptr;
+    static uint32_t last = 0;
+    static std::vector<uint8_t> planes;
+    static std::vector<std::string> dumped;
+    if (rd8(player + kMovieState) != kMoviePlaying) {
+        return;
+    }
+    uint32_t picture = rd32(player + kMoviePicture);
+    if (!file) {
+        if (picture > 1) {
+            return;
+        }
+        std::string name = movie_name(player);
+        if (std::find(dumped.begin(), dumped.end(), name) != dumped.end()) {
+            return;
+        }
+        dumped.push_back(name);
+        file = std::fopen((std::string(directory) + "/" + name + ".yuv").c_str(), "wb");
+        if (!file) {
+            return;
+        }
+        last = picture;
+        picture++;
+        log::write("game", "movie dump %s %ux%u starts at audio frame %u", name.c_str(), rd32(player + kMovieWidth), rd32(player + kMovieHeight), audio::dumped_frames());
+    }
+    uint32_t total = rd32(player + kMoviePictures);
+    if (picture < last || last >= total) {
+        log::write("game", "movie dump ends at audio frame %u after %u pictures", audio::dumped_frames(), last);
+        std::fclose(file);
+        file = nullptr;
+        return;
+    }
+    if (picture == last) {
+        return;
+    }
+    uint32_t width = rd32(player + kMovieWidth);
+    uint32_t height = rd32(player + kMovieHeight);
+    uint32_t frame = rd32(player + kMovieFrame);
+    planes.assign(width * height * 3 / 2, 0);
+    uint8_t* out = planes.data();
+    for (int p = 0; p < 3; p++) {
+        uint32_t w = p ? width / 2 : width;
+        uint32_t h = p ? height / 2 : height;
+        uint32_t source = rd32(frame + kFramePlanes[p]);
+        for (uint32_t y = 0; y < h; y++) {
+            for (uint32_t x = 0; x < w; x++) {
+                *out++ = rd8(source + ((y / 4) * (w / 8) + x / 8) * 32 + (y % 4) * 8 + x % 8);
+            }
+        }
+    }
+    for (; last < picture; last++) {
+        std::fwrite(planes.data(), 1, planes.size(), file);
+    }
+}
+#endif
 
 void movie_player_update(Cpu& c, HleFunction original) {
 #ifdef WP_3DS
+    if (rd8(c.r[3] + kMovieState) == kMoviePlaying && native_movie::step(movie_name(c.r[3]))) {
+        return;
+    }
     static const settings::LiveNumber freeze_at("game.movie_freeze", "WP_MOVIE_FREEZE");
     static bool frozen = false;
     static int64_t last_call = 0;
@@ -825,7 +911,12 @@ void movie_player_update(Cpu& c, HleFunction original) {
     original(c);
     frozen = rd32(player + kMoviePicture) >= static_cast<uint32_t>(freeze_at() > 0 ? freeze_at() : 150);
 #else
+    static const char* dump_directory = std::getenv("WP_DUMP_MOVIE");
+    uint32_t player = c.r[3];
     original(c);
+    if (dump_directory) {
+        dump_movie_picture(player, dump_directory);
+    }
 #endif
 }
 

@@ -545,6 +545,11 @@ void push_speaker(uint32_t channel, const int16_t* samples, size_t count, uint32
     }
 }
 
+uint32_t dumped_frames() {
+    std::lock_guard<std::mutex> lock(g_queue_mutex);
+    return g_dump_frames;
+}
+
 void push(const int16_t* frames, size_t count, uint32_t rate) {
     std::lock_guard<std::mutex> lock(g_queue_mutex);
     g_source_rate = rate;
