@@ -1872,3 +1872,14 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 - `tools/movie_3ds.py <log> <dir> <sd>/pokepark2/game/movies` encodes MPEG-1 320x224 30 fps with MP2 sound. The sound span is resampled to the picture count, because the dumped sound runs about 1.4 % short.
 - On the 3DS, `MoviePlayerUpdate` hands a playing movie to pl_mpeg when `game/movies/<name>.mpg` exists and skips the game decoder. The renderer swaps the three plane textures of the YUV combiner setup (unit 0 Cb, 1 Cr, 2 Y) for L8 textures stored transposed, like the screen copies whose coordinates `draw()` swaps. Sound goes to NDSP channel 1. Title: 29 fps with sound, against 5-7.
 - Opening each disc file for every read cost 30-40 ms per read in Azahar; the last file now stays open.
+
+## 3DS park speed
+
+- Measured in Azahar at 300 % clock: the game thread holds the game timers until the graphics thread reaches the frame token (`frame_owed`), so the slower of the two threads sets the pace.
+- Draws whose vertices all fall outside the same side of the clip volume are dropped before the run is set up. In the park about 76 % of 34k draws a frame are off screen, mostly inside partly visible display lists.
+- The renderer recomputes its texture and combiner state only when the register serial or the frame changes.
+- Objects and Pokémon more than 100 units from the hero update one park step in four (`task_execute`).
+- Unlit draws without per-vertex matrices whose texture coordinates come from the position or a texture input go through a second vertex shader (`raw.v.pica`): the CPU only decodes positions, colors and texture inputs, and the PICA applies the composed position matrix (with the projection and the viewport), the texture matrices, the post matrices and the copy texture remap. Indices are built per primitive type and merged while state and uniforms stay the same. Draws with lighting, matrix indices, normals as texture source or normalized post matrices keep the processor path. The graphics thread went from always busy to waiting for the game about 30 % of the time.
+- Frames restart (with a wait for the GPU) once 12 GX queue units are used; 16 froze the title and 26 hung on boot.
+- With the graphics thread freed, the game thread is the limit: about 29 game steps a second at about 26 ms each, 35 ms of render traversal per drawn frame, and 2.6 ms of CRI sound server at 60 Hz.
+- No gain: fast MEM1 accessors for r1, r2 and r13, and running the sound server at 30 Hz.

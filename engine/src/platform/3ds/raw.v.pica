@@ -1,0 +1,67 @@
+.fvec rows[4]
+.fvec units[24]
+
+.constf turn(1.0, -1.0, -1.0, 1.0)
+.constf consts(0.00392156862745, 1.0, 0.0, 0.00001)
+
+.out out_position position
+.out out_color color
+.out out_uv texcoord0
+.out out_uv1 texcoord1
+.out out_uv2 texcoord2
+
+.alias in_position v0
+.alias in_color v1
+.alias in_uv v2
+.alias in_uv1 v3
+.alias in_uv2 v4
+
+.proc main
+    dp4 r0.x, rows[0], in_position
+    dp4 r0.y, rows[1], in_position
+    dp4 r0.z, rows[2], in_position
+    dp4 r0.w, rows[3], in_position
+    mul out_position, turn, r0.yxzw
+    mul out_color, consts.xxxx, in_color
+
+    dp4 r1.x, units[0], in_uv
+    dp4 r1.y, units[1], in_uv
+    dp4 r1.z, units[2], in_uv
+    dp4 r3.x, units[3], in_position
+    dp4 r3.y, units[4], in_position
+    dp4 r3.z, units[5], in_position
+    call unit_divide
+    dp3 out_uv.x, units[6], r1
+    dp3 out_uv.y, units[7], r1
+
+    dp4 r1.x, units[8], in_uv1
+    dp4 r1.y, units[9], in_uv1
+    dp4 r1.z, units[10], in_uv1
+    dp4 r3.x, units[11], in_position
+    dp4 r3.y, units[12], in_position
+    dp4 r3.z, units[13], in_position
+    call unit_divide
+    dp3 out_uv1.x, units[14], r1
+    dp3 out_uv1.y, units[15], r1
+
+    dp4 r1.x, units[16], in_uv2
+    dp4 r1.y, units[17], in_uv2
+    dp4 r1.z, units[18], in_uv2
+    dp4 r3.x, units[19], in_position
+    dp4 r3.y, units[20], in_position
+    dp4 r3.z, units[21], in_position
+    call unit_divide
+    dp3 out_uv2.x, units[22], r1
+    dp3 out_uv2.y, units[23], r1
+    end
+.end
+
+.proc unit_divide
+    add r1.xyz, r1.xyz, r3.xyz
+    max r2.x, r1.z, -r1.z
+    sge r2.y, consts.w, r2.x
+    add r1.z, r1.z, r2.y
+    rcp r2.z, r1.z
+    mul r1.xy, r1.xy, r2.zz
+    mov r1.z, consts.y
+.end

@@ -16,6 +16,7 @@
 #include <3ds.h>
 #include <citro3d.h>
 
+#include "wp_3ds_raw_shader_shbin.h"
 #include "wp_3ds_shader_shbin.h"
 
 namespace wp::gx::render {
@@ -35,9 +36,9 @@ struct Texture {
 
 constexpr uint32_t kMaxTextureSide = 128;
 constexpr uint32_t kMaxGrayTextureSide = 256;
-constexpr size_t kStagingBytes = 4u << 20;
+constexpr size_t kStagingBytes = 2u << 20;
 
-constexpr uint32_t kMaxVertices = 24 * 1024;
+constexpr uint32_t kMaxVertices = 8 * 1024;
 constexpr uint32_t kDisplayTransfer = GX_TRANSFER_FLIP_VERT(0) | GX_TRANSFER_OUT_TILED(0) | GX_TRANSFER_RAW_COPY(0) |
                                       GX_TRANSFER_IN_FORMAT(GX_TRANSFER_FMT_RGBA8) | GX_TRANSFER_OUT_FORMAT(GX_TRANSFER_FMT_RGB8) |
                                       GX_TRANSFER_SCALING(GX_TRANSFER_SCALE_NO);
@@ -125,11 +126,47 @@ uint32_t g_queued = 0;
 int g_pending_count = 0;
 uint32_t g_pending_state = 0;
 
+constexpr uint32_t kMaxRawVertices = 48 * 1024;
+constexpr uint32_t kMaxRawIndices = 3 * kMaxRawVertices;
+constexpr uint32_t kRawUniforms = 28;
+DVLB_s* g_raw_binary = nullptr;
+shaderProgram_s g_raw_program;
+C3D_AttrInfo g_attributes;
+C3D_AttrInfo g_raw_attributes;
+C3D_BufInfo g_buffers;
+C3D_BufInfo g_raw_buffers;
+bool g_raw_mode = false;
+RawVertex* g_raw = nullptr;
+uint16_t* g_raw_indices = nullptr;
+uint32_t g_raw_used = 0;
+uint32_t g_raw_flushed = 0;
+uint32_t g_index_used = 0;
+uint32_t g_index_flushed = 0;
+uint32_t g_raw_pending_start = 0;
+uint32_t g_raw_pending_count = 0;
+uint32_t g_raw_pending_state = 0;
+uint32_t g_cull = 0;
+int g_uniform_location = 0;
+int g_units_location = 4;
+float g_uniforms[kRawUniforms][4];
+bool g_uniforms_valid = false;
+
 void flush_pending() {
     if (g_pending_count) {
         C3D_DrawArrays(GPU_TRIANGLES, g_pending_start, g_pending_count);
         g_pending_count = 0;
     }
+    if (g_raw_pending_count) {
+        C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(g_raw_pending_count), C3D_UNSIGNED_SHORT, g_raw_indices + g_raw_pending_start);
+        g_raw_pending_count = 0;
+    }
+}
+
+void reset_raw() {
+    g_raw_used = 0;
+    g_raw_flushed = 0;
+    g_index_used = 0;
+    g_index_flushed = 0;
 }
 
 uint32_t clamp8(int32_t value) {
@@ -533,6 +570,14 @@ void flush_vertices() {
         GSPGPU_FlushDataCache(g_vertices + g_flushed, sizeof(Vertex) * (g_used - g_flushed));
         g_flushed = g_used;
     }
+    if (g_raw_used > g_raw_flushed) {
+        GSPGPU_FlushDataCache(g_raw + g_raw_flushed, sizeof(RawVertex) * (g_raw_used - g_raw_flushed));
+        g_raw_flushed = g_raw_used;
+    }
+    if (g_index_used > g_index_flushed) {
+        GSPGPU_FlushDataCache(g_raw_indices + g_index_flushed, sizeof(uint16_t) * (g_index_used - g_index_flushed));
+        g_index_flushed = g_index_used;
+    }
 }
 
 void restart_frame() {
@@ -545,6 +590,7 @@ void restart_frame() {
     C3D_FrameDrawOn(g_target);
     g_used = 0;
     g_flushed = 0;
+    reset_raw();
     g_bound[0] = g_bound[1] = g_bound[2] = nullptr;
     g_env_key = ~0ull;
     g_queued = 0;
@@ -787,7 +833,9 @@ bool ready() {
     g_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
     g_vertices = static_cast<Vertex*>(linearAlloc(sizeof(Vertex) * kMaxVertices));
     g_staging = static_cast<uint8_t*>(linearAlloc(kStagingBytes));
-    if (!g_target || !g_vertices || !g_staging) {
+    g_raw = static_cast<RawVertex*>(linearAlloc(sizeof(RawVertex) * kMaxRawVertices));
+    g_raw_indices = static_cast<uint16_t*>(linearAlloc(sizeof(uint16_t) * kMaxRawIndices));
+    if (!g_target || !g_vertices || !g_staging || !g_raw || !g_raw_indices) {
         log::write("video", "no linear memory for the 3DS renderer");
         g_failed = true;
         return false;
@@ -807,6 +855,21 @@ bool ready() {
     C3D_BufInfo* buffers = C3D_GetBufInfo();
     BufInfo_Init(buffers);
     BufInfo_Add(buffers, g_vertices, sizeof(Vertex), 5, 0x43210);
+    g_attributes = *attributes;
+    g_buffers = *buffers;
+    g_raw_binary = DVLB_ParseFile(const_cast<u32*>(reinterpret_cast<const u32*>(wp_3ds_raw_shader_shbin)), wp_3ds_raw_shader_shbin_size);
+    shaderProgramInit(&g_raw_program);
+    shaderProgramSetVsh(&g_raw_program, &g_raw_binary->DVLE[0]);
+    g_uniform_location = shaderInstanceGetUniformLocation(g_raw_program.vertexShader, "rows");
+    g_units_location = shaderInstanceGetUniformLocation(g_raw_program.vertexShader, "units");
+    AttrInfo_Init(&g_raw_attributes);
+    AttrInfo_AddLoader(&g_raw_attributes, 0, GPU_FLOAT, 3);
+    AttrInfo_AddLoader(&g_raw_attributes, 1, GPU_UNSIGNED_BYTE, 4);
+    AttrInfo_AddLoader(&g_raw_attributes, 2, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(&g_raw_attributes, 3, GPU_FLOAT, 2);
+    AttrInfo_AddLoader(&g_raw_attributes, 4, GPU_FLOAT, 2);
+    BufInfo_Init(&g_raw_buffers);
+    BufInfo_Add(&g_raw_buffers, g_raw, sizeof(RawVertex), 5, 0x43210);
     C3D_CullFace(GPU_CULL_NONE);
     log::write("video", "3DS renderer ready, %lu KB of linear memory left", static_cast<unsigned long>(linearSpaceFree() >> 10));
     g_ready = true;
@@ -893,6 +956,7 @@ bool begin_frame() {
         C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
         C3D_FrameDrawOn(g_target);
         g_used = 0;
+        reset_raw();
         g_queued = 0;
         g_staging_used = 0;
         g_flushed = 0;
@@ -988,15 +1052,9 @@ GpuFigures gpu_figures() {
     return {};
 }
 
-void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
-    g_batches++;
-    g_vertex_count += count;
-    if (count == 0 || count > kMaxVertices || !begin_frame()) {
-        return;
-    }
-    if (g_used + count > kMaxVertices) {
-        restart_frame();
-    }
+const CopyTexture* g_state_copies[3];
+
+bool prepare_state() {
     make_room();
     static uint64_t cached_serial = ~0ull;
     static uint32_t cached_frame = ~0u;
@@ -1004,7 +1062,7 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     static bool present[3];
     static uint32_t intensity[3];
     static C3D_Tex* textures[3];
-    static const CopyTexture* copies[3];
+    const CopyTexture** copies = g_state_copies;
     static uint64_t key = 0;
     bool movie = movie_textures();
     if (movie || register_serial() != cached_serial || g_frame != cached_frame) {
@@ -1035,7 +1093,7 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
         key = skipped ? 0 : tev_key(present, intensity);
     }
     if (skipped) {
-        return;
+        return false;
     }
     if (key != g_env_key) {
         std::memcpy(g_intensity, intensity, sizeof g_intensity);
@@ -1049,6 +1107,156 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
             g_bound[u] = textures[u];
         }
     }
+    return true;
+}
+
+void use_mode(bool raw) {
+    if (raw == g_raw_mode) {
+        return;
+    }
+    flush_pending();
+    C3D_BindProgram(raw ? &g_raw_program : &g_program);
+    C3D_SetAttrInfo(raw ? &g_raw_attributes : &g_attributes);
+    C3D_SetBufInfo(raw ? &g_raw_buffers : &g_buffers);
+    g_raw_mode = raw;
+    g_uniforms_valid = false;
+    if (!raw && g_cull != 0) {
+        C3D_CullFace(GPU_CULL_NONE);
+        g_cull = 0;
+    }
+}
+
+RawVertex* raw_begin(uint32_t count, uint32_t coords[3], uint32_t& channel) {
+    if (count == 0 || count > kMaxRawVertices || !begin_frame()) {
+        return nullptr;
+    }
+    if (g_raw_used + count > kMaxRawVertices || g_index_used + count * 3 > kMaxRawIndices) {
+        restart_frame();
+    }
+    if (!prepare_state()) {
+        return nullptr;
+    }
+    for (int u = 0; u < 3; u++) {
+        coords[u] = g_translation.coords[u];
+    }
+    channel = g_translation.channel;
+    return g_raw + g_raw_used;
+}
+
+void raw_end(const RawDraw& draw) {
+    g_batches++;
+    g_vertex_count += draw.count;
+    if (draw.cull == 3) {
+        return;
+    }
+    uint16_t* indices = g_raw_indices + g_index_used;
+    uint32_t n = 0;
+    const uint32_t base = g_raw_used;
+    const uint32_t count = draw.count;
+    auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) {
+        indices[n] = static_cast<uint16_t>(base + a);
+        indices[n + 1] = static_cast<uint16_t>(base + b);
+        indices[n + 2] = static_cast<uint16_t>(base + c);
+        n += 3;
+    };
+    switch (draw.primitive) {
+    case 0:
+    case 1:
+        for (uint32_t i = 0; i + 3 < count; i += 4) {
+            triangle(i, i + 1, i + 2);
+            triangle(i, i + 2, i + 3);
+        }
+        break;
+    case 2:
+        for (uint32_t i = 0; i + 2 < count; i += 3) {
+            triangle(i, i + 1, i + 2);
+        }
+        break;
+    case 3:
+        for (uint32_t i = 0; i + 2 < count; i++) {
+            if (i & 1) {
+                triangle(i + 1, i, i + 2);
+            } else {
+                triangle(i, i + 1, i + 2);
+            }
+        }
+        break;
+    default:
+        for (uint32_t i = 1; i + 1 < count; i++) {
+            triangle(0, i, i + 1);
+        }
+        break;
+    }
+    if (n == 0) {
+        return;
+    }
+    use_mode(true);
+    float uniforms[kRawUniforms][4];
+    float y_scale = static_cast<float>(kEfbHeight) / g_view_height;
+    float y_shift = 1.0f - (static_cast<float>(kEfbHeight) - 2.0f * g_view_y) / g_view_height;
+    for (int k = 0; k < 4; k++) {
+        uniforms[0][k] = draw.rows[0][k];
+        uniforms[1][k] = draw.rows[1][k] * y_scale + draw.rows[3][k] * y_shift;
+        uniforms[2][k] = draw.rows[2][k];
+        uniforms[3][k] = draw.rows[3][k];
+    }
+    for (int u = 0; u < 3; u++) {
+        float (*unit)[4] = uniforms + 4 + 8 * u;
+        std::memcpy(unit, draw.units[u], sizeof draw.units[u]);
+        if (const CopyTexture* copy = g_state_copies[u]) {
+            float a0[4] = {0.0f, copy->u1 - copy->u0, copy->u0, 0.0f};
+            float a1[4] = {copy->v1 - copy->v0, 0.0f, copy->v0, 0.0f};
+            std::memcpy(unit[6], a0, sizeof a0);
+            std::memcpy(unit[7], a1, sizeof a1);
+        } else {
+            float a0[4] = {1.0f, 0.0f, 0.0f, 0.0f};
+            float a1[4] = {0.0f, 1.0f, 0.0f, 0.0f};
+            std::memcpy(unit[6], a0, sizeof a0);
+            std::memcpy(unit[7], a1, sizeof a1);
+        }
+    }
+    const uint32_t* bp = bp_registers();
+    uint32_t state = (bp[0x40] & 0x1F) | ((bp[0x41] & 0xFFFF) << 8) | (draw.cull << 28);
+    bool same_uniforms = g_uniforms_valid && std::memcmp(uniforms, g_uniforms, sizeof uniforms) == 0;
+    if (g_raw_pending_count && same_uniforms && state == g_raw_pending_state && g_raw_pending_start + g_raw_pending_count == g_index_used) {
+        g_raw_pending_count += n;
+    } else {
+        flush_pending();
+        apply_state();
+        if (draw.cull != g_cull) {
+            C3D_CullFace(draw.cull == 1 ? GPU_CULL_FRONT_CCW : draw.cull == 2 ? GPU_CULL_BACK_CCW : GPU_CULL_NONE);
+            g_cull = draw.cull;
+        }
+        if (!same_uniforms) {
+            for (uint32_t i = 0; i < kRawUniforms; i++) {
+                int location = i < 4 ? g_uniform_location + static_cast<int>(i) : g_units_location + static_cast<int>(i) - 4;
+                C3D_FVUnifSet(GPU_VERTEX_SHADER, location, uniforms[i][0], uniforms[i][1], uniforms[i][2], uniforms[i][3]);
+            }
+            std::memcpy(g_uniforms, uniforms, sizeof uniforms);
+            g_uniforms_valid = true;
+        }
+        g_raw_pending_state = state;
+        g_raw_pending_start = g_index_used;
+        g_raw_pending_count = n;
+    }
+    g_raw_used += count;
+    g_index_used += n;
+}
+
+void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
+    g_batches++;
+    g_vertex_count += count;
+    if (count == 0 || count > kMaxVertices || !begin_frame()) {
+        return;
+    }
+    if (g_used + count > kMaxVertices) {
+        restart_frame();
+    }
+    if (!prepare_state()) {
+        return;
+    }
+    use_mode(false);
+    const CopyTexture* const* copies = g_state_copies;
     uint32_t channel = g_translation.channel;
     uint32_t c0 = g_translation.coords[0];
     uint32_t c1 = g_translation.coords[1];

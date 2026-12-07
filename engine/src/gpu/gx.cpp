@@ -1123,59 +1123,6 @@ void build_draw(const DrawJob& job, std::vector<Prepared>& vertices, DrawOutput&
     out.prepared = vertices.data();
     out.source_of.clear();
     uint32_t primitive = (command >> 3) & 7;
-#ifdef __3DS__
-    if (primitive < 5 && !g_capture && !g_log_draws && !g_recording) {
-        static std::vector<std::array<float, 3>> eyes;
-        static std::vector<std::array<float, 4>> screens;
-        static std::vector<uint8_t> valid;
-        eyes.resize(count);
-        screens.resize(count);
-        valid.resize(count);
-        const uint32_t position_at = (layout.position_matrix ? 1 : 0) + __builtin_popcount(layout.texture_matrices);
-        const uint32_t step = component_size(layout.position.format);
-        uint32_t outside = layout.position.mode == kNone ? 0 : 0xF;
-        uint32_t computed = 0;
-        for (; outside && computed < count; computed++) {
-            const uint32_t i = computed;
-            const uint8_t* at = data + i * layout.size;
-            Vertex& v = vertex;
-            if (layout.position_matrix) {
-                v.position_matrix = at[0] & 0x3F;
-            }
-            at += position_at;
-            const uint8_t* p = fetch(layout.position, 0, at);
-            for (uint32_t k = 0; k < layout.position.components; k++) {
-                v.position[k] = read_number(p + k * step, layout.position.format, layout.position.shift);
-            }
-            transform_position(v, eyes[i].data());
-            screens[i] = {0, 0, 0, 1};
-            valid[i] = project(eyes[i].data(), screens[i].data());
-            outside &= valid[i] ? outcode(screens[i][0], screens[i][1], screens[i][3]) : 0;
-        }
-        out.recorded = false;
-        if (outside) {
-            return;
-        }
-        begin_vertex(vertex);
-        for (uint32_t i = 0; i < count; i++) {
-            decode_vertex(layout, stream, vertex);
-            Prepared& prepared = vertices[i];
-            std::memset(&prepared.vertex, 0, sizeof prepared.vertex);
-            if (i >= computed) {
-                transform_position(vertex, eyes[i].data());
-                screens[i] = {0, 0, 0, 1};
-                valid[i] = project(eyes[i].data(), screens[i].data());
-            }
-            prepared.valid = valid[i];
-            prepared.vertex.x = screens[i][0];
-            prepared.vertex.y = screens[i][1];
-            prepared.vertex.z = screens[i][2];
-            prepared.vertex.w = screens[i][3];
-            rasterize_colors(vertex, eyes[i].data(), prepared.vertex.color);
-            generate_texture_coordinates(vertex, prepared.vertex.uv);
-        }
-    } else
-#endif
     for (uint32_t i = 0; i < count; i++) {
         decode_vertex(layout, stream, vertex);
         if (i < 3) {
@@ -2112,6 +2059,125 @@ bool job_outside(const DrawJob& job) {
 }
 #endif
 
+#ifdef __3DS__
+void matrix_rows(uint32_t first, float rows[3][4]) {
+    for (uint32_t row = 0; row < 3; row++) {
+        for (uint32_t k = 0; k < 4; k++) {
+            rows[row][k] = xf_float(first + row * 4 + k);
+        }
+    }
+}
+
+bool raw_draw(const DrawJob& job) {
+    const Layout& layout = *job.layout;
+    const uint32_t primitive = (job.command >> 3) & 7;
+    if (primitive >= 5 || g_colors.lit || layout.position_matrix || layout.texture_matrices || layout.position.mode == kNone) {
+        return false;
+    }
+    uint32_t coords[3];
+    uint32_t channel = 0;
+    render::RawVertex* out = render::raw_begin(job.count, coords, channel);
+    if (!out) {
+        return true;
+    }
+    for (uint32_t u = 0; u < 3; u++) {
+        if (coords[u] < g_texgen.count) {
+            const TexGenUnit& unit = g_texgen.unit[coords[u]];
+            bool input = unit.source == 0 || (unit.source >= 5 && unit.source < 13);
+            if (!input || (g_texgen.dual && ((unit.post >> 8) & 1))) {
+                return false;
+            }
+        }
+    }
+    render::RawDraw draw;
+    draw.primitive = primitive;
+    draw.count = job.count;
+    draw.cull = (g_bp[0x00] >> 14) & 3;
+    float m[3][4];
+    matrix_rows((g_xf[0x1018] & 0x3F) * 4, m);
+    const ProjectionState& p = g_projection;
+    const float one[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    for (uint32_t k = 0; k < 4; k++) {
+        float x, y, z, w;
+        if (p.orthographic) {
+            x = p.a * m[0][k] + p.b * one[k];
+            y = p.c * m[1][k] + p.d * one[k];
+            z = p.e * m[2][k] + p.f * one[k];
+            w = one[k];
+        } else {
+            x = p.a * m[0][k] + p.b * m[2][k];
+            y = p.c * m[1][k] + p.d * m[2][k];
+            z = p.e * m[2][k] + p.f * one[k];
+            w = -m[2][k];
+        }
+        draw.rows[0][k] = x * p.x_scale + w * p.x_offset;
+        draw.rows[1][k] = y * p.y_scale + w * p.y_offset;
+        draw.rows[2][k] = (z * p.z_scale + w * p.z_offset) / kDepthRange;
+        draw.rows[3][k] = w;
+    }
+    for (uint32_t u = 0; u < 3; u++) {
+        std::memset(draw.units[u], 0, sizeof draw.units[u]);
+        if (coords[u] >= g_texgen.count) {
+            continue;
+        }
+        const TexGenUnit& unit = g_texgen.unit[coords[u]];
+        float t[3][4];
+        matrix_rows(g_default_texture_matrix[coords[u]] * 4, t);
+        if (!unit.projected) {
+            for (uint32_t k = 0; k < 4; k++) {
+                t[2][k] = one[k];
+            }
+        }
+        float c[3][4];
+        if (g_texgen.dual) {
+            float post[3][4];
+            matrix_rows(0x500 + (unit.post & 0x3F) * 4, post);
+            for (uint32_t row = 0; row < 3; row++) {
+                for (uint32_t k = 0; k < 4; k++) {
+                    c[row][k] = post[row][0] * t[0][k] + post[row][1] * t[1][k] + post[row][2] * t[2][k] + post[row][3] * one[k];
+                }
+            }
+        } else {
+            std::memcpy(c, t, sizeof t);
+        }
+        const bool from_position = unit.source == 0;
+        const bool keep_z = from_position && unit.abc1;
+        for (uint32_t row = 0; row < 3; row++) {
+            float* target = draw.units[u][from_position ? 3 + row : row];
+            target[0] = c[row][0];
+            target[1] = c[row][1];
+            target[2] = keep_z ? c[row][2] : 0.0f;
+            target[3] = keep_z ? c[row][3] : c[row][2] + c[row][3];
+        }
+    }
+    Vertex vertex;
+    begin_vertex(vertex);
+    const uint8_t* stream = job.data;
+    for (uint32_t i = 0; i < job.count; i++) {
+        decode_vertex(layout, stream, vertex);
+        render::RawVertex& raw = out[i];
+        raw.position[0] = vertex.position[0];
+        raw.position[1] = vertex.position[1];
+        raw.position[2] = vertex.position[2];
+        uint8_t colors[2][4];
+        color_bytes(vertex, nullptr, colors);
+        std::memcpy(raw.color, colors[channel & 1], 4);
+        for (uint32_t u = 0; u < 3; u++) {
+            float* input = raw.input[u];
+            input[0] = input[1] = 0.0f;
+            if (coords[u] < g_texgen.count && g_texgen.unit[coords[u]].source != 0) {
+                const uint32_t source = g_texgen.unit[coords[u]].source - 5;
+                input[0] = vertex.texture[source][0];
+                input[1] = vertex.texture[source][1];
+            }
+        }
+    }
+    render::raw_end(draw);
+    return true;
+}
+
+#endif
+
 void flush_run() {
     uint32_t count = static_cast<uint32_t>(g_run.size());
     if (count == 0) {
@@ -2157,6 +2223,11 @@ void flush_run() {
         }
     } else {
         for (uint32_t i = 0; i < count; i++) {
+#ifdef __3DS__
+            if (raw_draw(g_run[i])) {
+                continue;
+            }
+#endif
             build_draw(g_run[i], g_scratch[0], g_outputs[kRunLimit]);
             submit_draw(g_outputs[kRunLimit]);
         }

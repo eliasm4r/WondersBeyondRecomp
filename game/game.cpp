@@ -895,6 +895,8 @@ void dump_movie_picture(uint32_t player, const char* directory) {
 #ifdef WP_3DS
 constexpr uint32_t kObjectUpdate = 0x800c40b0;
 constexpr uint32_t kObjectMove = 0x800c3ca0;
+constexpr uint32_t kPokemonUpdate = 0x800fd370;
+constexpr uint32_t kPokemonMove = 0x800fd2e0;
 constexpr uint32_t kObjectState = 0x18;
 constexpr uint32_t kObjectAccessor = 0xc;
 constexpr uint32_t kPostureSlot = 0x40;
@@ -955,7 +957,7 @@ void task_execute(Cpu& c, HleFunction original) {
     if (index >= 0) {
         function = rd32(rd32(object + function) + static_cast<uint32_t>(index));
     }
-    if ((function != kObjectUpdate && function != kObjectMove) || rd8(object + kObjectState) == 0) {
+    if (!(function == kObjectUpdate || function == kObjectMove || function == kPokemonUpdate || function == kPokemonMove) || rd8(object + kObjectState) == 0) {
         original(c);
         return;
     }

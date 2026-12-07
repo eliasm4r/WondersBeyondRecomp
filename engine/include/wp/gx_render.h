@@ -53,6 +53,25 @@ int auto_scale();
 bool interpolating();
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource* source = nullptr);
 
+#ifdef __3DS__
+struct RawVertex {
+    float position[3];
+    uint8_t color[4];
+    float input[3][2];
+};
+
+struct RawDraw {
+    float rows[4][4];
+    float units[3][6][4];
+    uint32_t primitive;
+    uint32_t count;
+    uint32_t cull;
+};
+
+RawVertex* raw_begin(uint32_t count, uint32_t coords[3], uint32_t& channel);
+void raw_end(const RawDraw& draw);
+#endif
+
 constexpr uint32_t kRunHeaderRows = 7;
 constexpr uint32_t kRunUnitRows = 7;
 constexpr uint32_t kRunLightRows = 40;
