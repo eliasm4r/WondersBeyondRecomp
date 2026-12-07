@@ -67,3 +67,4 @@ address,name
 0x800c4680,VisibilityStep
 0x8029a060,Checksum
 0x801873d0,MoviePlayerUpdate
+0x800c5b90,TaskExecute

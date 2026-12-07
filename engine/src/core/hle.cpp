@@ -1,5 +1,6 @@
 #include "wp/hle.h"
 
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -41,6 +42,50 @@ void os_panic(Cpu& c) {
     fatal_error(message.c_str());
 }
 
+uint8_t* host_range(uint32_t address, uint32_t size) {
+    if (slow_address(address) && (address & 0xF0000000) != kLockedCacheBase) {
+        return nullptr;
+    }
+    uint8_t* first = host(address);
+    return host(address + size - 1) - first == static_cast<std::ptrdiff_t>(size - 1) ? first : nullptr;
+}
+
+void guest_memcpy(Cpu& c) {
+    uint32_t size = c.r[5];
+    if (size == 0) {
+        return;
+    }
+    uint8_t* destination = host_range(c.r[3], size);
+    uint8_t* source = host_range(c.r[4], size);
+    if (destination && source) {
+        std::memmove(destination, source, size);
+        return;
+    }
+    if (c.r[3] > c.r[4]) {
+        for (uint32_t i = size; i-- > 0;) {
+            wr8(c.r[3] + i, rd8(c.r[4] + i));
+        }
+    } else {
+        for (uint32_t i = 0; i < size; i++) {
+            wr8(c.r[3] + i, rd8(c.r[4] + i));
+        }
+    }
+}
+
+void guest_fill(Cpu& c) {
+    uint32_t size = c.r[5];
+    if (size == 0) {
+        return;
+    }
+    if (uint8_t* destination = host_range(c.r[3], size)) {
+        std::memset(destination, static_cast<uint8_t>(c.r[4]), size);
+        return;
+    }
+    for (uint32_t i = 0; i < size; i++) {
+        wr8(c.r[3] + i, static_cast<uint8_t>(c.r[4]));
+    }
+}
+
 void switch_fiber(Cpu& c) {
     uint32_t function = c.r[3];
     c.r[1] = c.r[4];
@@ -53,6 +98,9 @@ const Replacement kReplacements[] = {
     {"OSLoadContext", load_context},
     {"OSSwitchFiber", switch_fiber},
     {"longjmp", long_jump},
+    {"memcpy", guest_memcpy},
+    {"memset", guest_fill},
+    {"__fill_mem", guest_fill},
 };
 
 }

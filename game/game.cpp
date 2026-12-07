@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 #include "attractions.h"
@@ -891,6 +892,94 @@ void dump_movie_picture(uint32_t player, const char* directory) {
 }
 #endif
 
+#ifdef WP_3DS
+constexpr uint32_t kObjectUpdate = 0x800c40b0;
+constexpr uint32_t kObjectMove = 0x800c3ca0;
+constexpr uint32_t kObjectState = 0x18;
+constexpr uint32_t kObjectAccessor = 0xc;
+constexpr uint32_t kPostureSlot = 0x40;
+constexpr uint32_t kPositionSlot = 0x54;
+constexpr uint32_t kHeroTable = 0x8044bb9c;
+constexpr float kFarObject = 100.0f;
+constexpr uint32_t kFarStride = 4;
+constexpr uint32_t kRecheckSteps = 64;
+
+struct TrackedObject {
+    uint32_t table = 0;
+    uint32_t position = 0;
+    uint32_t checked = 0;
+};
+
+std::unordered_map<uint32_t, TrackedObject> g_tracked;
+uint32_t g_object_step = 0;
+float g_hero[3] = {};
+uint32_t g_far_skipped = 0;
+
+uint32_t object_position(Cpu& c, uint32_t object) {
+    TrackedObject& tracked = g_tracked[object];
+    if (tracked.table == rd32(object) && g_object_step - tracked.checked < kRecheckSteps) {
+        return tracked.position;
+    }
+    uint32_t saved[2] = {c.r[3], c.r[4]};
+    uint32_t link = c.lr;
+    auto method = [&](uint32_t self, uint32_t slot) {
+        c.r[3] = self;
+        call(c, rd32(rd32(self) + slot));
+        return c.r[3];
+    };
+    uint32_t accessor = rd32(object + kObjectAccessor);
+    uint32_t posture = method(accessor, kPostureSlot);
+    uint32_t position = posture ? method(posture, kPositionSlot) : 0;
+    c.r[3] = saved[0];
+    c.r[4] = saved[1];
+    c.lr = link;
+    if (position && rdf32(position) == 0.0f && rdf32(position + 4) == 0.0f && rdf32(position + 8) == 0.0f) {
+        position = 0;
+    }
+    tracked = {rd32(object), position, g_object_step};
+    return position;
+}
+#endif
+
+void task_execute(Cpu& c, HleFunction original) {
+#ifdef WP_3DS
+    if (!park_scene()) {
+        g_tracked.clear();
+        original(c);
+        return;
+    }
+    uint32_t task = c.r[3];
+    uint32_t object = rd32(task + 0xc) + rd32(task + 0x10);
+    int32_t index = static_cast<int32_t>(rd32(task + 0x14));
+    uint32_t function = rd32(task + 0x18);
+    if (index >= 0) {
+        function = rd32(rd32(object + function) + static_cast<uint32_t>(index));
+    }
+    if ((function != kObjectUpdate && function != kObjectMove) || rd8(object + kObjectState) == 0) {
+        original(c);
+        return;
+    }
+    uint32_t position = object_position(c, object);
+    if (position && rd32(object) == kHeroTable) {
+        if (function == kObjectUpdate && ++g_object_step % 600 == 0) {
+            log::write("objects", "%u far object updates skipped in the last 600 steps, %u objects known", g_far_skipped, static_cast<unsigned>(g_tracked.size()));
+            g_far_skipped = 0;
+        }
+        for (uint32_t i = 0; i < 3; i++) {
+            g_hero[i] = rdf32(position + 4 * i);
+        }
+    } else if (position) {
+        float dx = rdf32(position) - g_hero[0];
+        float dz = rdf32(position + 8) - g_hero[2];
+        if (dx * dx + dz * dz > kFarObject * kFarObject && (g_object_step + (object >> 5)) % kFarStride != 0) {
+            g_far_skipped++;
+            return;
+        }
+    }
+#endif
+    original(c);
+}
+
 void movie_player_update(Cpu& c, HleFunction original) {
 #ifdef WP_3DS
     if (rd8(c.r[3] + kMovieState) == kMoviePlaying && native_movie::step(movie_name(c.r[3]))) {
@@ -1212,7 +1301,7 @@ HookFunction hook(const char* name) {
                    {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"PickScene", pick_scene}, {"SceneManagerRunBegin", scene_manager_run_begin},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
-                   {"DanceJudge", dance_judge}, {"CullingFrustum", culling_frustum}, {"MoviePlayerUpdate", movie_player_update}, {"CameraView", camera_view},
+                   {"DanceJudge", dance_judge}, {"CullingFrustum", culling_frustum}, {"MoviePlayerUpdate", movie_player_update}, {"TaskExecute", task_execute}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},

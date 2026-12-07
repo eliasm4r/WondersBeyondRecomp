@@ -5,3 +5,6 @@ OSSwitchFiber
 OSPanic
 SequencerBootUpdate
 WPADDisconnect
+memcpy
+memset
+__fill_mem

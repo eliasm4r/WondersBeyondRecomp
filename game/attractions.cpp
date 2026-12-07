@@ -147,6 +147,10 @@ void layout_draw(Cpu& c, HleFunction original) {
     }
 }
 
+bool park_scene() {
+    return g_scene == kScenePark;
+}
+
 void scene_manager_run_begin(Cpu& c, HleFunction original) {
     puppets_scene_change(c);
     original(c);
