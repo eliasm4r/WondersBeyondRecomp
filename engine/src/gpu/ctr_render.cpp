@@ -998,31 +998,45 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
         restart_frame();
     }
     make_room();
-    bool present[3] = {true, true, true};
-    uint32_t intensity[3] = {0, 0, 0};
-    int units[3];
-    find_units(units);
-    C3D_Tex* textures[3] = {nullptr, nullptr, nullptr};
-    const CopyTexture* copies[3] = {nullptr, nullptr, nullptr};
+    static uint64_t cached_serial = ~0ull;
+    static uint32_t cached_frame = ~0u;
+    static bool skipped = false;
+    static bool present[3];
+    static uint32_t intensity[3];
+    static C3D_Tex* textures[3];
+    static const CopyTexture* copies[3];
+    static uint64_t key = 0;
     bool movie = movie_textures();
-    for (int u = 0; u < 3; u++) {
-        if (movie) {
-            textures[u] = &g_movie[u].tex;
-            copies[u] = &g_movie[u];
-        } else if (units[u] >= 0) {
-            bool copied = false;
-            textures[u] = texture_for(static_cast<uint32_t>(units[u]), copied, copies[u]);
-            if (copied) {
-                return;
+    if (movie || register_serial() != cached_serial || g_frame != cached_frame) {
+        cached_serial = movie ? ~0ull : register_serial();
+        cached_frame = g_frame;
+        skipped = false;
+        int units[3];
+        find_units(units);
+        for (int u = 0; u < 3; u++) {
+            present[u] = true;
+            intensity[u] = 0;
+            textures[u] = nullptr;
+            copies[u] = nullptr;
+        }
+        for (int u = 0; u < 3 && !skipped; u++) {
+            if (movie) {
+                textures[u] = &g_movie[u].tex;
+                copies[u] = &g_movie[u];
+            } else if (units[u] >= 0) {
+                textures[u] = texture_for(static_cast<uint32_t>(units[u]), skipped, copies[u]);
+            }
+            present[u] = textures[u] != nullptr || units[u] < 0;
+            if (copies[u]) {
+                uint32_t format = describe_texture(static_cast<uint32_t>(units[u])).format;
+                intensity[u] = format <= 1 ? 1 : format <= 3 ? 2 : 0;
             }
         }
-        present[u] = textures[u] != nullptr || units[u] < 0;
-        if (copies[u]) {
-            uint32_t format = describe_texture(static_cast<uint32_t>(units[u])).format;
-            intensity[u] = format <= 1 ? 1 : format <= 3 ? 2 : 0;
-        }
+        key = skipped ? 0 : tev_key(present, intensity);
     }
-    uint64_t key = tev_key(present, intensity);
+    if (skipped) {
+        return;
+    }
     if (key != g_env_key) {
         std::memcpy(g_intensity, intensity, sizeof g_intensity);
         translate_tev(present);
