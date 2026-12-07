@@ -2043,11 +2043,53 @@ void fit_canvas(uint32_t count) {
     }
 }
 
+#ifdef __3DS__
+bool job_outside(const DrawJob& job) {
+    const Layout& layout = *job.layout;
+    if (((job.command >> 3) & 7) >= 5 || layout.position.mode == kNone) {
+        return false;
+    }
+    const uint32_t position_at = (layout.position_matrix ? 1 : 0) + __builtin_popcount(layout.texture_matrices);
+    const uint32_t step = component_size(layout.position.format);
+    Vertex vertex;
+    vertex.position_matrix = g_xf[0x1018] & 0x3F;
+    vertex.position[2] = 0.0f;
+    uint32_t outside = 0xF;
+    for (uint32_t i = 0; outside && i < job.count; i++) {
+        const uint8_t* at = job.data + i * layout.size;
+        if (layout.position_matrix) {
+            vertex.position_matrix = at[0] & 0x3F;
+        }
+        at += position_at;
+        const uint8_t* p = fetch(layout.position, 0, at);
+        for (uint32_t k = 0; k < layout.position.components; k++) {
+            vertex.position[k] = read_number(p + k * step, layout.position.format, layout.position.shift);
+        }
+        float eye[3];
+        float screen[4] = {0, 0, 0, 1};
+        transform_position(vertex, eye);
+        outside &= project(eye, screen) ? outcode(screen[0], screen[1], screen[3]) : 0;
+    }
+    return outside != 0;
+}
+#endif
+
 void flush_run() {
     uint32_t count = static_cast<uint32_t>(g_run.size());
     if (count == 0) {
         return;
     }
+#ifdef __3DS__
+    if (!g_log_draws && !g_capture && !render::interpolating()) {
+        begin_vertex_arrays();
+        begin_projection();
+        g_run.erase(std::remove_if(g_run.begin(), g_run.end(), job_outside), g_run.end());
+        count = static_cast<uint32_t>(g_run.size());
+        if (count == 0) {
+            return;
+        }
+    }
+#endif
     static const uint32_t helpers = start_helpers();
     static const bool check = std::getenv("WP_CHECK_DRAWS") != nullptr;
     render::finish_frame();
