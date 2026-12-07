@@ -437,6 +437,9 @@ int main(int argc, char** argv) {
 #ifdef _WIN32
     SetUnhandledExceptionFilter(report_crash);
     timeBeginPeriod(1);
+    PROCESS_POWER_THROTTLING_STATE throttling{PROCESS_POWER_THROTTLING_CURRENT_VERSION,
+                                              PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION, 0};
+    SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &throttling, sizeof(throttling));
     std::signal(SIGABRT, report_crash);
 #ifdef WP_OPENGL
     wp::start_with_stack(size_t{512} << 20, [argc, argv] { std::exit(run(argc, argv)); });
