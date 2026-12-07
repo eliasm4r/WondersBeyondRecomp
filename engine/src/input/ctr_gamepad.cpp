@@ -37,8 +37,15 @@ void scan() {
     g_held = hidKeysHeld();
     static u64 checked = 0;
     static u32 scripted = 0;
+    static const bool scripting = [] {
+        FILE* file = std::fopen("sdmc:/pokepark2/press.txt", "rb");
+        if (file) {
+            std::fclose(file);
+        }
+        return file != nullptr;
+    }();
     u64 now = svcGetSystemTick();
-    if (now - checked > SYSCLOCK_ARM11) {
+    if (scripting && now - checked > SYSCLOCK_ARM11) {
         checked = now;
         scripted = 0;
         if (FILE* file = std::fopen("sdmc:/pokepark2/press.txt", "rb")) {
