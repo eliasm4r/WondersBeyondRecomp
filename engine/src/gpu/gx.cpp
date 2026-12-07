@@ -2044,6 +2044,40 @@ void fit_canvas(uint32_t count) {
 }
 
 #ifdef __3DS__
+struct ClipRows {
+    uint32_t matrix = ~0u;
+    float x[4], y[4], w[4];
+};
+
+ClipRows g_clip;
+
+void clip_rows(uint32_t matrix) {
+    const ProjectionState& p = g_projection;
+    float m[3][4];
+    for (uint32_t row = 0; row < 3; row++) {
+        for (uint32_t k = 0; k < 4; k++) {
+            m[row][k] = xf_float(matrix * 4 + row * 4 + k);
+        }
+    }
+    for (uint32_t k = 0; k < 4; k++) {
+        if (p.orthographic) {
+            g_clip.x[k] = p.x_scale * p.a * m[0][k];
+            g_clip.y[k] = p.y_scale * p.c * m[1][k];
+            g_clip.w[k] = 0.0f;
+        } else {
+            g_clip.x[k] = p.x_scale * p.a * m[0][k] + (p.x_scale * p.b - p.x_offset) * m[2][k];
+            g_clip.y[k] = p.y_scale * p.c * m[1][k] + (p.y_scale * p.d - p.y_offset) * m[2][k];
+            g_clip.w[k] = -m[2][k];
+        }
+    }
+    if (p.orthographic) {
+        g_clip.x[3] += p.x_scale * p.b + p.x_offset;
+        g_clip.y[3] += p.y_scale * p.d + p.y_offset;
+        g_clip.w[3] = 1.0f;
+    }
+    g_clip.matrix = matrix;
+}
+
 bool job_outside(const DrawJob& job) {
     const Layout& layout = *job.layout;
     if (((job.command >> 3) & 7) >= 5 || layout.position.mode == kNone) {
@@ -2051,24 +2085,28 @@ bool job_outside(const DrawJob& job) {
     }
     const uint32_t position_at = (layout.position_matrix ? 1 : 0) + __builtin_popcount(layout.texture_matrices);
     const uint32_t step = component_size(layout.position.format);
-    Vertex vertex;
-    vertex.position_matrix = g_xf[0x1018] & 0x3F;
-    vertex.position[2] = 0.0f;
+    const uint32_t components = layout.position.components;
+    const bool floats = layout.position.format == 4;
+    uint32_t matrix = g_xf[0x1018] & 0x3F;
     uint32_t outside = 0xF;
     for (uint32_t i = 0; outside && i < job.count; i++) {
         const uint8_t* at = job.data + i * layout.size;
         if (layout.position_matrix) {
-            vertex.position_matrix = at[0] & 0x3F;
+            matrix = at[0] & 0x3F;
+        }
+        if (matrix != g_clip.matrix) {
+            clip_rows(matrix);
         }
         at += position_at;
         const uint8_t* p = fetch(layout.position, 0, at);
-        for (uint32_t k = 0; k < layout.position.components; k++) {
-            vertex.position[k] = read_number(p + k * step, layout.position.format, layout.position.shift);
+        float v[3] = {0.0f, 0.0f, 0.0f};
+        for (uint32_t k = 0; k < components; k++) {
+            v[k] = floats ? bits_to_float(be32(p + k * 4)) : read_number(p + k * step, layout.position.format, layout.position.shift);
         }
-        float eye[3];
-        float screen[4] = {0, 0, 0, 1};
-        transform_position(vertex, eye);
-        outside &= project(eye, screen) ? outcode(screen[0], screen[1], screen[3]) : 0;
+        float x = g_clip.x[0] * v[0] + g_clip.x[1] * v[1] + g_clip.x[2] * v[2] + g_clip.x[3];
+        float y = g_clip.y[0] * v[0] + g_clip.y[1] * v[1] + g_clip.y[2] * v[2] + g_clip.y[3];
+        float w = g_clip.w[0] * v[0] + g_clip.w[1] * v[1] + g_clip.w[2] * v[2] + g_clip.w[3];
+        outside &= outcode(x, y, w);
     }
     return outside != 0;
 }
@@ -2083,6 +2121,7 @@ void flush_run() {
     if (!g_log_draws && !g_capture && !render::interpolating()) {
         begin_vertex_arrays();
         begin_projection();
+        g_clip.matrix = ~0u;
         g_run.erase(std::remove_if(g_run.begin(), g_run.end(), job_outside), g_run.end());
         count = static_cast<uint32_t>(g_run.size());
         if (count == 0) {
