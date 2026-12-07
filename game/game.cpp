@@ -806,6 +806,29 @@ bool movie_skip_step(uint32_t owner, bool playing) {
     return true;
 }
 
+constexpr uint32_t kMoviePicture = 0x28;
+
+void movie_player_update(Cpu& c, HleFunction original) {
+#ifdef WP_3DS
+    static const settings::LiveNumber freeze_at("game.movie_freeze", "WP_MOVIE_FREEZE");
+    static bool frozen = false;
+    static int64_t last_call = 0;
+    int64_t now = steady_ms();
+    if (now - last_call > 1000) {
+        frozen = false;
+    }
+    last_call = now;
+    if (frozen) {
+        return;
+    }
+    uint32_t player = c.r[3];
+    original(c);
+    frozen = rd32(player + kMoviePicture) >= static_cast<uint32_t>(freeze_at() > 0 ? freeze_at() : 150);
+#else
+    original(c);
+#endif
+}
+
 constexpr int64_t kLoneMovieMs = 250;
 int64_t g_movie_scene_seen = 0;
 bool g_lone_movie = false;
@@ -1098,7 +1121,7 @@ HookFunction hook(const char* name) {
                    {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"PickScene", pick_scene}, {"SceneManagerRunBegin", scene_manager_run_begin},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
-                   {"DanceJudge", dance_judge}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
+                   {"DanceJudge", dance_judge}, {"CullingFrustum", culling_frustum}, {"MoviePlayerUpdate", movie_player_update}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},

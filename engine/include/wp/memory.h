@@ -20,7 +20,11 @@ constexpr uint32_t kGuestMem2Size = 0x04000000;
 constexpr uint32_t kPhysicalSize = kGuestMem1Size + kGuestMem2Size;
 
 [[gnu::always_inline]] constexpr uint32_t offset(uint32_t address) {
-    return (address & 0x0FFFFFFF) + ((address >> 28) & 1) * kGuestMem1Size;
+    uint32_t inside = address & 0x0FFFFFFF;
+    if (address & 0x10000000) {
+        inside += kGuestMem1Size;
+    }
+    return inside;
 }
 
 constexpr uint32_t kIoSize = 0x40000;
@@ -67,7 +71,14 @@ WP_MEMORY_INLINE uint8_t* host(uint32_t address) {
 }
 
 WP_MEMORY_INLINE uint8_t rd8(uint32_t address) {
+#ifdef WP_3DS
+    if (__builtin_expect(slow_address(address), 0)) {
+        return *host(address);
+    }
+    return g_memory[offset(address)];
+#else
     return *host(address);
+#endif
 }
 
 WP_MEMORY_INLINE uint16_t rd16(uint32_t address) {

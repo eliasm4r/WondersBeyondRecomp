@@ -8,6 +8,9 @@
 #elif defined(WP_SDL_PLATFORM)
 #include <SDL3/SDL.h>
 #endif
+#ifdef WP_3DS
+#include <3ds.h>
+#endif
 
 #include <algorithm>
 #include <chrono>
@@ -384,9 +387,91 @@ void output_thread() {
     log::write("output", "SDL audio driver %s", SDL_GetCurrentAudioDriver());
 }
 #else
+#ifdef WP_3DS
+constexpr int kWaveBuffers = 4;
+constexpr size_t kWaveFrames = 1024;
+
+bool ndsp_output() {
+    if (R_FAILED(ndspInit())) {
+        log::write("output", "NDSP could not start (sdmc:/3ds/dspfirm.cdc missing?), no sound");
+        return false;
+    }
+    auto* samples = static_cast<int16_t*>(linearAlloc(kWaveBuffers * kWaveFrames * 2 * sizeof(int16_t)));
+    if (!samples) {
+        ndspExit();
+        return false;
+    }
+    ndspSetOutputMode(NDSP_OUTPUT_STEREO);
+    ndspChnReset(0);
+    ndspChnSetInterp(0, NDSP_INTERP_LINEAR);
+    ndspChnSetRate(0, static_cast<float>(g_source_rate));
+    ndspChnSetFormat(0, NDSP_FORMAT_STEREO_PCM16);
+    ndspWaveBuf waves[kWaveBuffers] = {};
+    for (int i = 0; i < kWaveBuffers; i++) {
+        waves[i].data_pcm16 = samples + i * kWaveFrames * 2;
+        waves[i].nsamples = kWaveFrames;
+        waves[i].status = NDSP_WBUF_DONE;
+    }
+    log::write("output", "NDSP sound at %u Hz", g_source_rate);
+    uint32_t rate = g_source_rate;
+    uint32_t played = 0;
+    uint32_t missing = 0;
+    Clock::time_point since = Clock::now();
+    while (true) {
+        if (rate != g_source_rate) {
+            rate = g_source_rate;
+            ndspChnSetRate(0, static_cast<float>(rate));
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_queue_mutex);
+            size_t limit = static_cast<size_t>(kMaxLatency * rate);
+            if (g_queue.size() > limit) {
+                g_queue.erase(g_queue.begin(), g_queue.begin() + static_cast<std::ptrdiff_t>(g_queue.size() - limit));
+            }
+        }
+        if (Clock::now() - since > std::chrono::seconds(10)) {
+            log::write("output", "NDSP: %u of %u samples missing in 10 s", missing, played * static_cast<unsigned>(kWaveFrames));
+            played = 0;
+            missing = 0;
+            since = Clock::now();
+        }
+        for (ndspWaveBuf& wave : waves) {
+            if (wave.status != NDSP_WBUF_DONE && wave.status != NDSP_WBUF_FREE) {
+                continue;
+            }
+            bool quiet = muted();
+            {
+                std::lock_guard<std::mutex> lock(g_queue_mutex);
+                for (size_t i = 0; i < kWaveFrames; i++) {
+                    Frame frame{0.0f, 0.0f};
+                    if (!g_queue.empty()) {
+                        frame = g_queue.front();
+                        g_queue.pop_front();
+                    } else {
+                        missing++;
+                    }
+                    if (quiet) {
+                        frame = {0.0f, 0.0f};
+                    }
+                    wave.data_pcm16[i * 2] = static_cast<int16_t>(std::clamp(frame.left, -1.0f, 1.0f) * 32767.0f);
+                    wave.data_pcm16[i * 2 + 1] = static_cast<int16_t>(std::clamp(frame.right, -1.0f, 1.0f) * 32767.0f);
+                }
+            }
+            DSP_FlushDataCache(wave.data_pcm16, kWaveFrames * 2 * sizeof(int16_t));
+            ndspChnWaveBufAdd(0, &wave);
+            played++;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+}
+#endif
+
 void output_thread() {
 #ifdef WP_3DS
     put_ahead_of_game();
+    if (ndsp_output()) {
+        return;
+    }
 #endif
     Clock::time_point last = Clock::now();
     double owed = 0.0;

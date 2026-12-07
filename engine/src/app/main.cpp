@@ -343,6 +343,18 @@ int run(int argc, char** argv) {
     return 0;
 }
 
+#if defined(__ANDROID__) || defined(__3DS__)
+void load_env_overrides() {
+    std::ifstream overrides("game/env.txt");
+    for (std::string line; std::getline(overrides, line);) {
+        size_t equals = line.find('=');
+        if (equals != std::string::npos) {
+            setenv(line.substr(0, equals).c_str(), line.substr(equals + 1).c_str(), 1);
+        }
+    }
+}
+#endif
+
 #ifdef __ANDROID__
 void forward_output() {
     static int pipes[2];
@@ -379,13 +391,7 @@ bool enter_android_folder() {
     if (folder) {
         std::filesystem::current_path(folder, error);
     }
-    std::ifstream overrides("game/env.txt");
-    for (std::string line; std::getline(overrides, line);) {
-        size_t equals = line.find('=');
-        if (equals != std::string::npos) {
-            setenv(line.substr(0, equals).c_str(), line.substr(equals + 1).c_str(), 1);
-        }
-    }
+    load_env_overrides();
     std::string data = wp::game::description().data_directory;
     if (std::filesystem::is_regular_file(data + "/sys/main.dol", error)) {
         return true;
@@ -449,6 +455,9 @@ int main(int argc, char** argv) {
     if (const char* root = std::getenv("WP_ROOT")) {
         std::error_code error;
         std::filesystem::current_path(root, error);
+#ifdef __3DS__
+        load_env_overrides();
+#endif
     } else {
         enter_game_folder(argc > 0 ? argv[0] : "");
     }

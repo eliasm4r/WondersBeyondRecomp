@@ -27,6 +27,8 @@ AccessControlInfo:
     - DirectSdmc
     - DirectSdmcWrite
   IoAccessControl:
+  IORegisterMapping:
+    - 1ff00000-1ff7ffff
   MemoryType                    : Application
   SystemMode                    : 64MB
   SystemModeExt                 : 178MB

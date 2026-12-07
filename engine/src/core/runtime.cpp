@@ -244,8 +244,8 @@ void call(Cpu& c, uint32_t address) {
         uint32_t address = 0;
         void (*function)(Cpu&) = nullptr;
     };
-    static Cached cache[4096];
-    Cached& slot = cache[(address >> 2) & 4095];
+    static Cached cache[16384];
+    Cached& slot = cache[(address >> 2) & 16383];
     if (slot.address == address && slot.function) {
         slot.function(c);
         return;
