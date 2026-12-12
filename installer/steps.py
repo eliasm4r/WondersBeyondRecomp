@@ -416,11 +416,25 @@ class Install:
                 reason = str(error)
                 self.note(f"download attempt {attempt + 1}: {reason}")
         else:
-            raise Failure(self.texts["download_failed"].format(name=tool["name"], reason=reason))
+            if not self.system_download(tool["url"], partial):
+                raise Failure(self.texts["download_failed"].format(name=tool["name"], reason=reason))
+            move(1.0)
         if self.digest(partial) != tool["sha256"]:
             partial.unlink(missing_ok=True)
             raise Failure(self.texts["checksum"].format(name=tool["name"]))
         os.replace(partial, target)
+
+    def system_download(self, url, partial):
+        curl = shutil.which("curl")
+        if not curl:
+            return False
+        self.note("downloading with the system's curl instead")
+        result = subprocess.run([curl, "--location", "--fail", "--silent", "--show-error", "--retry", "2", "--user-agent", "WondersBeyondRecomp-Setup", "--output",
+                                 str(partial), url], capture_output=True, text=True, creationflags=0 if UNIX else HIDDEN)
+        if result.returncode != 0:
+            self.note(f"curl failed with code {result.returncode}: {result.stderr.strip()}")
+            return False
+        return partial.is_file()
 
     def unpack(self, tool):
         archive = self.root / "downloads" / tool["file"]
