@@ -407,10 +407,54 @@ bool polar_split(const Row* m, float (&q)[4], float (&stretch)[3][3]) {
 
 constexpr float kLargestBoneTurn = 1.6f;
 
-bool blend_turn(Row* out, const Row* a, const Row* b, float t) {
-    float qa[4], qb[4], sa[3][3], sb[3][3];
-    if (!polar_split(a, qa, sa) || !polar_split(b, qb, sb)) {
-        return false;
+struct TurnSplit {
+    std::array<Row, 3> a{};
+    std::array<Row, 3> b{};
+    bool ok = false;
+    float qa[4] = {};
+    float qb[4] = {};
+    float sa[3][3] = {};
+    float sb[3][3] = {};
+    float sign = 1.0f;
+    float angle = 0.0f;
+    float inverse_sin = 0.0f;
+};
+
+uint64_t rows_key(const Row* a, const Row* b) {
+    uint64_t key = 1469598103934665603ull;
+    for (const Row* rows : {a, b}) {
+        for (int i = 0; i < 3; i++) {
+            uint32_t bits[4];
+            std::memcpy(bits, rows[i].data(), sizeof bits);
+            for (uint32_t word : bits) {
+                key = (key ^ word) * 1099511628211ull;
+            }
+        }
+    }
+    return key;
+}
+
+bool same_rows(const std::array<Row, 3>& kept, const Row* rows) {
+    return std::memcmp(kept.data(), rows, sizeof kept) == 0;
+}
+
+const TurnSplit& turn_split(const Row* a, const Row* b) {
+    static std::unordered_map<uint64_t, TurnSplit> splits;
+    static uint64_t splits_frame = ~0ull;
+    if (splits_frame != g_frame) {
+        splits_frame = g_frame;
+        splits.clear();
+    }
+    auto [found, added] = splits.try_emplace(rows_key(a, b));
+    TurnSplit& split = found->second;
+    if (!added && same_rows(split.a, a) && same_rows(split.b, b)) {
+        return split;
+    }
+    split = TurnSplit{};
+    std::memcpy(split.a.data(), a, sizeof split.a);
+    std::memcpy(split.b.data(), b, sizeof split.b);
+    if (!polar_split(a, split.qa, split.sa) || !polar_split(b, split.qb, split.sb)) {
+        return split;
     }
     float step = 0.0f;
     float length = 0.0f;
@@ -419,23 +463,38 @@ bool blend_turn(Row* out, const Row* a, const Row* b, float t) {
         length += b[i][3] * b[i][3];
     }
     if (std::sqrt(step) > 0.5f * std::sqrt(length) + 200.0f) {
-        return false;
+        return split;
     }
-    float dot = qa[0] * qb[0] + qa[1] * qb[1] + qa[2] * qb[2] + qa[3] * qb[3];
-    float sign = dot < 0.0f ? -1.0f : 1.0f;
-    float angle = std::acos(std::min(1.0f, std::fabs(dot)));
-    if (2 * angle > kLargestBoneTurn) {
+    float dot = split.qa[0] * split.qb[0] + split.qa[1] * split.qb[1] + split.qa[2] * split.qb[2] + split.qa[3] * split.qb[3];
+    split.sign = dot < 0.0f ? -1.0f : 1.0f;
+    split.angle = std::acos(std::min(1.0f, std::fabs(dot)));
+    if (2 * split.angle > kLargestBoneTurn) {
+        return split;
+    }
+    split.inverse_sin = split.angle > 1e-4f ? 1.0f / std::sin(split.angle) : 0.0f;
+    split.ok = true;
+    return split;
+}
+
+float small_sin(float x) {
+    float x2 = x * x;
+    return x * (1.0f - x2 / 6.0f * (1.0f - x2 / 20.0f * (1.0f - x2 / 42.0f * (1.0f - x2 / 72.0f))));
+}
+
+bool blend_turn(Row* out, const Row* a, const Row* b, float t) {
+    const TurnSplit& split = turn_split(a, b);
+    if (!split.ok) {
         return false;
     }
     float wa = 1.0f - t;
     float wb = t;
-    if (angle > 1e-4f) {
-        wa = std::sin((1.0f - t) * angle) / std::sin(angle);
-        wb = std::sin(t * angle) / std::sin(angle);
+    if (split.angle > 1e-4f) {
+        wa = small_sin((1.0f - t) * split.angle) * split.inverse_sin;
+        wb = small_sin(t * split.angle) * split.inverse_sin;
     }
     float q[4];
     for (int i = 0; i < 4; i++) {
-        q[i] = wa * qa[i] + wb * sign * qb[i];
+        q[i] = wa * split.qa[i] + wb * split.sign * split.qb[i];
     }
     float w = q[0], x = q[1], y = q[2], z = q[3];
     float r[3][3] = {{1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y)},
@@ -444,7 +503,7 @@ bool blend_turn(Row* out, const Row* a, const Row* b, float t) {
     float stretch[3][3];
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
-            stretch[i][j] = sa[i][j] + (sb[i][j] - sa[i][j]) * t;
+            stretch[i][j] = split.sa[i][j] + (split.sb[i][j] - split.sa[i][j]) * t;
         }
     }
     for (int i = 0; i < 3; i++) {
