@@ -3564,6 +3564,9 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     BatchState swapped;
     BatchState blended;
     for (size_t c = 0; c < g_record.commands.size(); c++) {
+        if ((c & 7) == 0) {
+            service_deferred();
+        }
         const RecordedCommand& command = g_record.commands[c];
         switch (command.kind) {
         case RecordedCommand::kBatch:
