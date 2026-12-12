@@ -6,6 +6,7 @@ import platform
 import plistlib
 import re
 import shutil
+import ssl
 import subprocess
 import sys
 import threading
@@ -75,6 +76,8 @@ if LINUX:
     ]
 
 UNIX = MAC or LINUX
+SDL_DOWNLOAD = {"name": "SDL 3.4.16", "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-mingw.tar.gz",
+                "sha256": "c7ef65bd72eabac6e5b535411dbd8d5824d0aab24fd62ff8812666b336f18a9c", "file": "sdl3.tar.gz", "megabytes": 4}
 SDL_BUNDLE = Path("installer") / "sdl3"
 VULKAN_BUNDLE = Path("installer") / "vulkan"
 HIDDEN = 0x08000000
@@ -282,7 +285,7 @@ class Install:
             steps.append((t["step_verify"], 4, self.verify_disc))
             steps.append((t["step_extract"], 4, self.extract_disc))
         steps.append((t["step_verify"], 0.2, self.identify_disc))
-        steps.append((t["step_sdl"], 1, lambda move: self.run([self.python, "tools/fetch_sdl.py"])))
+        steps.append((t["step_sdl"], 1, self.fetch_sdl))
         steps.append((t["step_code"], 8, lambda move: self.run([self.python, "recompiler/recomp.py"])))
         steps.append((t["step_sound"], 1, lambda move: self.run([self.python, "recompiler/dsp/recomp_dsp.py"])))
         steps.append((t["step_configure"], 1, self.configure))
@@ -401,36 +404,53 @@ class Install:
         reason = ""
         for attempt in range(3):
             try:
-                request = urllib.request.Request(tool["url"], headers={"User-Agent": "WondersBeyondRecomp-Setup"})
-                with urllib.request.urlopen(request, timeout=30) as response, open(partial, "wb") as file:
-                    size = int(response.headers.get("Content-Length") or tool["megabytes"] << 20)
-                    received = 0
-                    while block := response.read(1 << 16):
-                        if self.stop.is_set():
-                            raise Stopped()
-                        file.write(block)
-                        received += len(block)
-                        move(received / size)
+                self.fetch(tool, partial, move, None)
                 break
             except OSError as error:
                 reason = str(error)
                 self.note(f"download attempt {attempt + 1}: {reason}")
         else:
-            if not self.system_download(tool["url"], partial):
-                raise Failure(self.texts["download_failed"].format(name=tool["name"], reason=reason))
-            move(1.0)
+            if self.system_download(tool["url"], partial):
+                move(1.0)
+            else:
+                try:
+                    self.note("downloading without checking the certificate, the checksum still guards the file")
+                    self.fetch(tool, partial, move, ssl._create_unverified_context())
+                except OSError as error:
+                    self.note(f"last download attempt: {error}")
+                    raise Failure(self.texts["download_failed"].format(name=tool["name"], reason=reason))
         if self.digest(partial) != tool["sha256"]:
             partial.unlink(missing_ok=True)
             raise Failure(self.texts["checksum"].format(name=tool["name"]))
         os.replace(partial, target)
+
+    def fetch(self, tool, partial, move, context):
+        request = urllib.request.Request(tool["url"], headers={"User-Agent": "WondersBeyondRecomp-Setup"})
+        with urllib.request.urlopen(request, timeout=30, context=context) as response, open(partial, "wb") as file:
+            size = int(response.headers.get("Content-Length") or tool["megabytes"] << 20)
+            received = 0
+            while block := response.read(1 << 16):
+                if self.stop.is_set():
+                    raise Stopped()
+                file.write(block)
+                received += len(block)
+                move(received / size)
+
+    def fetch_sdl(self, move):
+        arguments = [self.python, "tools/fetch_sdl.py"]
+        if not UNIX:
+            self.download(SDL_DOWNLOAD, move)
+            arguments += ["--archive", str(self.root / "downloads" / SDL_DOWNLOAD["file"])]
+        self.run(arguments)
 
     def system_download(self, url, partial):
         curl = shutil.which("curl")
         if not curl:
             return False
         self.note("downloading with the system's curl instead")
-        result = subprocess.run([curl, "--location", "--fail", "--silent", "--show-error", "--retry", "2", "--user-agent", "WondersBeyondRecomp-Setup", "--output",
-                                 str(partial), url], capture_output=True, text=True, creationflags=0 if UNIX else HIDDEN)
+        options = [] if UNIX else ["--ssl-no-revoke"]
+        result = subprocess.run([curl, "--location", "--fail", "--silent", "--show-error", "--retry", "2", "--user-agent", "WondersBeyondRecomp-Setup"] + options +
+                                ["--output", str(partial), url], capture_output=True, text=True, creationflags=0 if UNIX else HIDDEN)
         if result.returncode != 0:
             self.note(f"curl failed with code {result.returncode}: {result.stderr.strip()}")
             return False
