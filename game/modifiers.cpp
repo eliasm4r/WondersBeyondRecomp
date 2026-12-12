@@ -215,10 +215,7 @@ void report_ended_sounds(Cpu& c) {
     c.ctr = saved.ctr;
 }
 
-uint32_t screen_camera(Cpu& c) {
-    if (!online::running()) {
-        return 0;
-    }
+uint32_t find_screen_camera(Cpu& c) {
     Cpu saved = c;
     uint32_t stack = c.r[1];
     c.r[1] = stack - kMoveFrame;
@@ -249,6 +246,10 @@ uint32_t screen_camera(Cpu& c) {
         }
     }
     return 0;
+}
+
+uint32_t screen_camera(Cpu& c) {
+    return online::running() ? find_screen_camera(c) : 0;
 }
 
 uint32_t save_data(Cpu& c) {
@@ -332,6 +333,10 @@ void chase_step(Cpu& c, HleFunction original) {
 
 void note_field_camera(uint32_t camera) {
     g_field_camera = camera;
+}
+
+uint32_t shown_camera(Cpu& c) {
+    return find_screen_camera(c);
 }
 
 void player_move(Cpu& c, HleFunction original) {

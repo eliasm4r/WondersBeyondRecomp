@@ -10,6 +10,7 @@ void modifiers_frame(Cpu& c, bool park);
 void kinetic_energy_update(Cpu& c, HleFunction original);
 void chase_step(Cpu& c, HleFunction original);
 void note_field_camera(uint32_t camera);
+uint32_t shown_camera(Cpu& c);
 void player_move(Cpu& c, HleFunction original);
 void motion_start(Cpu& c, HleFunction original);
 void sound_play(Cpu& c, HleFunction original);

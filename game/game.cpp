@@ -510,6 +510,13 @@ void field_camera(Cpu& c, HleFunction original) {
     float stick_x = 0.0f;
     float stick_y = 0.0f;
     gamepad::camera_stick(stick_x, stick_y);
+    uint32_t shown = shown_camera(c);
+    if (shown != 0 && shown != camera) {
+        mouse_x = 0.0f;
+        mouse_y = 0.0f;
+        stick_x = 0.0f;
+        stick_y = 0.0f;
+    }
     free_camera::Turn turn = free_camera::turn(mouse_x, mouse_y, stick_x, stick_y, seconds, settings);
     float out[3];
     orbit.update(offset, our_target, turn, recenter, seconds, out);
