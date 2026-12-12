@@ -3,10 +3,14 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
+#include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "wp/disc_textures.h"
@@ -134,6 +138,7 @@ bool mount(const std::string& extracted_directory) {
     return true;
 }
 
+std::mutex g_watch_mutex;
 std::string g_watched_part;
 std::atomic<int64_t> g_watched_read{INT64_MIN / 2};
 
@@ -142,8 +147,11 @@ int64_t now_nanoseconds() {
 }
 
 double seconds_since_read(const char* path_part) {
-    if (g_watched_part != path_part) {
-        g_watched_part = path_part;
+    {
+        std::lock_guard<std::mutex> lock(g_watch_mutex);
+        if (g_watched_part != path_part) {
+            g_watched_part = path_part;
+        }
     }
     return static_cast<double>(now_nanoseconds() - g_watched_read.load()) * 1e-9;
 }
@@ -300,10 +308,29 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
             std::lock_guard<std::mutex> lock(g_message_mutex);
             g_message_path = it->path;
         }
-        if (!g_watched_part.empty() && it->path.find(g_watched_part) != std::string::npos) {
-            g_watched_read = now_nanoseconds();
+        {
+            std::lock_guard<std::mutex> lock(g_watch_mutex);
+            if (!g_watched_part.empty() && it->path.find(g_watched_part) != std::string::npos) {
+                g_watched_read = now_nanoseconds();
+            }
         }
-        std::FILE* file = std::fopen(it->path.c_str(), "rb");
+        constexpr size_t kMostOpenFiles = 64;
+        static std::mutex open_mutex;
+        static std::map<std::string, std::FILE*> open_files;
+        std::lock_guard<std::mutex> open_lock(open_mutex);
+        auto open = open_files.find(it->path);
+        if (open == open_files.end()) {
+            if (open_files.size() >= kMostOpenFiles) {
+                for (auto& [path, handle] : open_files) {
+                    if (handle) {
+                        std::fclose(handle);
+                    }
+                }
+                open_files.clear();
+            }
+            open = open_files.emplace(it->path, std::fopen(it->path.c_str(), "rb")).first;
+        }
+        std::FILE* file = open->second;
         if (logging) {
             std::fprintf(stderr, "disc read %llx+%x -> %08x from %s%s\n", static_cast<unsigned long long>(offset), length,
                          destination, it->path.c_str(), file ? "" : " (missing)");
@@ -311,11 +338,71 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         if (file) {
             std::fseek(file, static_cast<long>(start - it->offset), SEEK_SET);
             std::fread(output + (start - offset), 1, static_cast<size_t>(stop - start), file);
-            std::fclose(file);
         }
         double spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         log::write("disc", "read %u bytes from %s%s in %.2f ms", static_cast<uint32_t>(stop - start), it->path.c_str(), file ? "" : " (missing)", spent);
     }
+}
+
+namespace {
+
+struct ReadJob {
+    uint32_t request;
+    uint64_t offset;
+    uint32_t length;
+    uint32_t destination;
+};
+
+std::mutex g_reader_mutex;
+std::condition_variable g_reader_wake;
+std::condition_variable g_reader_done;
+std::deque<ReadJob> g_read_jobs;
+std::deque<uint32_t> g_finished_reads;
+
+void reader_thread() {
+    for (;;) {
+        ReadJob job;
+        {
+            std::unique_lock<std::mutex> lock(g_reader_mutex);
+            g_reader_wake.wait(lock, [] { return !g_read_jobs.empty(); });
+            job = g_read_jobs.front();
+        }
+        read(job.offset, job.length, job.destination);
+        {
+            std::lock_guard<std::mutex> lock(g_reader_mutex);
+            g_read_jobs.pop_front();
+            g_finished_reads.push_back(job.request);
+        }
+        g_reader_done.notify_all();
+    }
+}
+
+}
+
+bool read_for(uint32_t request, uint64_t offset, uint32_t length, uint32_t destination) {
+    constexpr auto kLongestWait = std::chrono::milliseconds(4);
+    static std::once_flag started;
+    std::call_once(started, [] { std::thread(reader_thread).detach(); });
+    std::unique_lock<std::mutex> lock(g_reader_mutex);
+    g_read_jobs.push_back({request, offset, length, destination});
+    g_reader_wake.notify_one();
+    auto mine = [request] { return std::find(g_finished_reads.begin(), g_finished_reads.end(), request) != g_finished_reads.end(); };
+    if (g_reader_done.wait_for(lock, kLongestWait, mine)) {
+        g_finished_reads.erase(std::find(g_finished_reads.begin(), g_finished_reads.end(), request));
+        return true;
+    }
+    log::write("disc", "read still running after %lld ms, the game goes on meanwhile", static_cast<long long>(kLongestWait.count()));
+    return false;
+}
+
+bool take_finished_read(uint32_t& request) {
+    std::lock_guard<std::mutex> lock(g_reader_mutex);
+    if (g_finished_reads.empty()) {
+        return false;
+    }
+    request = g_finished_reads.front();
+    g_finished_reads.pop_front();
+    return true;
 }
 
 }

@@ -340,6 +340,8 @@ bool take_completion(uint32_t& request, int32_t& result) {
         request = g_completions.front().first;
         result = g_completions.front().second;
         g_completions.pop_front();
+    } else if (disc::take_finished_read(request)) {
+        result = kDiSuccess;
     } else if (!bluetooth::take_completion(request, result)) {
         return false;
     }
@@ -427,6 +429,14 @@ int32_t send(uint32_t request, uint64_t& ticks) {
             wr32(rd32(g_event_hook + 24), 0);
             g_completions.emplace_back(g_event_hook, 0);
             g_event_hook = 0;
+            break;
+        }
+        if (device != g_devices.end() && device->second.path == "/dev/di" && rd32(request + 12) == kDiRead) {
+            uint32_t input = rd32(request + 16);
+            if (!disc::read_for(request, static_cast<uint64_t>(rd32(input + 8)) << 2, rd32(input + 4), rd32(request + 24))) {
+                return kDeferred;
+            }
+            result = kDiSuccess;
             break;
         }
         result = file_system ? fs_command(rd32(request + 12), rd32(request + 16), rd32(request + 24), ticks)
