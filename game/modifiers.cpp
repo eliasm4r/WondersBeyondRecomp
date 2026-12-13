@@ -6,6 +6,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <cstring>
 #include <string>
@@ -25,6 +26,10 @@ namespace {
 constexpr uint32_t kGlobalManagerGet = 0x80074c10;
 constexpr uint32_t kSaveData = 0x48;
 constexpr uint32_t kSaveBerries = 0x1474;
+constexpr uint32_t kSaveHero = 0x14a9;
+constexpr uint32_t kSaveChapter = 0;
+constexpr uint16_t kFirstChapter = 1000;
+constexpr const char* kHeroNames[] = {"pikachu", "oshawott", "snivy", "tepig"};
 constexpr int32_t kMaxBerries = 99999;
 constexpr uint32_t kTopSpeed = 0x30;
 constexpr std::array<uint32_t, 5> kSpeedFields = {0x28, 0x2c, 0x30, 0x38, 0x3c};
@@ -318,8 +323,47 @@ uint32_t save_data(Cpu& c) {
     return manager ? rd32(manager + kSaveData) : 0;
 }
 
+void start_online_once() {
+    static const bool started = (online::start_from_environment(), true);
+    (void)started;
+}
+
+void force_hero(Cpu& c) {
+    uint32_t data = save_data(c);
+    if (!data || rd16(data + kSaveChapter) < kFirstChapter) {
+        return;
+    }
+    start_online_once();
+    std::string chosen = settings::text("online.hero", "WP_ONLINE_HERO");
+    int wanted = -1;
+    for (int i = 0; i < static_cast<int>(std::size(kHeroNames)); i++) {
+        if (chosen == kHeroNames[i]) {
+            wanted = i;
+        }
+    }
+    std::string kept = settings::text("online.saved_hero", nullptr);
+    uint8_t now = rd8(data + kSaveHero);
+    if (online::running() && wanted >= 0) {
+        if (kept.empty()) {
+            settings::store("online.saved_hero", std::to_string(now));
+        }
+        if (now != wanted) {
+            wr8(data + kSaveHero, static_cast<uint8_t>(wanted));
+            log::write("online", "playing %s instead of hero %u from the save", kHeroNames[wanted], now);
+        }
+    } else if (!kept.empty()) {
+        uint8_t saved = static_cast<uint8_t>(std::atoi(kept.c_str()));
+        wr8(data + kSaveHero, saved);
+        settings::store("online.saved_hero", "");
+        log::write("online", "back to hero %u from the save", saved);
+    }
+}
+
 void modifiers_frame(Cpu& c, bool park) {
     g_in_park = park;
+    if (!park) {
+        force_hero(c);
+    }
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
@@ -413,8 +457,7 @@ void player_move(Cpu& c, HleFunction original) {
     g_player = player;
     g_frames_since_move = 0;
     uint32_t now = body + kBodyPosition;
-    static const bool from_environment = (online::start_from_environment(), true);
-    (void)from_environment;
+    start_online_once();
     static uint32_t last_followed = 0;
     if (online::running() && !puppets_owns(rd32(player + kPlayerAccessor))) {
         float distance = 0.0f;

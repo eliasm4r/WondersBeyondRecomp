@@ -298,6 +298,7 @@ constexpr const char* kOnlinePlayers = "online.players";
 constexpr const char* kOnlineNames = "online.names";
 constexpr const char* kOnlineVolume = "online.volume";
 constexpr const char* kOnlineColor = "online.color";
+constexpr const char* kOnlineHero = "online.hero";
 constexpr size_t kNameLength = 12;
 constexpr size_t kAddressLength = 15;
 
@@ -336,6 +337,7 @@ std::vector<std::string> online_keys() {
         keys.insert(keys.end(), {kOnlineName, kOnlineAddress, kOnlineHost, kOnlineJoin});
     }
     keys.push_back(kOnlineColor);
+    keys.push_back(kOnlineHero);
     keys.push_back(kOnlineNames);
     keys.push_back(kOnlineVolume);
     return keys;
@@ -769,6 +771,9 @@ std::vector<std::string> choices(const std::string& key) {
     if (key == "online.color") {
         return std::vector<std::string>(std::begin(online::kColorNames), std::end(online::kColorNames));
     }
+    if (key == kOnlineHero) {
+        return {"save", "pikachu", "oshawott", "snivy", "tepig"};
+    }
     if (key == kDevice) {
         return std::vector<std::string>(std::begin(kDeviceNames), std::end(kDeviceNames));
     }
@@ -837,8 +842,8 @@ std::string shown_value(const std::string& key, const std::string& value) {
     if (key == "game.text_speed") {
         return value == "1" ? ui::label("menu.text_speed.original") : value == "0" ? ui::label("menu.text_speed.instant") : value + "x";
     }
-    if (key == "overlay.level" || key == "overlay.corner" || key == kDevice || key == "online.color") {
-        std::string prefix = key == "overlay.level" ? "menu.level." : key == "overlay.corner" ? "menu.corner." : key == "online.color" ? "menu.color." : "menu.device.";
+    if (key == "overlay.level" || key == "overlay.corner" || key == kDevice || key == "online.color" || key == kOnlineHero) {
+        std::string prefix = key == "overlay.level" ? "menu.level." : key == "overlay.corner" ? "menu.corner." : key == "online.color" ? "menu.color." : key == kOnlineHero ? "menu.hero." : "menu.device.";
         return ui::label((prefix + value).c_str());
     }
     if (key == kPlayTime) {

@@ -346,6 +346,18 @@
       "defaults": { "online/color": "auto" }
     },
     {
+      "id": "online_hero", "label": "Your Pokémon",
+      "help": "Multiplayer: the Pokémon you play online, loaded at each zone change, even one the story has not unlocked yet. Saved hero keeps the one from your save.",
+      "choices": [
+        { "label": "Saved hero", "set": { "online/hero": "save" } },
+        { "label": "Pikachu", "set": { "online/hero": "pikachu" } },
+        { "label": "Oshawott", "set": { "online/hero": "oshawott" } },
+        { "label": "Snivy", "set": { "online/hero": "snivy" } },
+        { "label": "Tepig", "set": { "online/hero": "tepig" } }
+      ],
+      "defaults": { "online/hero": "save" }
+    },
+    {
       "id": "online_volume", "label": "Other players' volume",
       "help": "Multiplayer: volume of the sounds made by the other players, in percent.",
       "slider": { "key": "online/volume", "min": 0, "max": 100, "step": 5, "format": "%d" },

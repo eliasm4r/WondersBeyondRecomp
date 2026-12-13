@@ -106,6 +106,8 @@ const Option kBaseOptions[] = {
     {"saves.backups", "5"},
     {"online.name", "Player"},
     {"online.color", "auto"},
+    {"online.hero", "save"},
+    {"online.saved_hero", ""},
     {"online.address", ""},
     {"online.names", "1"},
     {"online.volume", "100"},

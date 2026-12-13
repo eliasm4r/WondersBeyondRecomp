@@ -792,7 +792,7 @@ void test_online_menu() {
     wp::options::Menu menu;
     menu.set_open(true);
     menu.select_tab(8);
-    CHECK((wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.name", "online.address", "online.host", "online.join", "online.color", "online.names", "online.volume"}));
+    CHECK((wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.name", "online.address", "online.host", "online.join", "online.color", "online.hero", "online.names", "online.volume"}));
     menu.select(1);
     menu.handle(wp::options::Action::Accept);
     CHECK(wp::options::code_entry_open() && wp::options::take_keyboard_request());
@@ -831,7 +831,7 @@ void test_online_menu() {
     wp::options::take_keyboard_request();
     CHECK(wp::online::clean_code("k7-pol") == "K7P01" && !wp::online::valid_code("K7P01") && wp::online::valid_code("K7P01Z"));
     CHECK(wp::online::host("Host", 0, false));
-    CHECK(wp::online::running() && (wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.local", "online.players", "online.leave", "online.color", "online.names", "online.volume"}));
+    CHECK(wp::online::running() && (wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.local", "online.players", "online.leave", "online.color", "online.hero", "online.names", "online.volume"}));
     wp::online::leave();
     CHECK(!wp::online::running() && wp::online::state() == wp::online::State::Off);
     CHECK(!wp::online::join("nope", "Guest", 1) && wp::online::state() == wp::online::State::Failed);
