@@ -35,6 +35,8 @@ constexpr uint32_t kEndScene = 0x802076a0;
 constexpr uint32_t kAddSceneParameter = 0x80207730;
 constexpr uint32_t kAttractionIdName = 0x8045394c;
 constexpr uint32_t kSaveField = 0x14a6;
+constexpr uint32_t kSaveHeroes = 0x14a8;
+constexpr uint8_t kAllHeroes = 0x0f;
 constexpr uint32_t kMovieName = 0x804b0360;
 constexpr uint32_t kNextSceneParameters = 0xac;
 
@@ -75,6 +77,7 @@ int g_test_request = 0;
 bool g_choosing_hero = false;
 bool g_hero_chosen = false;
 uint32_t g_field_before_choice = 0;
+uint8_t g_heroes_before_choice = 0;
 bool g_restoring_field = false;
 constexpr const char* kHeroSettings[] = {"pikachu", "oshawott", "snivy", "tepig"};
 uint64_t g_hud_step = 0;
@@ -115,6 +118,9 @@ void pick_scene(Cpu& c, HleFunction original) {
         scene = kScenePark;
         g_restoring_field = true;
         c.r[3] = kScenePark;
+        if (uint32_t data = save_data(c)) {
+            wr8(data + kSaveHeroes, g_heroes_before_choice);
+        }
         log::write("online", "hero chosen, back to the park");
     }
     if (scene != g_scene) {
@@ -217,6 +223,8 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         g_hero_chosen = true;
         g_choosing_hero = true;
         g_field_before_choice = rd16(save_data(c) + kSaveField);
+        g_heroes_before_choice = rd8(save_data(c) + kSaveHeroes);
+        wr8(save_data(c) + kSaveHeroes, kAllHeroes);
         g_test_request = 1;
     }
     int request = g_test_request;
