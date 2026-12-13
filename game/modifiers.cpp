@@ -34,6 +34,12 @@ constexpr uint32_t kPlayerBody = 0x9c;
 constexpr uint32_t kBodyPosition = 0x8;
 constexpr uint32_t kPlayerAccessor = 0xc;
 constexpr uint32_t kAccessorLife = 0x60;
+constexpr uint32_t kOtherLife = 0x64;
+constexpr float kHardSpeed = 1.25f;
+constexpr float kHardDamage = 1.5f;
+constexpr float kHardLife = 1.5f;
+constexpr int kFighterFrames = 1800;
+constexpr uint32_t kPastPointers = 0x81800000;
 constexpr uint32_t kMoveFrame = 0x20;
 constexpr float kLongestStep = 3.0f;
 constexpr uint32_t kCameraShownEye = 0x18;
@@ -124,6 +130,56 @@ struct ShownPlayer {
 };
 
 ShownPlayer g_shown;
+
+bool g_in_park = false;
+int g_park_frame = 0;
+
+bool hard_mode() {
+    static const settings::LiveFlag hard("game.hard_mode", "WP_HARD_MODE");
+    return hard();
+}
+
+int cheat(const settings::LiveNumber& value) {
+    return hard_mode() ? 100 : value();
+}
+
+struct Fighter {
+    uint32_t life = 0;
+    int frame = 0;
+};
+
+std::array<Fighter, 8> g_fighters;
+
+void note_fighter(uint32_t life) {
+    Fighter* slot = &g_fighters[0];
+    for (Fighter& entry : g_fighters) {
+        if (entry.life == life) {
+            slot = &entry;
+            break;
+        }
+        if (entry.frame < slot->frame) {
+            slot = &entry;
+        }
+    }
+    if (slot->life != life) {
+        log::write("cheats", "hard mode: life %08x is fighting", life);
+    }
+    slot->life = life;
+    slot->frame = g_park_frame;
+}
+
+bool fighting(uint32_t accessor) {
+    if (accessor < kFirstPointer || accessor >= kPastPointers) {
+        return false;
+    }
+    uint32_t life = rd32(accessor + kOtherLife);
+    for (const Fighter& entry : g_fighters) {
+        if (entry.life != 0 && entry.life == life && g_park_frame - entry.frame < kFighterFrames) {
+            return true;
+        }
+    }
+    return false;
+}
 
 struct Chased {
     uint32_t accessor = 0;
@@ -263,6 +319,8 @@ uint32_t save_data(Cpu& c) {
 }
 
 void modifiers_frame(Cpu& c, bool park) {
+    g_in_park = park;
+    g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
         g_sound_module = 0;
@@ -304,7 +362,7 @@ void modifiers_frame(Cpu& c, bool park) {
     if (change == 0) {
         return;
     }
-    int percent = change > 0 ? gained() : prices();
+    int percent = change > 0 ? cheat(gained) : cheat(prices);
     int32_t scaled = static_cast<int32_t>(static_cast<int64_t>(change) * percent / 100);
     last = std::clamp(last + scaled, 0, kMaxBerries);
     if (scaled != change) {
@@ -395,8 +453,8 @@ void player_move(Cpu& c, HleFunction original) {
             g_shown = {true, distance, place, {rdf32(turned), rdf32(turned + 4), rdf32(turned + 8)}, rd16(player + kPlayerCharacter)};
         }
     }
-    int run = speed();
-    int rise = jump();
+    int run = cheat(speed);
+    int rise = cheat(jump);
     uint32_t wanted = c.r[4];
     std::array<float, 3> step{};
     for (uint32_t i = 0; i < 3; i++) {
@@ -692,10 +750,17 @@ void life_damage(Cpu& c, HleFunction original) {
     static const settings::LiveNumber dealt("cheats.damage_dealt", "WP_CHEAT_DAMAGE_DEALT");
     static const settings::LiveNumber taken("cheats.damage_taken", "WP_CHEAT_DAMAGE_TAKEN");
     bool hurt = g_player && rd32(g_player) == kPlayerTable && rd32(rd32(g_player + kPlayerAccessor) + kAccessorLife) == c.r[3];
-    int percent = hurt ? taken() : dealt();
-    if (percent != 100 && percent >= 0) {
-        double damage = c.f[1];
-        c.f[1] = static_cast<float>(damage * percent / 100.0);
+    int percent = hurt ? cheat(taken) : cheat(dealt);
+    double damage = c.f[1];
+    double scale = percent >= 0 ? percent / 100.0 : 1.0;
+    if (hard_mode() && g_in_park) {
+        scale *= hurt ? kHardDamage : 1.0 / kHardLife;
+        if (!hurt) {
+            note_fighter(c.r[3]);
+        }
+    }
+    if (scale != 1.0) {
+        c.f[1] = static_cast<float>(damage * scale);
         log::write("cheats", "damage %s %g becomes %g", hurt ? "taken" : "dealt", damage, c.f[1]);
     }
     original(c);
@@ -703,13 +768,22 @@ void life_damage(Cpu& c, HleFunction original) {
 
 void kinetic_energy_update(Cpu& c, HleFunction original) {
     static const settings::LiveNumber speed("cheats.chase_speed", "WP_CHEAT_CHASE_SPEED");
-    int percent = speed();
+    int percent = cheat(speed);
     uint32_t energy = c.r[3];
-    if (percent == 100 || percent <= 0 || !chased(c.r[4])) {
+    bool chasing = chased(c.r[4]);
+    float k = chasing && percent > 0 ? percent / 100.0f : 1.0f;
+    if (hard_mode() && g_in_park && (chasing || fighting(c.r[4]))) {
+        k *= kHardSpeed;
+        static uint32_t last_sped = 0;
+        if (last_sped != c.r[4]) {
+            last_sped = c.r[4];
+            log::write("cheats", "hard mode: accessor %08x moves faster", c.r[4]);
+        }
+    }
+    if (k == 1.0f) {
         original(c);
         return;
     }
-    float k = percent / 100.0f;
     std::array<uint32_t, kSpeedFields.size()> saved{};
     for (size_t i = 0; i < kSpeedFields.size(); i++) {
         uint32_t field = energy + kSpeedFields[i];

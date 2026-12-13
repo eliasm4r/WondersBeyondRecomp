@@ -333,6 +333,13 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
   hooked, matched from the rival's USA address like the others). The player's life is its accessor's (+0xC, table
   `0x8044B0D8`) +0x60, as in the rival; any other life losing points was hit by the player. Not seen in a battle in
   headless runs (none in the test scripts): each scaled hit is logged under `cheats` to check it.
+- Hard mode (`game.hard_mode`): in the park scene only (not attractions or their lobby), damage to the player is
+  multiplied by 1.5 and damage to any other life divided by 1.5, and a Pokémon whose life was hit in the last 1800
+  park frames, or that is being chased, has its movement energy scaled by 1.25 like the chase cheat. A non-player
+  Pokémon's accessor (table `0x8044F330`) keeps its `LifeModuleImpl` (table `0x80445E40`) at +0x64, the player's at
+  +0x60 (found by scanning the movement update's r4). While it is on, every cheat reads as 100 % and does not lock
+  achievements. Headless: attacking in the plaza hit a breakable object (life 5, 5 became 3.33); no real battle was
+  reached, so the speed-up was not seen.
 - Fly camera (`keys.fly_camera`, F6): in the field camera hook, after the game's own update, the eye starts where the
   game's is and turns with the mouse (pitch within 1.5 rad); move keys go along the look, Space and C up and down, 20
   units a second (4 times with Shift; Pikachu is about 4 tall). The game's eye and target are put back before its next

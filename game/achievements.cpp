@@ -30,6 +30,10 @@ constexpr size_t kLoadedChanges = 64;
 constexpr int kNoCheat = 100;
 
 bool cheating() {
+    static const settings::LiveFlag hard("game.hard_mode", "WP_HARD_MODE");
+    if (hard()) {
+        return false;
+    }
     static const std::array<settings::LiveNumber, 7> cheats = {
         settings::LiveNumber("cheats.berries", "WP_CHEAT_BERRIES"),         settings::LiveNumber("cheats.prices", "WP_CHEAT_PRICES"),
         settings::LiveNumber("cheats.chase_speed", "WP_CHEAT_CHASE_SPEED"), settings::LiveNumber("cheats.damage_dealt", "WP_CHEAT_DAMAGE_DEALT"),
