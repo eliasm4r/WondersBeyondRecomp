@@ -903,7 +903,7 @@ constexpr uint32_t kPostureSlot = 0x40;
 constexpr uint32_t kPositionSlot = 0x54;
 constexpr uint32_t kHeroTable = 0x8044bb9c;
 constexpr float kFarObject = 100.0f;
-constexpr uint32_t kFarStride = 4;
+constexpr uint32_t kFarStride = 8;
 constexpr uint32_t kRecheckSteps = 64;
 
 struct TrackedObject {

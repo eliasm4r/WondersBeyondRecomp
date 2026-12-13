@@ -662,10 +662,11 @@ void write_movie_plane(CopyTexture& copy, const uint8_t* source, unsigned width,
     }
     uint8_t* out = static_cast<uint8_t*>(copy.tex.data);
     uint32_t tiles_per_row = across / 8;
-    for (uint32_t x = 0; x < width; x++) {
+    for (uint32_t x = 0; x < std::min<uint32_t>(width + 1, down); x++) {
         uint32_t row = down - 1 - x;
-        for (uint32_t y = 0; y < height; y++) {
-            out[((row / 8) * tiles_per_row + y / 8) * 64 + morton(y & 7, row & 7)] = source[y * stride + x];
+        uint32_t from_x = std::min<uint32_t>(x, width - 1);
+        for (uint32_t y = 0; y < std::min<uint32_t>(height + 1, across); y++) {
+            out[((row / 8) * tiles_per_row + y / 8) * 64 + morton(y & 7, row & 7)] = source[std::min<uint32_t>(y, height - 1) * stride + from_x];
         }
     }
     GSPGPU_FlushDataCache(copy.tex.data, copy.tex.size);
