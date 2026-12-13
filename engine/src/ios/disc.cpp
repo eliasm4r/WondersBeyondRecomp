@@ -275,6 +275,8 @@ std::string field_name(uint32_t field) {
     return found != g_names.end() ? found->second : "";
 }
 
+constexpr int kOpenFiles = 8;
+
 void read(uint64_t offset, uint32_t length, uint32_t destination) {
     static const bool logging = std::getenv("WP_LOG_DISC") != nullptr;
     uint8_t* output = host(destination);
@@ -303,18 +305,36 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         if (!g_watched_part.empty() && it->path.find(g_watched_part) != std::string::npos) {
             g_watched_read = now_nanoseconds();
         }
+        struct OpenFile {
+            std::string path;
+            std::FILE* file = nullptr;
+            uint64_t used = 0;
+        };
         static std::mutex open_mutex;
-        static std::string open_path;
-        static std::FILE* open_file = nullptr;
+        static OpenFile open_files[kOpenFiles];
+        static uint64_t clock = 0;
         std::lock_guard<std::mutex> open_lock(open_mutex);
-        if (open_path != it->path) {
-            if (open_file) {
-                std::fclose(open_file);
+        OpenFile* open = nullptr;
+        for (OpenFile& candidate : open_files) {
+            if (candidate.path == it->path) {
+                open = &candidate;
             }
-            open_file = std::fopen(it->path.c_str(), "rb");
-            open_path = it->path;
         }
-        std::FILE* file = open_file;
+        if (!open) {
+            open = &open_files[0];
+            for (OpenFile& candidate : open_files) {
+                if (candidate.used < open->used) {
+                    open = &candidate;
+                }
+            }
+            if (open->file) {
+                std::fclose(open->file);
+            }
+            open->file = std::fopen(it->path.c_str(), "rb");
+            open->path = it->path;
+        }
+        open->used = ++clock;
+        std::FILE* file = open->file;
         if (logging) {
             std::fprintf(stderr, "disc read %llx+%x -> %08x from %s%s\n", static_cast<unsigned long long>(offset), length,
                          destination, it->path.c_str(), file ? "" : " (missing)");
