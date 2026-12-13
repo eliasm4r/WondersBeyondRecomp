@@ -41,6 +41,13 @@ constexpr size_t kMemorySize = kPhysicalSize + kLockedCacheSize + kIoSize;
 
 extern uint8_t* g_memory;
 
+#ifdef WP_3DS
+constexpr uintptr_t kGuestBase = 0x0A000000;
+#define WP_GUEST_MEMORY (reinterpret_cast<uint8_t*>(::wp::kGuestBase))
+#else
+#define WP_GUEST_MEMORY (::wp::g_memory)
+#endif
+
 constexpr uint32_t kFifoAddress = 0xCC008000;
 
 namespace mmio {
@@ -60,14 +67,14 @@ constexpr uint32_t kSlowAddresses = 0xCC000000;
 
 WP_MEMORY_INLINE uint8_t* host(uint32_t address) {
     if ((address & 0xF0000000) == kLockedCacheBase) {
-        return g_memory + kPhysicalSize + (address & (kLockedCacheSize - 1));
+        return WP_GUEST_MEMORY + kPhysicalSize + (address & (kLockedCacheSize - 1));
     }
 #ifdef WP_3DS
     if (address >= kSlowAddresses && address < kLockedCacheBase) {
-        return g_memory + kPhysicalSize + kLockedCacheSize + (((address >> 23) & 3) << 16) + (address & 0xFFFF);
+        return WP_GUEST_MEMORY + kPhysicalSize + kLockedCacheSize + (((address >> 23) & 3) << 16) + (address & 0xFFFF);
     }
 #endif
-    return g_memory + offset(address);
+    return WP_GUEST_MEMORY + offset(address);
 }
 
 WP_MEMORY_INLINE uint8_t rd8(uint32_t address) {
@@ -75,7 +82,7 @@ WP_MEMORY_INLINE uint8_t rd8(uint32_t address) {
     if (__builtin_expect(slow_address(address), 0)) {
         return *host(address);
     }
-    return g_memory[offset(address)];
+    return WP_GUEST_MEMORY[offset(address)];
 #else
     return *host(address);
 #endif
@@ -86,7 +93,7 @@ WP_MEMORY_INLINE uint16_t rd16(uint32_t address) {
         return mmio::read16(address);
     }
     uint16_t value;
-    std::memcpy(&value, g_memory + offset(address), sizeof value);
+    std::memcpy(&value, WP_GUEST_MEMORY + offset(address), sizeof value);
     return __builtin_bswap16(value);
 }
 
@@ -95,7 +102,7 @@ WP_MEMORY_INLINE uint32_t rd32(uint32_t address) {
         return mmio::read32(address);
     }
     uint32_t value;
-    std::memcpy(&value, g_memory + offset(address), sizeof value);
+    std::memcpy(&value, WP_GUEST_MEMORY + offset(address), sizeof value);
     return __builtin_bswap32(value);
 }
 
@@ -122,7 +129,7 @@ WP_MEMORY_INLINE void wr8(uint32_t address, uint8_t value) {
         mmio::write8(address, value);
         return;
     }
-    g_memory[offset(address)] = value;
+    WP_GUEST_MEMORY[offset(address)] = value;
 }
 
 WP_MEMORY_INLINE void wr16(uint32_t address, uint16_t value) {
@@ -131,7 +138,7 @@ WP_MEMORY_INLINE void wr16(uint32_t address, uint16_t value) {
         return;
     }
     value = __builtin_bswap16(value);
-    std::memcpy(g_memory + offset(address), &value, sizeof value);
+    std::memcpy(WP_GUEST_MEMORY + offset(address), &value, sizeof value);
 }
 
 WP_MEMORY_INLINE void wr32(uint32_t address, uint32_t value) {
@@ -140,7 +147,7 @@ WP_MEMORY_INLINE void wr32(uint32_t address, uint32_t value) {
         return;
     }
     value = __builtin_bswap32(value);
-    std::memcpy(g_memory + offset(address), &value, sizeof value);
+    std::memcpy(WP_GUEST_MEMORY + offset(address), &value, sizeof value);
 }
 
 WP_MEMORY_INLINE void wr64(uint32_t address, uint64_t value) {
@@ -149,7 +156,7 @@ WP_MEMORY_INLINE void wr64(uint32_t address, uint64_t value) {
         return;
     }
     value = __builtin_bswap64(value);
-    std::memcpy(g_memory + offset(address), &value, sizeof value);
+    std::memcpy(WP_GUEST_MEMORY + offset(address), &value, sizeof value);
 }
 
 WP_MEMORY_INLINE void wr16_reversed(uint32_t address, uint16_t value) {

@@ -5,8 +5,10 @@
 #ifdef __3DS__
 #include <3ds.h>
 
+#include "wp/memory.h"
+
 extern "C" {
-u32 __ctru_linear_heap_size = 98u << 20;
+u32 __ctru_linear_heap_size = (98u << 20) - ((wp::kMemorySize + 0xFFFu) & ~0xFFFu);
 u32 __ctru_heap_size = 26u << 20;
 }
 #endif
@@ -263,7 +265,10 @@ int run(int argc, char** argv) {
                    static_cast<unsigned long>(osGetMemRegionSize(MEMREGION_APPLICATION) >> 10),
                    static_cast<unsigned long>(osGetMemRegionFree(MEMREGION_APPLICATION) >> 10), static_cast<unsigned long>(__ctru_heap_size >> 10),
                    static_cast<unsigned long>(linearSpaceFree() >> 10), static_cast<unsigned long>(wp::kMemorySize >> 10));
-    wp::g_memory = static_cast<uint8_t*>(linearMemAlign(wp::kMemorySize, 0x1000));
+    u32 guest = 0;
+    if (R_SUCCEEDED(svcControlMemory(&guest, wp::kGuestBase, 0, (wp::kMemorySize + 0xFFFu) & ~0xFFFu, MEMOP_ALLOC, static_cast<MemPerm>(MEMPERM_READ | MEMPERM_WRITE))) && guest == wp::kGuestBase) {
+        wp::g_memory = reinterpret_cast<uint8_t*>(guest);
+    }
     if (wp::g_memory) {
         std::memset(wp::g_memory, 0, wp::kMemorySize);
     }
