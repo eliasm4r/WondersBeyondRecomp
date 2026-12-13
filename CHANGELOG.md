@@ -10,6 +10,22 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.8.0-alpha · 2026-12-13
+
+### Added
+- **Hard mode** (F1 → Game, off by default): in park battles, chases and boss fights, Pokémon are 25% faster, take 1.5 times as many hits and deal 1.5 times the damage. Attractions are unchanged. Cheats do nothing while it is on, so achievements stay open.
+
+### Improved
+- **No more freezes and sound cuts on slow disks**: the game reads its files on a separate thread and keeps them open, so a slow drive or an antivirus scan no longer stops the game for a moment.
+- **240 fps in busy places**: the images drawn between frames cost about 40% less in scenes with many Pokémon, and they no longer hold the screen while they are drawn, so motion stays even.
+- **Smoother frame rate on NVIDIA cards** (beach and other busy scenes), and Windows no longer slows the game down to save power.
+
+### Fixed
+- **Button icons on the menus' button bar** (attraction screens and other menus): they now show your keys or controller buttons instead of the Wii Remote's.
+- **Free camera**: choosing your Pokémon no longer turns the park camera behind the screen.
+- **Online**: other players no longer dip into the ground for a moment.
+- **Setup**: downloads no longer fail on PCs where Python cannot check the site certificates.
+
 ## v0.7.0-alpha · 2026-12-05
 
 ### Added

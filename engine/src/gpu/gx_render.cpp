@@ -1467,9 +1467,9 @@ void open_shader_cache() {
                static_cast<unsigned>(g_shader_cache.code.size()), static_cast<unsigned>(g_shader_cache.variants.size()));
 }
 
-constexpr uint32_t kRunVertexBytes = 16u << 20;
-constexpr uint32_t kRunIndexBytes = 4u << 20;
-constexpr uint32_t kRunRowCapacity = 1u << 16;
+constexpr uint32_t kRunVertexBytes = 32u << 20;
+constexpr uint32_t kRunIndexBytes = 8u << 20;
+constexpr uint32_t kRunRowCapacity = 1u << 19;
 constexpr uint32_t kRunRowBatch = kRunRowCapacity / 2;
 
 bool create_run_pipeline() {
@@ -3564,6 +3564,9 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     BatchState swapped;
     BatchState blended;
     for (size_t c = 0; c < g_record.commands.size(); c++) {
+        if ((c & 7) == 0) {
+            service_deferred();
+        }
         const RecordedCommand& command = g_record.commands[c];
         switch (command.kind) {
         case RecordedCommand::kBatch:
@@ -3694,8 +3697,12 @@ void end_record() {
     if (g_recording) {
         g_vertex_cursor = kVertexCapacity;
         g_trimmed_cursor = kVertexBytes;
-        g_run_vertex_cursor = kRunVertexBytes;
-        g_run_index_cursor = kRunIndexBytes;
+        if (g_run_vertex_cursor > kRunVertexBytes / 2) {
+            g_run_vertex_cursor = kRunVertexBytes;
+        }
+        if (g_run_index_cursor > kRunIndexBytes / 2) {
+            g_run_index_cursor = kRunIndexBytes;
+        }
     }
     g_run_ring_recorded = false;
 }

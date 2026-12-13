@@ -179,6 +179,15 @@
       "defaults": { "game/button_icons": "1" }
     },
     {
+      "id": "hard_mode", "label": "Hard mode",
+      "help": "Pokémon in park battles, chases and boss fights are 25% faster, take 1.5 times as many hits and deal 1.5 times the damage. Attractions are unchanged. Cheats do nothing while it is on.",
+      "choices": [
+        { "label": "Off", "set": { "game/hard_mode": "0" } },
+        { "label": "On", "set": { "game/hard_mode": "1" } }
+      ],
+      "defaults": { "game/hard_mode": "0" }
+    },
+    {
       "id": "save_photos", "label": "Save photos as PNG",
       "help": "Each photo you save in the game is also written in full resolution to the photos folder next to the game.",
       "choices": [

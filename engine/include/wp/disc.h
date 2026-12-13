@@ -9,6 +9,8 @@ namespace wp::disc {
 
 bool mount(const std::string& extracted_directory);
 void read(uint64_t offset, uint32_t length, uint32_t destination);
+bool read_for(uint32_t request, uint64_t offset, uint32_t length, uint32_t destination);
+bool take_finished_read(uint32_t& request);
 // Seconds since the game last read a file whose path contains this text. The first call starts the watch.
 double seconds_since_read(const char* path_part);
 uint32_t field_in_path(const std::string& path);
