@@ -75,6 +75,7 @@ def build_memory_table():
 
 
 MEMORY = build_memory_table()
+RAM_BASES = (1, 2, 13)
 
 CR_LOGIC = {
     "crand": "{a} && {b}",
@@ -256,6 +257,8 @@ class Emitter:
 
     def memory(self, instr):
         kind, template, indexed, update = MEMORY[instr.mn]
+        if not indexed and instr.ra in RAM_BASES:
+            template = template.replace("wp::rd", "wp::ram_rd").replace("wp::wr", "wp::ram_wr")
         lines = [f"ea = {self.effective_address(instr, indexed)};"]
         if kind == "load":
             lines.append(f"{reg(instr.rt)} = {template.format(ea='ea')};")
@@ -499,13 +502,13 @@ class Emitter:
     def op_lmw(self, i):
         return [
             f"ea = {self.effective_address(i, False)};",
-            f"for (uint32_t k = {i.rd}; k < 32; k++) {{ c.r[k] = wp::rd32(ea); ea += 4; }}",
+            f"for (uint32_t k = {i.rd}; k < 32; k++) {{ c.r[k] = wp::{'ram_' if i.ra in RAM_BASES else ''}rd32(ea); ea += 4; }}",
         ]
 
     def op_stmw(self, i):
         return [
             f"ea = {self.effective_address(i, False)};",
-            f"for (uint32_t k = {i.rs}; k < 32; k++) {{ wp::wr32(ea, c.r[k]); ea += 4; }}",
+            f"for (uint32_t k = {i.rs}; k < 32; k++) {{ wp::{'ram_' if i.ra in RAM_BASES else ''}wr32(ea, c.r[k]); ea += 4; }}",
         ]
 
     def op_lwarx(self, i):

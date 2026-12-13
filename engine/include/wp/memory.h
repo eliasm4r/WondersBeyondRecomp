@@ -193,6 +193,51 @@ WP_MEMORY_INLINE void wrf64(uint32_t address, double value) {
     wr64(address, bits);
 }
 
+template <typename T>
+WP_MEMORY_INLINE T ram_load(uint32_t address) {
+    T value;
+    std::memcpy(&value, WP_GUEST_MEMORY + offset(address), sizeof value);
+    return value;
+}
+
+template <typename T>
+WP_MEMORY_INLINE void ram_store(uint32_t address, T value) {
+    std::memcpy(WP_GUEST_MEMORY + offset(address), &value, sizeof value);
+}
+
+WP_MEMORY_INLINE uint8_t ram_rd8(uint32_t address) { return ram_load<uint8_t>(address); }
+WP_MEMORY_INLINE uint16_t ram_rd16(uint32_t address) { return __builtin_bswap16(ram_load<uint16_t>(address)); }
+WP_MEMORY_INLINE uint32_t ram_rd32(uint32_t address) { return __builtin_bswap32(ram_load<uint32_t>(address)); }
+WP_MEMORY_INLINE void ram_wr8(uint32_t address, uint8_t value) { ram_store(address, value); }
+WP_MEMORY_INLINE void ram_wr16(uint32_t address, uint16_t value) { ram_store(address, __builtin_bswap16(value)); }
+WP_MEMORY_INLINE void ram_wr32(uint32_t address, uint32_t value) { ram_store(address, __builtin_bswap32(value)); }
+
+WP_MEMORY_INLINE float ram_rdf32(uint32_t address) {
+    uint32_t bits = ram_rd32(address);
+    float value;
+    std::memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+WP_MEMORY_INLINE double ram_rdf64(uint32_t address) {
+    uint64_t bits = __builtin_bswap64(ram_load<uint64_t>(address));
+    double value;
+    std::memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+WP_MEMORY_INLINE void ram_wrf32(uint32_t address, float value) {
+    uint32_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    ram_wr32(address, bits);
+}
+
+WP_MEMORY_INLINE void ram_wrf64(uint32_t address, double value) {
+    uint64_t bits;
+    std::memcpy(&bits, &value, sizeof bits);
+    ram_store(address, __builtin_bswap64(bits));
+}
+
 inline void dcbz(uint32_t address) {
     std::memset(host(address & ~31u), 0, 32);
 }
