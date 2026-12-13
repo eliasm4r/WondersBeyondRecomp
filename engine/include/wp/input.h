@@ -62,6 +62,7 @@ uint32_t keyboard_buttons(const keymap::Bindings& keys, const std::function<bool
 void upgrade_bindings();
 void set_blocked(bool blocked);
 void set_chat_blocked(bool blocked);
+void set_masked_buttons(uint32_t buttons);
 bool gamepad_in_use();
 uint32_t held(uint32_t channel);
 

@@ -40,6 +40,7 @@ std::atomic<bool> g_chat_blocked{false};
 std::atomic<bool> g_auto_confirm{false};
 std::atomic<uint32_t> g_auto_confirm_buttons{kButtonA};
 std::atomic<bool> g_gamepad_in_use{false};
+std::atomic<uint32_t> g_masked_buttons{0};
 constexpr float kPadAimMove = 0.03f;
 constexpr float kStickAim = 0.2f;
 constexpr int64_t kConfirmPeriod = 500;
@@ -472,8 +473,15 @@ void set_chat_blocked(bool blocked) {
     g_chat_blocked = blocked;
 }
 
+void set_masked_buttons(uint32_t buttons) {
+    g_masked_buttons = buttons;
+}
+
 Sample sample(uint32_t channel) {
     Sample result = device_sample(channel);
+    if (attraction::mode() == attraction::Mode::None) {
+        result.buttons &= ~g_masked_buttons.load();
+    }
     uint32_t held = result.buttons & ~kMotionSideways;
     bool waiting = channel < 4 && g_release_wait[channel].load();
     if (blocked() || (waiting && held != 0)) {

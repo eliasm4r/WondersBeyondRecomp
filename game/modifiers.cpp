@@ -14,6 +14,7 @@
 
 #include "wp/disc.h"
 #include "wp/ghosts.h"
+#include "wp/input.h"
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/online.h"
@@ -323,6 +324,8 @@ uint32_t save_data(Cpu& c) {
     return manager ? rd32(manager + kSaveData) : 0;
 }
 
+bool g_hero_forced = false;
+
 void start_online_once() {
     static const bool started = (online::start_from_environment(), true);
     (void)started;
@@ -343,7 +346,8 @@ void force_hero(Cpu& c) {
     }
     std::string kept = settings::text("online.saved_hero", nullptr);
     uint8_t now = rd8(data + kSaveHero);
-    if (online::running() && wanted >= 0) {
+    g_hero_forced = online::running() && wanted >= 0;
+    if (g_hero_forced) {
         if (kept.empty()) {
             settings::store("online.saved_hero", std::to_string(now));
         }
@@ -364,6 +368,7 @@ void modifiers_frame(Cpu& c, bool park) {
     if (!park) {
         force_hero(c);
     }
+    input::set_masked_buttons(park && g_hero_forced && online::running() ? input::kButtonA : 0);
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
