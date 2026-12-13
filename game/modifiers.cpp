@@ -81,6 +81,8 @@ constexpr uint32_t kDrawnRow = 4;
 constexpr float kDrawnReach = 40.0f;
 std::array<float, 3> g_drawn{};
 bool g_drawn_valid = false;
+float g_drawn_lift = 0.0f;
+constexpr float kLiftReach = 1.0f;
 uint32_t g_event_serial = 0;
 int g_event_frame = 0;
 
@@ -372,6 +374,9 @@ void player_move(Cpu& c, HleFunction original) {
                 g_drawn[i] = rdf32(model + kDrawnPosition + 4 * kDrawnRow * i);
                 g_drawn_valid = std::fabs(g_drawn[i] - g_controlled_position[i]) < kDrawnReach;
             }
+            if (g_drawn_valid && std::fabs(g_drawn[1] - g_controlled_position[1]) < kLiftReach) {
+                g_drawn_lift = g_drawn[1] - g_controlled_position[1];
+            }
         } else if (player == last_followed) {
             distance = -0.5f;
         } else if (g_field_camera) {
@@ -384,6 +389,9 @@ void player_move(Cpu& c, HleFunction original) {
         if (!g_shown.valid || distance < g_shown.distance) {
             uint32_t turned = body + kBodyRotation;
             std::array<float, 3> place = followed && g_drawn_valid ? g_drawn : vector_at(now);
+            if (followed && !g_drawn_valid) {
+                place[1] += g_drawn_lift;
+            }
             g_shown = {true, distance, place, {rdf32(turned), rdf32(turned + 4), rdf32(turned + 8)}, rd16(player + kPlayerCharacter)};
         }
     }
