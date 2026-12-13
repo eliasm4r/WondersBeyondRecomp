@@ -1190,7 +1190,12 @@ the pause menu and the crash in the texture-object init `f_80070fc0`.
   (four arrows), other keys as four small keycaps, or the left stick on a pad. Both are read again each frame from
   `SceneManager` run begin, so changes in the options menu show at once; the drawing is redone only when the
   description of the eight icons changes. A real Wii Remote (`real_wiimote::present`) keeps the game's glyphs.
-- Not redrawn: `KeyButton` (the menus' button bar) and `FukidashiMini`, whose spots are not mapped.
+- The menus' button bar (`MnFdKeyGuide` in `MenuCommon.dac`, also on the attraction screens): `KeyButtonB`, `One`,
+  `Two`, `Plus`, `Minus` (32x32 CI8, 32 colours) and `KeyButtonMove` (16 colours) are the same in all five
+  languages, so they are told apart by an FNV-1a hash of their 1024 index bytes; the `Waku` frames and `HomeBan` are
+  left alone. Each is redrawn whole: a white disc with a one pixel rim in the palette's darkest colour, the icon
+  inside at 1.5 times the radius. Checked on the attraction's Pokémon choice (`WP_ATTRACTION=1,5`).
+- Not redrawn: `FukidashiMini`, whose spot is not mapped.
 - Tests: `SED_SETTINGS` in `run.sh` changes the settings for one run; `two=F,Enter` showed F on the title.
 
 ## HD textures

@@ -505,9 +505,9 @@ void draw_font(Font& font, const std::array<Prompt, kButtons>& prompts) {
 constexpr uint32_t kTplMagic = 0x0020af30;
 constexpr uint32_t kFormatCi8 = 9;
 constexpr uint32_t kPaletteRgb5a3 = 2;
-constexpr int kMaxPictures = 4;
+constexpr int kMaxPictures = 12;
 
-enum class Spot { Bubble, Title };
+enum class Spot { Bubble, Title, Key };
 
 struct PictureKind {
     Spot spot;
@@ -516,7 +516,15 @@ struct PictureKind {
     int colours;
 };
 
-constexpr PictureKind kPictureKinds[] = {{Spot::Bubble, 110, 71, 80}, {Spot::Title, 290, 34, 64}};
+constexpr PictureKind kPictureKinds[] = {{Spot::Bubble, 110, 71, 80}, {Spot::Title, 290, 34, 64}, {Spot::Key, 32, 32, 32}, {Spot::Key, 32, 32, 16}};
+
+struct KeyPicture {
+    uint32_t hash;
+    int button;
+};
+
+constexpr KeyPicture kKeyPictures[] = {{0x655c46a8, kB},   {0xd6243997, kOne},  {0xcefa5504, kTwo},
+                                       {0x6986a145, kPlus}, {0x8f1f1dab, kMinus}, {0x3cf3172d, kMove}};
 
 struct Picture {
     const PictureKind* kind = nullptr;
@@ -529,6 +537,7 @@ struct Picture {
     float cy = 0.0f;
     float ring = 0.0f;
     std::array<int, 3> ink{};
+    int button = kTwo;
 };
 
 std::vector<Picture> g_pictures;
@@ -569,6 +578,20 @@ uint8_t nearest(const Picture& picture, int r, int g, int b, int a) {
 bool find_spot(Picture& picture) {
     int width = picture.kind->width;
     int height = picture.kind->height;
+    if (picture.kind->spot == Spot::Key) {
+        int darkest = 255;
+        for (const std::array<int, 4>& c : picture.colours) {
+            int high = std::max({c[0], c[1], c[2]});
+            if (c[3] >= 250 && high < darkest) {
+                darkest = high;
+                picture.ink = {c[0], c[1], c[2]};
+            }
+        }
+        picture.cx = width / 2.0f;
+        picture.cy = height / 2.0f;
+        picture.ring = width / 2.0f - 1.0f;
+        return darkest < 160;
+    }
     if (picture.kind->spot == Spot::Title) {
         int right = -1;
         for (int x = width - 1; x >= 0 && right < 0; x--) {
@@ -643,6 +666,32 @@ void draw_picture(const Picture& picture, const Prompt& prompt) {
     if (prompt.look == Look::Original) {
         return;
     }
+    if (picture.kind->spot == Spot::Key) {
+        int size = static_cast<int>(std::lround(picture.ring * 1.5f));
+        Coverage icon(size);
+        draw_prompt(icon, prompt);
+        float left = picture.cx - size / 2.0f;
+        float top = picture.cy - size / 2.0f;
+        for (int y = 0; y < picture.kind->height; y++) {
+            for (int x = 0; x < picture.kind->width; x++) {
+                float distance = std::hypot(x + 0.5f - picture.cx, y + 0.5f - picture.cy);
+                uint8_t index;
+                if (distance > picture.ring + 0.5f) {
+                    index = nearest(picture, 0, 0, 0, 0);
+                } else if (distance > picture.ring - 1.0f) {
+                    index = nearest(picture, picture.ink[0], picture.ink[1], picture.ink[2], 255);
+                } else {
+                    int ix = static_cast<int>(std::floor(x - left));
+                    int iy = static_cast<int>(std::floor(y - top));
+                    float a = ix >= 0 && iy >= 0 && ix < size && iy < size ? icon.at(ix, iy) : 0.0f;
+                    auto mix = [a](int ink) { return static_cast<int>(std::lround(255.0f + (ink - 255.0f) * a)); };
+                    index = nearest(picture, mix(picture.ink[0]), mix(picture.ink[1]), mix(picture.ink[2]), 255);
+                }
+                wr8(ci8_byte(picture, x, y), index);
+            }
+        }
+        return;
+    }
     bool title = picture.kind->spot == Spot::Title;
     int size = static_cast<int>(std::lround(picture.ring * 2.0f)) + (title ? -4 : 2);
     Coverage icon(size);
@@ -708,7 +757,7 @@ void update_prompts() {
         draw_font(font, prompts);
     }
     for (const Picture& picture : g_pictures) {
-        draw_picture(picture, prompts[kTwo]);
+        draw_picture(picture, prompts[picture.button]);
     }
 }
 
@@ -732,6 +781,18 @@ void texture_bind(Cpu& c, HleFunction original) {
     if (!kind) {
         return;
     }
+    int button = kTwo;
+    if (kind->spot == Spot::Key) {
+        uint32_t hash = 0x811c9dc5;
+        for (uint32_t i = 0; i < static_cast<uint32_t>(kind->width * kind->height); i++) {
+            hash = (hash ^ rd8(rd32(header + 8) + i)) * 0x01000193;
+        }
+        auto known = std::find_if(std::begin(kKeyPictures), std::end(kKeyPictures), [hash](const KeyPicture& entry) { return entry.hash == hash; });
+        if (known == std::end(kKeyPictures)) {
+            return;
+        }
+        button = known->button;
+    }
     g_pictures.erase(std::remove_if(g_pictures.begin(), g_pictures.end(), [tpl](const Picture& picture) { return picture.tpl == tpl || !picture_here(picture); }),
                      g_pictures.end());
     if (static_cast<int>(g_pictures.size()) >= kMaxPictures) {
@@ -740,6 +801,7 @@ void texture_bind(Cpu& c, HleFunction original) {
     Picture picture;
     picture.kind = kind;
     picture.tpl = tpl;
+    picture.button = button;
     picture.header = header;
     picture.image = rd32(header + 8);
     uint32_t data = rd32(palette + 8);
@@ -763,7 +825,7 @@ void texture_bind(Cpu& c, HleFunction original) {
     }
     log::write("game", "button picture %08x (%dx%d): disc at %.1f, %.1f, radius %.1f", tpl, kind->width, kind->height, picture.cx, picture.cy, picture.ring);
     if (g_prompts_ready) {
-        draw_picture(picture, g_prompts[kTwo]);
+        draw_picture(picture, g_prompts[picture.button]);
     }
     g_pictures.push_back(std::move(picture));
     if (!g_prompts_ready) {
