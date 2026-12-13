@@ -23,6 +23,8 @@
 #include "wp/gx.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/online.h"
+#include "wp/settings.h"
 
 namespace wp::game {
 
@@ -32,12 +34,14 @@ constexpr uint32_t kSceneManagerGet = 0x80074a90;
 constexpr uint32_t kEndScene = 0x802076a0;
 constexpr uint32_t kAddSceneParameter = 0x80207730;
 constexpr uint32_t kAttractionIdName = 0x8045394c;
+constexpr uint32_t kSaveField = 0x14a6;
 constexpr uint32_t kMovieName = 0x804b0360;
 constexpr uint32_t kNextSceneParameters = 0xac;
 
 enum Scene : int {
     kScenePark = 0,
     kSceneAttraction = 4,
+    kSceneLobby = 5,
     kSceneTitle = 6,
 };
 
@@ -68,6 +72,11 @@ bool guest_text_is(uint32_t address, const char* text) {
 }
 
 int g_test_request = 0;
+bool g_choosing_hero = false;
+bool g_hero_chosen = false;
+uint32_t g_field_before_choice = 0;
+bool g_restoring_field = false;
+constexpr const char* kHeroSettings[] = {"pikachu", "oshawott", "snivy", "tepig"};
 uint64_t g_hud_step = 0;
 uint64_t g_map_step = 0;
 uint64_t g_choice_step = 0;
@@ -101,6 +110,13 @@ void read_test_request() {
 
 void pick_scene(Cpu& c, HleFunction original) {
     int scene = static_cast<int>(c.r[3]);
+    if (g_choosing_hero && scene == kSceneAttraction) {
+        g_choosing_hero = false;
+        scene = kScenePark;
+        g_restoring_field = true;
+        c.r[3] = kScenePark;
+        log::write("online", "hero chosen, back to the park");
+    }
     if (scene != g_scene) {
         log::write("game", "scene %d", scene);
     }
@@ -109,7 +125,25 @@ void pick_scene(Cpu& c, HleFunction original) {
     original(c);
 }
 
+void field_data_load(Cpu& c, HleFunction original) {
+    if (g_restoring_field) {
+        g_restoring_field = false;
+        c.r[4] = g_field_before_choice >> 8;
+        c.r[5] = g_field_before_choice & 0xff;
+        wr16(save_data(c) + kSaveField, static_cast<uint16_t>(g_field_before_choice));
+    }
+    force_hero(c);
+    original(c);
+}
+
 void add_scene_parameter(Cpu& c, HleFunction original) {
+    if (g_choosing_hero && guest_text_is(c.r[4], "ExplanationSkip")) {
+        c.r[5] = 1;
+    }
+    if (g_choosing_hero && g_scene == kSceneLobby && guest_text_is(c.r[4], "PlayerId") && c.r[5] < std::size(kHeroSettings)) {
+        settings::store("online.hero", kHeroSettings[c.r[5]]);
+        log::write("online", "chose %s in the lobby", kHeroSettings[c.r[5]]);
+    }
     if (guest_text_is(c.r[4], "AttractionId")) {
         int attraction = static_cast<int>(c.r[5]);
         g_attraction = attraction;
@@ -177,12 +211,20 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         return;
     }
     read_test_request();
+    if (!online::running()) {
+        g_hero_chosen = false;
+    } else if (!g_hero_chosen && !loading && map_shown && save_data(c) && rd16(save_data(c) + kSaveField) != 0) {
+        g_hero_chosen = true;
+        g_choosing_hero = true;
+        g_field_before_choice = rd16(save_data(c) + kSaveField);
+        g_test_request = 1;
+    }
     int request = g_test_request;
     if (request < 1 || request > 4) {
         return;
     }
     g_test_request = 0;
-    log::write("game", "test: entering attraction %d", request);
+    log::write("game", g_choosing_hero ? "choosing the online hero in the lobby" : "test: entering attraction %d", request);
     call(c, kSceneManagerGet);
     c.r[3] += kNextSceneParameters;
     const char* movie = std::getenv("WP_MOVIE");

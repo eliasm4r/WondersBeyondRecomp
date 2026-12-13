@@ -365,9 +365,6 @@ void force_hero(Cpu& c) {
 
 void modifiers_frame(Cpu& c, bool park) {
     g_in_park = park;
-    if (!park) {
-        force_hero(c);
-    }
     input::set_masked_buttons(park && g_hero_forced && online::running() ? input::kButtonA : 0);
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
