@@ -696,6 +696,148 @@ void culling_frustum(Cpu& c, HleFunction original) {
     original(c);
 }
 
+void read_uncomp_lz(Cpu& c, HleFunction original) {
+#ifndef WP_3DS
+    original(c);
+    return;
+#endif
+    const uint32_t context = c.r[3];
+    uint32_t src = c.r[4];
+    int32_t len = static_cast<int32_t>(c.r[5]);
+    uint32_t dest = rd32(context);
+    int32_t count = static_cast<int32_t>(rd32(context + 4));
+    const int32_t force = static_cast<int32_t>(rd32(context + 8));
+    int32_t length = static_cast<int32_t>(rd32(context + 0xC));
+    uint8_t length_flag = rd8(context + 0x10);
+    uint8_t flags = rd8(context + 0x11);
+    uint8_t flag_index = rd8(context + 0x12);
+    uint8_t header = rd8(context + 0x13);
+    uint8_t extended = rd8(context + 0x14);
+    auto finish = [&](uint32_t result) {
+        wr32(context, dest);
+        wr32(context + 4, static_cast<uint32_t>(count));
+        wr32(context + 0xC, static_cast<uint32_t>(length));
+        wr8(context + 0x10, length_flag);
+        wr8(context + 0x11, flags);
+        wr8(context + 0x12, flag_index);
+        wr8(context + 0x13, header);
+        wr8(context + 0x14, extended);
+        c.r[3] = result;
+    };
+    if (header != 0) {
+        if (header == 8) {
+            uint8_t kind = rd8(src);
+            if ((kind & 0xF0) != 0x10) {
+                return finish(0xFFFFFFFFu);
+            }
+            extended = kind & 0xF;
+            if (extended > 1) {
+                return finish(0xFFFFFFFFu);
+            }
+        }
+        int32_t left = len;
+        int32_t used = 0;
+        while (header != 0) {
+            header--;
+            if (header <= 3) {
+                count = static_cast<int32_t>(static_cast<uint32_t>(count) | (static_cast<uint32_t>(rd8(src)) << ((3 - header) * 8)));
+            } else if (header <= 6) {
+                count = static_cast<int32_t>(static_cast<uint32_t>(count) | (static_cast<uint32_t>(rd8(src)) << ((6 - header) * 8)));
+            }
+            src++;
+            used++;
+            if (header == 4 && count > 0) {
+                header = 0;
+            }
+            if (--left == 0 && header != 0) {
+                break;
+            }
+        }
+        if (header == 0 && force > 0 && force < count) {
+            count = force;
+        }
+        len -= used;
+        if (len == 0) {
+            return finish(header == 0 ? static_cast<uint32_t>(count) : 0xFFFFFFFFu);
+        }
+    }
+    while (count > 0) {
+        if (flag_index == 0) {
+            if (len == 0) {
+                return finish(static_cast<uint32_t>(count));
+            }
+            flags = rd8(src++);
+            len--;
+            flag_index = 8;
+            continue;
+        }
+        if (len == 0) {
+            return finish(static_cast<uint32_t>(count));
+        }
+        if ((flags & 0x80) == 0) {
+            wr8(dest++, rd8(src++));
+            len--;
+            count--;
+        } else {
+            while (length_flag != 0) {
+                uint8_t step = static_cast<uint8_t>(length_flag - 1);
+                length_flag = step;
+                if (extended == 0) {
+                    length = rd8(src++) + 0x30;
+                    length_flag = 0;
+                } else if (step == 2) {
+                    uint32_t byte = rd8(src++);
+                    length = static_cast<int32_t>(byte);
+                    uint32_t top = byte >> 4;
+                    if (top == 1) {
+                        length = static_cast<int32_t>(((byte << 16) & 0xF0000) + 0x1110);
+                    } else if (top == 0) {
+                        length = static_cast<int32_t>(((byte << 8) & 0xF00) + 0x110);
+                        length_flag = 1;
+                    } else {
+                        length = static_cast<int32_t>(byte + 0x10);
+                        length_flag = 0;
+                    }
+                } else if (step == 1) {
+                    length += static_cast<int32_t>(static_cast<uint32_t>(rd8(src++)) << 8);
+                } else if (step == 0) {
+                    length += rd8(src++);
+                }
+                if (--len == 0) {
+                    return finish(static_cast<uint32_t>(count));
+                }
+            }
+            uint32_t distance = ((static_cast<uint32_t>(length) << 8) & 0xF00) | rd8(src);
+            distance += 1;
+            length >>= 4;
+            len--;
+            src++;
+            length_flag = 3;
+            if (length > count) {
+                if (force == 0) {
+                    return finish(0xFFFFFFFCu);
+                }
+                length = count;
+            }
+            while (length > 0) {
+                wr8(dest, rd8(dest - distance));
+                dest++;
+                count--;
+                length--;
+            }
+        }
+        if (count == 0) {
+            break;
+        }
+        flags = static_cast<uint8_t>(flags << 1);
+        flag_index--;
+    }
+    if (force == 0 && static_cast<uint32_t>(len) > 0x20) {
+        return finish(0xFFFFFFFDu);
+    }
+    finish(0);
+}
+
 constexpr uint32_t kWriterState = 0x0C;
 constexpr uint32_t kWriting = 1;
 constexpr int kPageAtOnce = 4000;
@@ -1303,7 +1445,7 @@ HookFunction hook(const char* name) {
                    {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"PickScene", pick_scene}, {"SceneManagerRunBegin", scene_manager_run_begin},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
-                   {"DanceJudge", dance_judge}, {"CullingFrustum", culling_frustum}, {"MoviePlayerUpdate", movie_player_update}, {"TaskExecute", task_execute}, {"CameraView", camera_view},
+                   {"DanceJudge", dance_judge}, {"CullingFrustum", culling_frustum}, {"ReadUncompLZ", read_uncomp_lz}, {"MoviePlayerUpdate", movie_player_update}, {"TaskExecute", task_execute}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},
