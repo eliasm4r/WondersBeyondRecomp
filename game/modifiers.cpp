@@ -3,6 +3,7 @@
 #include "attractions.h"
 #include "puppets.h"
 #include "coop.h"
+#include "swim_animations.h"
 
 #include <algorithm>
 #include <array>
@@ -16,6 +17,7 @@
 #include <string>
 #include <vector>
 
+#include "wp/cpu.h"
 #include "wp/disc.h"
 #include "wp/ghosts.h"
 #include "wp/input.h"
@@ -81,10 +83,31 @@ constexpr uint32_t kObjectHandle = 0x4;
 uint32_t g_controlled_accessor = 0;
 constexpr uint32_t kWholeBody = 0xffffffff;
 constexpr uint32_t kOshawott = 1;
-constexpr uint32_t kPlayerInWater = 0x49b;
+constexpr uint32_t kFieldCollisionModule = 0x2c;
+constexpr uint32_t kSwimFrame = 0x200;
+constexpr uint32_t kSwimVectors = 0x100;
+constexpr uint32_t kModelSlot = 0x2c;
+constexpr uint32_t kPlaySoundSlot = 0x60;
+constexpr uint32_t kEffectStopSlot = 0xa4;
+constexpr uint32_t kEffectPlaced = 0x800a10a0;
+constexpr uint32_t kWaterEffectFlags = 0x1f;
+constexpr uint32_t kIdleRipple = 0x6001002b;
+constexpr uint32_t kSwimWake = 0x6001002c;
+constexpr uint32_t kSplash = 0x6001002d;
+constexpr uint32_t kSplashRing = 0x6001002e;
+constexpr uint32_t kSplashSound = 0x407;
+constexpr uint32_t kJumpSound = 0x408;
+constexpr uint32_t kStrokeSound = 0x409;
+constexpr float kJumpSplashScale = 0.9f;
+constexpr uint32_t kFloorPolygon = 0x60;
+constexpr uint32_t kPolygonGroups = 0x32;
 constexpr uint32_t kWaterWallReturn = 0x800dfe30;
 constexpr uint32_t kSwimmerCollision = 0x40;
 constexpr uint32_t kWaterCollision = 0x80;
+constexpr uint32_t kJumpCollision = 0x1e;
+constexpr uint32_t kStatusModule = 0x18;
+constexpr uint32_t kStatusNow = 0x8;
+constexpr uint32_t kStatusJump = 13;
 constexpr uint32_t kLongestMotion = 16;
 std::string g_motion;
 uint32_t g_motion_flags = 0;
@@ -504,6 +527,15 @@ uint32_t shown_camera(Cpu& c) {
     return find_screen_camera(c);
 }
 
+uint32_t status_now(uint32_t player) {
+    return rd32(rd32(rd32(player + kPlayerAccessor) + kStatusModule) + kStatusNow);
+}
+
+bool in_water(uint32_t player) {
+    uint32_t floor = rd32(rd32(rd32(player + kPlayerAccessor) + kFieldCollisionModule) + kFloorPolygon);
+    return floor >= 0x80000000u && floor < 0x81800000u && (rd16(floor + kPolygonGroups) & kSwimmerCollision);
+}
+
 bool all_swim() {
     static const settings::LiveFlag on("game.all_swim", "WP_ALL_SWIM");
     return on();
@@ -529,25 +561,122 @@ uint32_t guest_text(const std::string& text) {
 }
 
 const char* swim_motion(const std::string& motion) {
+    bool made = swim::built();
     if (motion == "Walk0" || motion == "Walk1" || motion == "Run0") {
-        return "Dash0";
+        return made ? "AquaSwim0" : "Dash0";
+    }
+    if (motion == "Dash0" && made) {
+        return "AquaDash0";
     }
     if (motion == "NorIdle0" || motion.rfind("Random", 0) == 0) {
-        return "ItmIdle0";
+        return made ? "AquaIdle0" : "ItmIdle0";
     }
     return nullptr;
 }
 
+void with_guest_frame(Cpu& c, const std::function<void(uint32_t)>& work) {
+    Cpu saved = c;
+    uint32_t frame = c.r[1] - kSwimFrame;
+    wr32(frame, c.r[1]);
+    c.r[1] = frame;
+    work(frame);
+    std::memcpy(c.r, saved.r, sizeof c.r);
+    std::memcpy(c.f, saved.f, sizeof c.f);
+    std::memcpy(c.ps1, saved.ps1, sizeof c.ps1);
+    std::memcpy(c.cr, saved.cr, sizeof c.cr);
+    c.lr = saved.lr;
+    c.ctr = saved.ctr;
+}
+
+void water_effect(Cpu& c, uint32_t frame, uint32_t accessor, uint32_t id, uint32_t joint, bool lasting, float scale) {
+    uint32_t sizes = frame + kSwimVectors;
+    for (uint32_t i = 0; i < 3; i++) {
+        wrf32(sizes + 4 * i, scale);
+        wrf32(sizes + 0x10 + 4 * i, 0.0f);
+        wrf32(sizes + 0x20 + 4 * i, 0.0f);
+    }
+    wr32(frame + kPlacedFlag - 3, lasting);
+    wr32(frame + kPlacedExtra, 1);
+    c.r[3] = module_at(accessor, kEffectSlot);
+    c.r[4] = id;
+    c.r[5] = module_at(accessor, kModelSlot);
+    c.r[6] = joint;
+    c.r[7] = sizes;
+    c.r[8] = sizes + 0x10;
+    c.r[9] = sizes + 0x20;
+    c.r[10] = kWaterEffectFlags;
+    call(c, kEffectPlaced);
+}
+
+void water_sound(Cpu& c, uint32_t accessor, uint32_t id) {
+    uint32_t sounds = module_at(accessor, kSoundSlot);
+    c.r[3] = sounds;
+    c.r[4] = accessor;
+    c.r[5] = id;
+    c.r[6] = 0xffffffffu;
+    c.r[7] = 0;
+    c.r[8] = 0;
+    c.f[1] = 1.0;
+    c.f[2] = 1.0;
+    call(c, rd32(rd32(sounds) + kPlaySoundSlot));
+}
+
+void water_effect_stop(Cpu& c, uint32_t accessor, uint32_t id, bool now) {
+    uint32_t effects = module_at(accessor, kEffectSlot);
+    c.r[3] = effects;
+    c.r[4] = id;
+    c.r[5] = now;
+    call(c, rd32(rd32(effects) + kEffectStopSlot));
+}
+
 void swim_like_oshawott(Cpu& c) {
+    static uint32_t swimmer = 0;
+    static uint32_t lasting = 0;
+    static bool was_wet = false;
     if (!g_player || c.r[4] != rd32(g_player + kPlayerAccessor) || !c.r[6] || c.r[8] != kWholeBody ||
-        rd16(g_player + kPlayerCharacter) == kOshawott || !rd8(g_player + kPlayerInWater) || !all_swim()) {
+        rd16(g_player + kPlayerCharacter) == kOshawott || !all_swim()) {
         return;
+    }
+    if (swimmer != g_player) {
+        swimmer = g_player;
+        lasting = 0;
+        was_wet = false;
     }
     std::string motion;
     for (uint32_t i = 0; i < 16 && rd8(c.r[6] + i); i++) {
         motion.push_back(static_cast<char>(rd8(c.r[6] + i)));
     }
-    if (const char* swim = swim_motion(motion)) {
+    bool wet = in_water(g_player);
+    const char* swim = wet ? swim_motion(motion) : nullptr;
+    bool jump = wet && motion.rfind("Jump", 0) == 0 && motion.size() > 2 && motion.substr(motion.size() - 2) == "_1";
+    bool splash = wet && (!was_wet || motion == "Fall3");
+    was_wet = wet;
+    uint32_t accessor = c.r[4];
+    uint32_t stopping = lasting;
+    lasting = swim ? (std::string(swim) == "AquaIdle0" || std::string(swim) == "ItmIdle0" ? kIdleRipple : kSwimWake) : 0;
+    if (stopping || lasting || jump || splash) {
+        with_guest_frame(c, [&](uint32_t frame) {
+            if (stopping) {
+                water_effect_stop(c, accessor, stopping, jump);
+            }
+            if (splash) {
+                water_effect(c, frame, accessor, kSplash, 1, false, 1.0f);
+                water_effect(c, frame, accessor, kSplashRing, 2, false, 1.0f);
+                water_sound(c, accessor, kSplashSound);
+            }
+            if (jump) {
+                water_effect(c, frame, accessor, kSplash, 1, false, kJumpSplashScale);
+                water_sound(c, accessor, kJumpSound);
+            }
+            if (lasting) {
+                water_effect(c, frame, accessor, lasting, 1, true, 1.0f);
+                if (lasting == kSwimWake) {
+                    water_sound(c, accessor, kStrokeSound);
+                }
+            }
+        });
+    }
+    if (swim) {
         if (uint32_t name = guest_text(swim)) {
             c.r[6] = name;
         }
@@ -567,9 +696,9 @@ void player_move(Cpu& c, HleFunction original) {
     }
     g_player = player;
     g_frames_since_move = 0;
-    if (c.lr == kWaterWallReturn && all_swim()) {
+    if (c.lr == kWaterWallReturn && c.r[5] && all_swim()) {
         c.r[5] |= kSwimmerCollision;
-        c.r[6] &= ~kWaterCollision;
+        c.r[6] = status_now(player) == kStatusJump ? kJumpCollision : c.r[6] & ~kWaterCollision;
     }
     uint32_t now = body + kBodyPosition;
     start_online_once();

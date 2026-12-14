@@ -275,6 +275,7 @@ int run(int argc, char** argv) {
         std::fprintf(stderr, "cannot read the disc layout in %s\n", extracted.c_str());
         return 1;
     }
+    wp::game::disc_mounted();
 
     if (const char* watch = std::getenv("WP_WATCH")) {
         wp::start_watch(static_cast<uint32_t>(std::strtoul(watch, nullptr, 16)));

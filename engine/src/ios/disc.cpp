@@ -9,6 +9,7 @@
 #include <cstring>
 #include <deque>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -35,6 +36,8 @@ struct FileEntry {
     uint64_t offset;
     uint64_t size;
     std::string path;
+    uint32_t fst_index = 0;
+    std::shared_ptr<const std::vector<uint8_t>> data;
 };
 
 std::vector<FileEntry> g_files;
@@ -110,7 +113,7 @@ bool add_files(const std::vector<uint8_t>& fst) {
             directories.push_back({name + "/", be32(fst, entry + 8)});
         } else {
             uint64_t offset = static_cast<uint64_t>(be32(fst, entry + 4)) << kOffsetShift;
-            g_files.push_back({offset, be32(fst, entry + 8), g_root + "/files/" + parent + name});
+            g_files.push_back({offset, be32(fst, entry + 8), g_root + "/files/" + parent + name, index});
         }
     }
     return true;
@@ -138,6 +141,33 @@ bool mount(const std::string& extracted_directory) {
     if (!add_files(fst)) {
         return false;
     }
+    std::sort(g_files.begin(), g_files.end(), [](const FileEntry& a, const FileEntry& b) { return a.offset < b.offset; });
+    return true;
+}
+
+bool read_disc_file(const std::string& path, std::vector<uint8_t>& data) {
+    return read_file(g_root + "/files/" + path, data);
+}
+
+bool replace(const std::string& path, std::vector<uint8_t> data) {
+    constexpr uint64_t kAlign = 0x8000;
+    constexpr uint32_t kFstAddress = 0x80000038;
+    std::string full = g_root + "/files/" + path;
+    auto found = std::find_if(g_files.begin(), g_files.end(), [&](const FileEntry& file) { return file.path == full && file.fst_index; });
+    if (found == g_files.end()) {
+        return false;
+    }
+    uint64_t end = 0;
+    for (const FileEntry& file : g_files) {
+        end = std::max(end, file.offset + file.size);
+    }
+    uint64_t offset = (end + kAlign - 1) & ~(kAlign - 1);
+    uint32_t entry = rd32(kFstAddress) + found->fst_index * kEntrySize;
+    wr32(entry + 4, static_cast<uint32_t>(offset >> kOffsetShift));
+    wr32(entry + 8, static_cast<uint32_t>(data.size()));
+    found->offset = offset;
+    found->size = data.size();
+    found->data = std::make_shared<const std::vector<uint8_t>>(std::move(data));
     std::sort(g_files.begin(), g_files.end(), [](const FileEntry& a, const FileEntry& b) { return a.offset < b.offset; });
     return true;
 }
@@ -317,6 +347,10 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
             if (!g_watched_part.empty() && it->path.find(g_watched_part) != std::string::npos) {
                 g_watched_read = now_nanoseconds();
             }
+        }
+        if (it->data) {
+            std::memcpy(output + (start - offset), it->data->data() + (start - it->offset), static_cast<size_t>(stop - start));
+            continue;
         }
         constexpr size_t kMostOpenFiles = 64;
         static std::mutex open_mutex;

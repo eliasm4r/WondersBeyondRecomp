@@ -30,4 +30,6 @@ HookFunction hook(const char*) {
 
 void retrace() {}
 
+void disc_mounted() {}
+
 }

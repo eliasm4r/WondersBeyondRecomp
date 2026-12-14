@@ -32,4 +32,6 @@ HookFunction hook(const char* name);
 // Called on the CPU thread once per video retrace, after its interrupt handler.
 void retrace();
 
+void disc_mounted();
+
 }

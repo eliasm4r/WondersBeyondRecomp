@@ -8,6 +8,7 @@
 #include "modifiers.h"
 #include "prompts.h"
 #include "puppets.h"
+#include "swim_animations.h"
 #include "wp/audio.h"
 #include "wp/cpu.h"
 #include "wp/game.h"
@@ -165,6 +166,10 @@ const Description& description() {
 // 30 Hz, and it runs one logic step per input tick. Giving the frame alarm the input period renders every step.
 // The loop applies a pending period by itself (0x8000efa0). Movies advance one picture per rendered frame, so they
 // keep 30 fps while their file is being streamed.
+void disc_mounted() {
+    swim::build();
+}
+
 void retrace() {
     next_lookup_retrace();
     constexpr uint32_t kFrameAlarm = 0x804BA548;
