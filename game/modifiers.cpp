@@ -223,12 +223,7 @@ std::array<float, 3> hero_position() {
     return g_shown.position;
 }
 
-void publish_player() {
-    if (!g_shown.valid || !online::running()) {
-        g_shown.valid = false;
-        return;
-    }
-    uint32_t zone = disc::current_field();
+std::vector<presence::Event> fresh_events() {
     g_event_frame++;
     g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return g_event_frame - recent.frame > kEventFrames; }), g_recent.end());
     if (g_recent.size() > presence::kMostEvents) {
@@ -238,7 +233,16 @@ void publish_player() {
     for (const RecentEvent& recent : g_recent) {
         events.push_back(recent.event);
     }
-    online::update(g_shown.position, zone, {g_shown.rotation, g_shown.character, g_motion, g_motion_flags, g_motion_serial, 0, std::move(events)});
+    return events;
+}
+
+void publish_player() {
+    if (!g_shown.valid || !online::running()) {
+        g_shown.valid = false;
+        return;
+    }
+    uint32_t zone = disc::current_field();
+    online::update(g_shown.position, zone, {g_shown.rotation, g_shown.character, g_motion, g_motion_flags, g_motion_serial, 0, fresh_events()});
     g_shown.valid = false;
     uint32_t camera = g_render_camera ? g_render_camera : g_field_camera;
     if (!camera) {
@@ -391,10 +395,12 @@ void modifiers_frame(Cpu& c, bool park) {
         g_effect_module = 0;
         g_own_beam = 0xffffffffu;
         g_playing.clear();
-        g_recent.clear();
+        g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return recent.event.kind != kAttractionResult; }), g_recent.end());
         g_shown.valid = false;
         if (online::running()) {
-            online::update({}, 0, {});
+            presence::Pose pose;
+            pose.events = fresh_events();
+            online::update({}, 0, pose);
             ghosts::set_view({}, {});
         }
     }

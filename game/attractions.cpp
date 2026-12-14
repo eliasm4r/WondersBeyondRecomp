@@ -73,12 +73,15 @@ constexpr uint32_t kBashScore = 0x2d48;
 constexpr uint32_t kFlightScore = 0x7df4;
 constexpr uint32_t kCakeScore = 0x8d68;
 constexpr auto kResultsShown = std::chrono::seconds(15);
+constexpr auto kLiveEvery = std::chrono::seconds(1);
 int64_t g_attraction_score = -1;
 int g_result_attraction = -1;
 bool g_result_due = false;
 std::vector<std::pair<std::string, uint32_t>> g_results;
 std::chrono::steady_clock::time_point g_results_changed{};
 bool g_results_on_screen = false;
+std::chrono::steady_clock::time_point g_live_sent{};
+int64_t g_live_score = -1;
 
 void add_result(const std::string& name, uint32_t score) {
     auto known = std::find_if(g_results.begin(), g_results.end(), [&](const auto& entry) { return entry.first == name; });
@@ -100,17 +103,32 @@ std::string grouped(uint32_t score) {
     return digits;
 }
 
-void send_result(bool park) {
-    if (!g_result_due || !park || !online::running()) {
-        return;
-    }
-    g_result_due = false;
+void share_score() {
     send_attraction_result(static_cast<uint32_t>(g_result_attraction), static_cast<uint32_t>(g_attraction_score));
     std::string name;
     uint32_t character = 0;
     uint32_t zone = 0;
     online::own_state(name, character, zone);
     add_result(name, static_cast<uint32_t>(g_attraction_score));
+}
+
+void send_result(bool park) {
+    if (!g_result_due || !park || !online::running()) {
+        return;
+    }
+    g_result_due = false;
+    share_score();
+}
+
+void note_results(const char* title) {
+    auto ranked = g_results;
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::vector<std::string> lines{ui::label(title)};
+    for (size_t i = 0; i < ranked.size(); i++) {
+        lines.push_back(std::to_string(i + 1) + ". " + ranked[i].first + "   " + grouped(ranked[i].second));
+    }
+    hint::note(lines, 1.0);
+    g_results_on_screen = true;
 }
 
 void show_results() {
@@ -120,18 +138,29 @@ void show_results() {
     if (std::chrono::steady_clock::now() - g_results_changed > kResultsShown) {
         return;
     }
-    auto ranked = g_results;
-    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
-    std::vector<std::string> lines{ui::label("hint.results")};
-    for (size_t i = 0; i < ranked.size(); i++) {
-        lines.push_back(std::to_string(i + 1) + ". " + ranked[i].first + "   " + grouped(ranked[i].second));
+    note_results("hint.results");
+}
+
+void live_scores() {
+    if (g_scene != kSceneAttraction || g_attraction_score < 0 || !online::running()) {
+        return;
     }
-    hint::note(lines, 1.0);
-    g_results_on_screen = true;
+    auto now = std::chrono::steady_clock::now();
+    if (now - g_live_sent < kLiveEvery) {
+        return;
+    }
+    g_live_sent = now;
+    if (g_attraction_score != g_live_score) {
+        g_live_score = g_attraction_score;
+        share_score();
+    }
+    if (g_results.size() >= 2 && !g_results_on_screen) {
+        note_results("hint.live_scores");
+    }
 }
 
 void hide_results() {
-    if (g_results_on_screen && std::chrono::steady_clock::now() - g_results_changed > kResultsShown) {
+    if (g_results_on_screen && g_scene != kSceneAttraction && std::chrono::steady_clock::now() - g_results_changed > kResultsShown) {
         hint::clear_note();
         g_results_on_screen = false;
     }
@@ -333,6 +362,7 @@ void pick_scene(Cpu& c, HleFunction original) {
         log::write("game", "scene %d", scene);
         if (scene == kSceneAttraction) {
             g_attraction_score = -1;
+            g_live_score = -1;
             g_result_attraction = g_attraction;
             g_results.clear();
         } else if (g_scene == kSceneAttraction && g_attraction_score >= 0) {
@@ -537,6 +567,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
     send_result(park);
+    live_scores();
     show_results();
     hide_results();
     modifiers_frame(c, park);
