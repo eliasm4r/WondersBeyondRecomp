@@ -24,6 +24,7 @@ constexpr uint32_t kShareEveryFrames = 300;
 
 uint32_t g_frames = 0;
 uint16_t g_lead_seen = 0;
+bool g_met_host = false;
 std::vector<std::pair<uint32_t, uint32_t>> g_hits_heard;
 
 void apply_hits(Cpu& c) {
@@ -62,6 +63,7 @@ void coop_frame(Cpu& c) {
         g_hits_heard.clear();
         g_frames = 0;
         g_lead_seen = 0;
+        g_met_host = false;
         return;
     }
     apply_hits(c);
@@ -113,6 +115,9 @@ int coop_players_here() {
 }
 
 uint32_t coop_zone_to_join(Cpu& c) {
+    for (const presence::Peer& peer : online::peers()) {
+        g_met_host |= peer.hosting && peer.zone != 0 && peer.zone == disc::current_field();
+    }
     uint32_t data = save_data(c);
     if (!data || g_received.empty() || !online::running()) {
         return 0;
@@ -123,7 +128,7 @@ uint32_t coop_zone_to_join(Cpu& c) {
     for (const presence::Peer& peer : online::peers()) {
         for (const auto& entry : g_received) {
             uint16_t chapter = save_chapter(entry.second.data());
-            if (entry.first == peer.id && peer.zone != 0 && (chapter > best || (chapter == best && peer.hosting && zone == 0))) {
+            if (entry.first == peer.id && peer.zone != 0 && (chapter > best || (chapter == best && peer.hosting && zone == 0 && !g_met_host))) {
                 best = chapter;
                 zone = peer.zone;
             }
