@@ -36,6 +36,12 @@ bool physical_held(int) {
     return false;
 }
 
+void note_keyboard() {}
+
+bool pad_last() {
+    return false;
+}
+
 padmap::Family shown_family() {
     return padmap::Family::Xbox;
 }

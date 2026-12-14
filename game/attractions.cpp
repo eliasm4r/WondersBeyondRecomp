@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "wp/attraction.h"
+#include <map>
 #include "wp/canvas.h"
 #include "wp/gx.h"
 #include "wp/log.h"
@@ -280,14 +281,20 @@ uint64_t g_hud_step = 0;
 uint64_t g_map_step = 0;
 uint64_t g_choice_step = 0;
 uint64_t g_frame_step = 0;
-uint64_t g_start_play_step = ~0ull >> 1;
+uint64_t g_file_list_step = ~0ull >> 1;
+
+bool is_guest_pointer(uint32_t at) {
+    return at >= 0x80000000u && at < 0x81800000u;
+}
+
+bool g_file_open = false;
 
 void title_sign() {
     static bool shown = false;
-    bool sign = g_scene == kSceneTitle && g_hud_step - g_start_play_step <= 4;
+    bool sign = g_scene == kSceneTitle && g_hud_step - g_file_list_step <= 4 && !g_file_open;
     options::set_title_screen(sign);
     if (sign) {
-        hint::sign(ui::label("title.coop"), ui::label("title.coop_play"), gamepad::connected(0));
+        hint::sign(ui::label("title.coop"), ui::label("title.coop_play"), gamepad::pad_last());
     } else if (shown) {
         hint::clear_sign();
     }
@@ -425,8 +432,16 @@ void layout_draw(Cpu& c, HleFunction original) {
     constexpr uint32_t kLayoutName = 0x0C;
     constexpr uint32_t kLayoutShown = 0x2C;
     bool hud = c.lr == kHudLayoutReturn;
-    if (g_scene == kSceneTitle && rd8(c.r[3] + kLayoutShown) != 0 && guest_text_is(c.r[3] + kLayoutName, "MnStStartPlay")) {
-        g_start_play_step = g_hud_step;
+    if (g_scene == kSceneTitle && rd8(c.r[3] + kLayoutShown) != 0 && guest_text_is(c.r[3] + kLayoutName, "MnStStartSave")) {
+        g_file_list_step = g_hud_step;
+    }
+    if (g_scene == kSceneTitle && guest_text_is(c.r[3] + kLayoutName, "MnStStartPlay")) {
+        constexpr uint32_t kPlayState = 0x38;
+        constexpr uint32_t kPlayStateInner = 0x04;
+        constexpr uint32_t kPlayOpen = 0xD4;
+        uint32_t state = rd32(c.r[3] + kPlayState);
+        uint32_t inner = is_guest_pointer(state) ? rd32(state + kPlayStateInner) : 0;
+        g_file_open = is_guest_pointer(inner) && rd8(inner + kPlayOpen) != 0;
     }
     bool minimap = hud && guest_text_is(c.r[3] + kLayoutName, "MnFdMap");
     if (hud) {

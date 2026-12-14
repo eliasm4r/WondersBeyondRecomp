@@ -100,6 +100,7 @@ std::array<std::atomic<bool>, kSlots> g_rumble{};
 std::array<std::atomic<int>, kSlots> g_player{};
 std::once_flag g_started;
 std::atomic<int> g_shown_family{static_cast<int>(padmap::Family::Xbox)};
+std::atomic<bool> g_pad_last{false};
 
 padmap::Family family_of(SDL_GamepadType type) {
     switch (type) {
@@ -533,6 +534,7 @@ void worker() {
                 bool pressing = std::any_of(pressed.held.begin(), pressed.held.end(), [](bool held) { return held; });
                 if (pressing && !pads[slot].pressing) {
                     last_used = static_cast<int>(slot);
+                    g_pad_last.store(true);
                 }
                 pads[slot].pressing = pressing;
             }
@@ -625,6 +627,14 @@ void set_outputs(uint32_t slot, bool rumble, uint8_t leds) {
     }
     g_rumble[slot] = rumble;
     g_player[slot] = player;
+}
+
+void note_keyboard() {
+    g_pad_last.store(false);
+}
+
+bool pad_last() {
+    return g_pad_last.load();
 }
 
 padmap::Family shown_family() {

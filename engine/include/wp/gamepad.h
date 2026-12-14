@@ -40,5 +40,7 @@ uint32_t menu_buttons();
 int held_physical();
 bool physical_held(int physical);
 padmap::Family shown_family();
+void note_keyboard();
+bool pad_last();
 
 }

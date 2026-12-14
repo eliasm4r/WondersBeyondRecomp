@@ -25,6 +25,7 @@
 #include "wp/game.h"
 #include "wp/gx.h"
 #include "wp/ghosts.h"
+#include "wp/gamepad.h"
 #include "wp/hint.h"
 #include "wp/gx_render.h"
 #include "wp/input.h"
@@ -219,6 +220,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     case WM_KEYDOWN: {
         bool repeat = (lparam & (1 << 30)) != 0;
+        gamepad::note_keyboard();
         if (wparam == VK_F11 && !repeat) {
             set_fullscreen(window, !g_fullscreen);
             settings::store("video.fullscreen", g_fullscreen ? "1" : "0");

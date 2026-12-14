@@ -33,6 +33,7 @@
 #include "wp/game.h"
 #include "wp/gx.h"
 #include "wp/ghosts.h"
+#include "wp/gamepad.h"
 #include "wp/hint.h"
 #include "wp/gx_render.h"
 #include "wp/host_stacks.h"
@@ -412,6 +413,7 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         }
         return;
     case SDL_EVENT_KEY_DOWN: {
+        gamepad::note_keyboard();
         if (event.key.scancode == SDL_SCANCODE_AC_BACK) {
             if (!event.key.repeat) {
                 if (chat::open()) {
