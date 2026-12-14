@@ -92,7 +92,7 @@ bool g_exit_held = false;
 bool g_exit_taken = false;
 bool g_exit_loaded = false;
 bool g_exit_arrived = false;
-int g_exit_ready_shown = -1;
+std::string g_waiting_names;
 
 constexpr float kAnywhere = 1e9f;
 constexpr uint64_t kStoryApartSteps = 120;
@@ -108,11 +108,15 @@ void publish_waiting() {
     online::set_waiting(g_exit_taken ? exit_kind() : g_in_story ? presence::kWaitingScene : presence::kNotWaiting);
 }
 
-void show_waiting(const char* label, int missing) {
+void show_waiting(const char* label, int missing, const std::string& names) {
+    if (names == g_waiting_names) {
+        return;
+    }
+    g_waiting_names = names;
     size_t players = static_cast<size_t>(coop_players_here());
     char line[160];
     std::snprintf(line, sizeof line, ui::label(label), static_cast<int>(players) - missing, static_cast<int>(players));
-    hint::note({line, ui::label("hint.go_alone")}, static_cast<double>(players - missing) / players);
+    hint::note({line, names, ui::label("hint.go_alone")}, static_cast<double>(players - missing) / players);
 }
 
 constexpr double kAloneHoldSeconds = 1.5;
@@ -145,7 +149,7 @@ bool go_alone() {
     return true;
 }
 
-int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach = kExitReach) {
+int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach = kExitReach, std::string* names = nullptr) {
     int missing = 0;
     for (const presence::Peer& peer : online::peers()) {
         if (peer.zone != disc::current_field() || peer.zone == 0) {
@@ -156,6 +160,9 @@ int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach
         float dz = peer.position[2] - here[2];
         if (peer.pose.waiting != kind || dx * dx + dy * dy + dz * dz > reach * reach) {
             missing++;
+            if (names) {
+                *names += (names->empty() ? "" : ", ") + peer.name;
+            }
         }
     }
     return missing;
@@ -163,7 +170,7 @@ int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach
 
 void release_exit() {
     g_exit_held = false;
-    g_exit_ready_shown = -1;
+    g_waiting_names.clear();
     hint::clear_note();
 }
 bool g_restoring_field = false;
@@ -315,16 +322,14 @@ void layout_draw(Cpu& c, HleFunction original) {
 void scene_manager_run_begin(Cpu& c, HleFunction original) {
     puppets_scene_change(c);
     if (g_story_held) {
-        int missing = online::running() ? exit_waiting_for(keep_publishing(), presence::kWaitingScene, kAnywhere) : 0;
+        std::string names;
+        int missing = online::running() ? exit_waiting_for(keep_publishing(), presence::kWaitingScene, kAnywhere, &names) : 0;
         if (missing > 0 && !go_alone()) {
-            if (missing != g_exit_ready_shown) {
-                g_exit_ready_shown = missing;
-                show_waiting("hint.waiting_scene", missing);
-            }
+            show_waiting("hint.waiting_scene", missing, names);
             return;
         }
         g_story_held = false;
-        g_exit_ready_shown = -1;
+        g_waiting_names.clear();
         hint::clear_note();
         if (missing == 0) {
             log::write("online", "everyone is in the story scene");
@@ -386,15 +391,15 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         }
     }
     if (g_exit_held) {
-        int missing = online::running() ? exit_waiting_for(keep_publishing(), exit_kind()) : 0;
+        std::string names;
+        int missing = online::running() ? exit_waiting_for(keep_publishing(), exit_kind(), kExitReach, &names) : 0;
         if (missing == 0 || go_alone()) {
             release_exit();
             log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
             call(c, kSceneManagerGet);
             call(c, kEndScene);
-        } else if (missing != g_exit_ready_shown) {
-            g_exit_ready_shown = missing;
-            show_waiting(g_exit_to_attraction ? "hint.waiting_attraction" : "hint.waiting_exit", missing);
+        } else {
+            show_waiting(g_exit_to_attraction ? "hint.waiting_attraction" : "hint.waiting_exit", missing, names);
         }
     }
     coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
