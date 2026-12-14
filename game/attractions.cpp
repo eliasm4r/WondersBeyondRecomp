@@ -68,6 +68,75 @@ void update_mode() {
     attraction::set_mode(mode);
 }
 
+constexpr uint32_t kDanceScore = 0x1f68;
+constexpr uint32_t kBashScore = 0x2d48;
+constexpr uint32_t kFlightScore = 0x7df4;
+constexpr uint32_t kCakeScore = 0x8d68;
+constexpr auto kResultsShown = std::chrono::seconds(15);
+int64_t g_attraction_score = -1;
+int g_result_attraction = -1;
+bool g_result_due = false;
+std::vector<std::pair<std::string, uint32_t>> g_results;
+std::chrono::steady_clock::time_point g_results_changed{};
+bool g_results_on_screen = false;
+
+void add_result(const std::string& name, uint32_t score) {
+    auto known = std::find_if(g_results.begin(), g_results.end(), [&](const auto& entry) { return entry.first == name; });
+    if (known != g_results.end()) {
+        known->second = score;
+    } else {
+        g_results.push_back({name, score});
+    }
+    g_results_changed = std::chrono::steady_clock::now();
+    g_results_on_screen = false;
+    log::write("online", "%s scored %u", name.c_str(), score);
+}
+
+std::string grouped(uint32_t score) {
+    std::string digits = std::to_string(score);
+    for (int i = static_cast<int>(digits.size()) - 3; i > 0; i -= 3) {
+        digits.insert(static_cast<size_t>(i), " ");
+    }
+    return digits;
+}
+
+void send_result(bool park) {
+    if (!g_result_due || !park || !online::running()) {
+        return;
+    }
+    g_result_due = false;
+    send_attraction_result(static_cast<uint32_t>(g_result_attraction), static_cast<uint32_t>(g_attraction_score));
+    std::string name;
+    uint32_t character = 0;
+    uint32_t zone = 0;
+    online::own_state(name, character, zone);
+    add_result(name, static_cast<uint32_t>(g_attraction_score));
+}
+
+void show_results() {
+    if (g_results.size() < 2 || g_scene != kScenePark || coop_waiting() || g_results_on_screen) {
+        return;
+    }
+    if (std::chrono::steady_clock::now() - g_results_changed > kResultsShown) {
+        return;
+    }
+    auto ranked = g_results;
+    std::stable_sort(ranked.begin(), ranked.end(), [](const auto& a, const auto& b) { return a.second > b.second; });
+    std::vector<std::string> lines{ui::label("hint.results")};
+    for (size_t i = 0; i < ranked.size(); i++) {
+        lines.push_back(std::to_string(i + 1) + ". " + ranked[i].first + "   " + grouped(ranked[i].second));
+    }
+    hint::note(lines, 1.0);
+    g_results_on_screen = true;
+}
+
+void hide_results() {
+    if (g_results_on_screen && std::chrono::steady_clock::now() - g_results_changed > kResultsShown) {
+        hint::clear_note();
+        g_results_on_screen = false;
+    }
+}
+
 bool guest_text_is(uint32_t address, const char* text) {
     size_t length = std::strlen(text);
     for (size_t i = 0; i <= length; i++) {
@@ -206,6 +275,12 @@ void read_test_request() {
 
 }
 
+void attraction_result(const std::string& name, uint32_t attraction, uint32_t score) {
+    if (static_cast<int>(attraction) == g_result_attraction) {
+        add_result(name, score);
+    }
+}
+
 bool coop_in_scene() {
     return g_in_story || g_story_held;
 }
@@ -228,6 +303,14 @@ void pick_scene(Cpu& c, HleFunction original) {
     }
     if (scene != g_scene) {
         log::write("game", "scene %d", scene);
+        if (scene == kSceneAttraction) {
+            g_attraction_score = -1;
+            g_result_attraction = g_attraction;
+            g_results.clear();
+        } else if (g_scene == kSceneAttraction && g_attraction_score >= 0) {
+            g_result_due = true;
+            log::write("game", "attraction score %lld", static_cast<long long>(g_attraction_score));
+        }
     }
     g_scene = scene;
     update_mode();
@@ -395,7 +478,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         int missing = online::running() ? exit_waiting_for(keep_publishing(), exit_kind(), kExitReach, &names) : 0;
         if (missing == 0 || go_alone()) {
             release_exit();
-            log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
+            if (missing == 0) {
+                log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
+            }
             call(c, kSceneManagerGet);
             call(c, kEndScene);
         } else {
@@ -403,6 +488,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         }
     }
     coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
+    send_result(park);
+    show_results();
+    hide_results();
     modifiers_frame(c, park);
     achievements_frame(c, park, g_scene == kSceneTitle);
     if (attraction::mode() == attraction::Mode::Shake) {
@@ -1115,7 +1203,26 @@ void note_dance(Cpu& c, int part) {
 
 }
 
+void bash_step(Cpu& c, HleFunction original) {
+    uint32_t bash = c.r[3];
+    original(c);
+    g_attraction_score = static_cast<int32_t>(rd32(bash + kBashScore));
+}
+
+void flight_score(Cpu& c, HleFunction original) {
+    uint32_t flight = c.r[3];
+    original(c);
+    g_attraction_score = static_cast<int32_t>(rd32(flight + kFlightScore));
+}
+
+void cake_score(Cpu& c, HleFunction original) {
+    uint32_t cake = c.r[3];
+    original(c);
+    g_attraction_score = static_cast<int32_t>(rd32(cake + kCakeScore));
+}
+
 void dance_frame(Cpu& c, HleFunction original) {
+    g_attraction_score = static_cast<int32_t>(rd32(c.r[3] + kDanceScore));
     note_dance(c, 0);
     original(c);
 }

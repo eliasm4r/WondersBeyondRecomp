@@ -1,4 +1,5 @@
 #include "coop.h"
+#include "attractions.h"
 #include "achievement_rules.h"
 #include "coop_rules.h"
 #include "modifiers.h"
@@ -39,6 +40,9 @@ void apply_hits(Cpu& c) {
             }
             if (known != g_hits_heard.end() && event.kind == kSharedDamage && static_cast<int32_t>(event.serial - last) > 0) {
                 apply_shared_damage(c, event.id, event.f1, event.f2);
+            }
+            if (known != g_hits_heard.end() && event.kind == kAttractionResult && static_cast<int32_t>(event.serial - last) > 0) {
+                attraction_result(peer.name, event.a, event.b);
             }
         }
         heard.push_back({peer.id, newest});
