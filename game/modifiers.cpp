@@ -21,6 +21,7 @@
 #include "wp/memory.h"
 #include "wp/online.h"
 #include "wp/settings.h"
+#include "wp/ui_text.h"
 
 namespace wp::game {
 
@@ -249,7 +250,12 @@ void publish_player() {
         if (names() && peer.zone != 0 && peer.zone == zone) {
             std::array<float, 3> at = peer.position;
             puppets_position(peer.id, at);
-            markers.push_back({{at[0], at[1] + kMarkerHeight, at[2]}, peer.name, online::player_color(peer.id)});
+            static const char* const kWaitingTags[] = {nullptr, "online.tag.exit", "online.tag.scene", "online.tag.attraction"};
+            std::string label = peer.name;
+            if (peer.pose.waiting < std::size(kWaitingTags) && kWaitingTags[peer.pose.waiting]) {
+                label += std::string(" (") + ui::label(kWaitingTags[peer.pose.waiting]) + ")";
+            }
+            markers.push_back({{at[0], at[1] + kMarkerHeight, at[2]}, label, online::player_color(peer.id)});
         }
     }
     ghosts::View view;
