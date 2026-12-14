@@ -62,7 +62,7 @@ std::vector<uint8_t> read_save(uint32_t data) {
 }
 
 void coop_frame(Cpu& c, bool share) {
-    if (!online::synced()) {
+    if (!coop_on()) {
         g_received.clear();
         g_hits_heard.clear();
         g_frames = 0;
@@ -107,7 +107,7 @@ void coop_frame(Cpu& c, bool share) {
 }
 
 int coop_players_here() {
-    if (!online::synced()) {
+    if (!coop_on()) {
         return 1;
     }
     uint32_t zone = disc::current_field();
@@ -123,7 +123,7 @@ uint32_t coop_zone_to_join(Cpu& c) {
         g_met_host |= peer.hosting && peer.zone != 0 && peer.zone == disc::current_field();
     }
     uint32_t data = save_data(c);
-    if (!data || g_received.empty() || !online::synced()) {
+    if (!data || g_received.empty() || !coop_on()) {
         return 0;
     }
     uint16_t mine = rd16(data);
@@ -149,7 +149,7 @@ uint32_t coop_zone_to_join(Cpu& c) {
 
 void coop_before_field_load(Cpu& c) {
     uint32_t data = save_data(c);
-    if (!data || g_received.empty() || !online::synced()) {
+    if (!data || g_received.empty() || !coop_on()) {
         return;
     }
     std::vector<uint8_t> mine = read_save(data);

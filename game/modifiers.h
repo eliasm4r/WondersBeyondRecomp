@@ -11,6 +11,7 @@ uint32_t save_data(Cpu& c);
 void force_hero(Cpu& c);
 std::array<float, 3> keep_publishing();
 std::array<float, 3> hero_position();
+bool coop_on();
 void modifiers_frame(Cpu& c, bool park);
 void kinetic_energy_update(Cpu& c, HleFunction original);
 void chase_step(Cpu& c, HleFunction original);

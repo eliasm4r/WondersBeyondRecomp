@@ -347,6 +347,7 @@ uint32_t save_data(Cpu& c) {
 }
 
 bool g_hero_forced = false;
+bool g_story_started = false;
 
 void start_online_once() {
     static const bool started = (online::start_from_environment(), true);
@@ -388,9 +389,16 @@ void force_hero(Cpu& c) {
     }
 }
 
+bool coop_on() {
+    return g_story_started && online::synced();
+}
+
 void modifiers_frame(Cpu& c, bool park) {
+    if (uint32_t data = save_data(c)) {
+        g_story_started = rd16(data + kSaveChapter) >= kFirstChapter;
+    }
     g_in_park = park;
-    input::set_masked_buttons((park && g_hero_forced && online::synced() ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
+    input::set_masked_buttons((park && g_hero_forced && coop_on() ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
