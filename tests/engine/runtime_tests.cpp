@@ -19,6 +19,7 @@
 
 #include "wp/fast_clock.h"
 #include "../../game/achievement_rules.h"
+#include "../../game/coop_rules.h"
 #include "wp/fiber.h"
 #include "wp/touch.h"
 #include "wp/attraction.h"
@@ -369,6 +370,22 @@ void test_presence() {
         host_saw_waiting = host_saw_waiting || (peer.name == "First" && peer.pose.waiting);
     }
     CHECK(host_saw_waiting);
+    wp::presence::Pose chunked;
+    chunked.progress_index = 3;
+    chunked.progress_total = 5;
+    chunked.progress_hash = 77;
+    chunked.progress_chunk[0] = 9;
+    chunked.progress_chunk[63] = 8;
+    chunked.chat_serial = 4;
+    chunked.chat_quick = 1;
+    first.send({1.5f, 2.0f, 3.0f}, 0, chunked);
+    settle(1.3);
+    bool saw_chunk = false;
+    for (const auto& peer : host.peers()) {
+        saw_chunk = saw_chunk || (peer.name == "First" && peer.pose.progress_index == 3 && peer.pose.progress_total == 5 && peer.pose.progress_hash == 77 && peer.pose.progress_chunk[0] == 9 &&
+                                  peer.pose.progress_chunk[63] == 8 && peer.pose.chat_serial == 4);
+    }
+    CHECK(saw_chunk);
     wp::presence::Pose pose;
     wp::presence::Event sent;
     sent.serial = 9;
@@ -644,6 +661,38 @@ void test_presence_session() {
     std::vector<uint8_t> message;
     int opcode = 0;
     CHECK(wp::relay::unframe(huge, message, opcode) && opcode == 8);
+}
+
+void test_coop_rules() {
+    std::vector<uint8_t> mine(0x14c0, 0);
+    std::vector<uint8_t> theirs(0x14c0, 0);
+    mine[0] = 0x0b;
+    mine[1] = 0xfe;
+    theirs[0] = 0x0c;
+    theirs[1] = 0x00;
+    mine[0x28 + 8 * 3 + 1] = 100;
+    theirs[0x28 + 8 * 3 + 1] = 40;
+    theirs[0x500] = 7;
+    mine[0x1474] = 0x55;
+    theirs[0x1474] = 0x11;
+    mine[0x14a8] = 3;
+    theirs[0x14a8] = 5;
+    mine[0x1200] = 9;
+    CHECK(wp::game::merge_progress(mine.data(), theirs.data()));
+    CHECK(wp::game::save_chapter(mine.data()) == 0x0c00);
+    CHECK(mine[0x500] == 7);
+    CHECK(mine[0x28 + 8 * 3 + 1] == 100);
+    CHECK(mine[0x1474] == 0x55 && mine[0x1200] == 9);
+    CHECK(mine[0x14a8] == 7);
+    CHECK(!wp::game::merge_progress(mine.data(), theirs.data()));
+    std::vector<uint8_t> behind(0x14c0, 0);
+    behind[0x28 + 8 * 5 + 1] = 100;
+    behind[0x10c0] = 0x80;
+    behind[0x1071 + 2 * 4 + 1] = 1;
+    behind[0x700] = 1;
+    CHECK(wp::game::merge_progress(mine.data(), behind.data()));
+    CHECK(mine[0x28 + 8 * 5 + 1] == 100 && mine[0x10c0] == 0x80 && mine[0x1071 + 2 * 4 + 1] == 1);
+    CHECK(mine[0x700] == 0 && wp::game::save_chapter(mine.data()) == 0x0c00);
 }
 
 void test_achievement_rules() {
@@ -3639,6 +3688,7 @@ int main() {
     test_disc_drive();
     test_save_backups();
     test_presence();
+    test_coop_rules();
     test_chat();
     test_presence_rejoin();
     test_presence_session();

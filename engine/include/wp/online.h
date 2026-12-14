@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "wp/presence.h"
@@ -53,6 +54,8 @@ std::string other_version();
 bool reconnecting();
 void say_goodbye();
 void set_waiting(bool waiting);
+void set_progress(const std::vector<uint8_t>& data);
+std::vector<std::pair<uint32_t, std::vector<uint8_t>>> take_progress();
 inline constexpr const char* kColorNames[] = {"auto", "yellow", "blue", "green", "red", "purple", "orange", "pink", "white"};
 
 uint32_t player_color(uint32_t id);

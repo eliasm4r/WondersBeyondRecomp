@@ -11,6 +11,7 @@ namespace wp::presence {
 constexpr size_t kMostEvents = 16;
 constexpr size_t kChatCharacters = 100;
 constexpr size_t kChatBytes = 160;
+constexpr size_t kProgressChunk = 64;
 
 std::string clean_chat(const std::string& text);
 
@@ -40,6 +41,10 @@ struct Pose {
     uint32_t chat_quick = 0;
     std::string chat_text;
     bool waiting = false;
+    uint16_t progress_index = 0;
+    uint16_t progress_total = 0;
+    uint32_t progress_hash = 0;
+    std::array<uint8_t, kProgressChunk> progress_chunk{};
 };
 
 struct Snapshot {

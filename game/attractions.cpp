@@ -1,5 +1,6 @@
 #include "attractions.h"
 #include "achievements.h"
+#include "coop.h"
 #include "modifiers.h"
 #include "prompts.h"
 #include "puppets.h"
@@ -189,6 +190,7 @@ void field_data_load(Cpu& c, HleFunction original) {
     }
     g_exit_loaded = g_exit_taken;
     Cpu kept = c;
+    coop_before_field_load(c);
     force_hero(c);
     c = kept;
     original(c);
@@ -272,6 +274,17 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         g_exit_arrived = false;
         online::set_waiting(false);
     }
+    static auto next_join = std::chrono::steady_clock::now();
+    if (park && !g_exit_held && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
+        next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        if (uint32_t zone = coop_zone_to_join(c)) {
+            log::write("online", "going to zone %04u where the other players are", zone);
+            g_field_before_choice = (zone / 100) << 8 | (zone % 100);
+            g_restoring_field = true;
+            call(c, kSceneManagerGet);
+            call(c, kEndScene);
+        }
+    }
     if (g_exit_held) {
         int missing = online::running() ? exit_waiting_for(keep_publishing()) : 0;
         if (missing == 0) {
@@ -287,6 +300,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
             hint::note({line}, static_cast<double>(players - missing) / players);
         }
     }
+    coop_frame(c);
     modifiers_frame(c, park);
     achievements_frame(c, park, g_scene == kSceneTitle);
     if (attraction::mode() == attraction::Mode::Shake) {

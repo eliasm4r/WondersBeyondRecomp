@@ -1,0 +1,73 @@
+#include "coop_rules.h"
+
+#include <cstring>
+
+namespace wp::game {
+
+namespace {
+
+constexpr uint32_t kStoryBytes = 0x1190;
+constexpr uint32_t kSaveBytes = 0x14c0;
+constexpr uint32_t kFriendship = 0x28;
+constexpr uint32_t kFriendshipStride = 8;
+constexpr uint32_t kFriendshipSlots = 198;
+constexpr uint32_t kCollection = 0x1071;
+constexpr uint32_t kCollectionItems = 28;
+constexpr uint32_t kQuills = 0x10c0;
+constexpr uint32_t kQuillBytes = 8;
+constexpr uint32_t kHeroes = 0x14a8;
+
+uint16_t be16(const uint8_t* p) {
+    return static_cast<uint16_t>(p[0] << 8 | p[1]);
+}
+
+bool raise(uint8_t& mine, uint8_t value) {
+    if ((mine | value) == mine) {
+        return false;
+    }
+    mine |= value;
+    return true;
+}
+
+bool merge_items(uint8_t* mine, const uint8_t* theirs) {
+    bool changed = false;
+    for (uint32_t slot = 0; slot < kFriendshipSlots; slot++) {
+        uint32_t at = kFriendship + slot * kFriendshipStride;
+        if (be16(theirs + at) > be16(mine + at)) {
+            std::memcpy(mine + at, theirs + at, kFriendshipStride);
+            changed = true;
+        }
+    }
+    for (uint32_t item = 0; item < kCollectionItems; item++) {
+        uint32_t at = kCollection + 2 * item;
+        if (be16(theirs + at) > be16(mine + at)) {
+            std::memcpy(mine + at, theirs + at, 2);
+            changed = true;
+        }
+    }
+    for (uint32_t i = 0; i < kQuillBytes; i++) {
+        changed |= raise(mine[kQuills + i], theirs[kQuills + i]);
+    }
+    changed |= raise(mine[kHeroes], theirs[kHeroes]);
+    return changed;
+}
+
+}
+
+uint16_t save_chapter(const uint8_t* save) {
+    return be16(save);
+}
+
+bool merge_progress(uint8_t* mine, const uint8_t* theirs) {
+    if (save_chapter(theirs) <= save_chapter(mine)) {
+        return merge_items(mine, theirs);
+    }
+    uint8_t before[kSaveBytes];
+    std::memcpy(before, mine, kSaveBytes);
+    std::memcpy(mine, theirs, kStoryBytes);
+    merge_items(mine, before);
+    raise(mine[kHeroes], theirs[kHeroes]);
+    return true;
+}
+
+}

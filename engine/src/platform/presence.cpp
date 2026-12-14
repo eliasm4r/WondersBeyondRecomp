@@ -51,6 +51,8 @@ constexpr size_t kEchoHoldAt = kEchoTimeAt + 4;
 constexpr size_t kPacketBytes = kEchoHoldAt + 4;
 constexpr uint32_t kFlagHosting = 1;
 constexpr uint32_t kFlagWaiting = 2;
+constexpr uint32_t kFlagProgress = 4;
+constexpr size_t kProgressBytes = 8 + kProgressChunk;
 constexpr uint32_t kColorShift = 8;
 constexpr int kLongestPing = 10000;
 constexpr size_t kEventWords = 14;
@@ -139,6 +141,21 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
         return false;
     }
     size_t chat_at = kPacketBytes + count * kEventBytes;
+    peer.pose.progress_total = 0;
+    if ((get32(data + kFlagsAt) & kFlagProgress) != 0) {
+        if (size < chat_at + kProgressBytes) {
+            return false;
+        }
+        uint32_t place = get32(data + chat_at);
+        peer.pose.progress_index = static_cast<uint16_t>(place >> 16);
+        peer.pose.progress_total = static_cast<uint16_t>(place & 0xFFFF);
+        peer.pose.progress_hash = get32(data + chat_at + 4);
+        std::memcpy(peer.pose.progress_chunk.data(), data + chat_at + 8, kProgressChunk);
+        if (peer.pose.progress_index >= peer.pose.progress_total) {
+            peer.pose.progress_total = 0;
+        }
+        chat_at += kProgressBytes;
+    }
     peer.pose.chat_serial = 0;
     peer.pose.chat_quick = 0;
     peer.pose.chat_text.clear();
@@ -669,8 +686,16 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     uint8_t packet[kLargestDatagram] = {};
     size_t events = std::min(pose.events.size(), kMostEvents);
     size_t length = kPacketBytes + events * kEventBytes;
+    std::string text = pose.chat_serial != 0 ? clean_chat(pose.chat_text) : std::string();
+    size_t chat_length = pose.chat_serial != 0 ? kChatHeaderBytes + text.size() : 0;
+    bool progress = pose.progress_total != 0 && length + kProgressBytes + chat_length <= kLargestDatagram;
+    if (progress) {
+        put32(packet + length, (static_cast<uint32_t>(pose.progress_index) << 16) | pose.progress_total);
+        put32(packet + length + 4, pose.progress_hash);
+        std::memcpy(packet + length + 8, pose.progress_chunk.data(), kProgressChunk);
+        length += kProgressBytes;
+    }
     if (pose.chat_serial != 0) {
-        std::string text = clean_chat(pose.chat_text);
         put32(packet + length, pose.chat_serial);
         put32(packet + length + 4, pose.chat_quick);
         put32(packet + length + 8, static_cast<uint32_t>(text.size()));
@@ -697,7 +722,7 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     put32(packet + kMotionSerialAt, pose.motion_serial);
     put32(packet + kSentAt, pose.sent_ms);
     std::memcpy(packet + kVersionAt, m_impl->version, kVersionBytes);
-    put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting ? kFlagWaiting : 0) | ((pose.color & 0xFF) << kColorShift));
+    put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting ? kFlagWaiting : 0) | (progress ? kFlagProgress : 0) | ((pose.color & 0xFF) << kColorShift));
     put32(packet + kClockAt, static_cast<uint32_t>(m_impl->now * 1000.0));
     if (!m_peers.empty()) {
         const Peer& echoed = m_peers[m_impl->echo_next++ % m_peers.size()];

@@ -110,6 +110,63 @@ void current_chat(presence::Pose& pose, Clock::time_point now) {
     pose.chat_text = g_chat_out.front().text;
 }
 
+struct Progress {
+    uint32_t id = 0;
+    uint32_t hash = 0;
+    std::vector<uint8_t> data;
+    std::vector<bool> got;
+    uint32_t delivered = 0;
+};
+
+std::vector<uint8_t> g_progress_out;
+uint32_t g_progress_hash = 0;
+uint16_t g_progress_next = 0;
+std::vector<Progress> g_progress_in;
+std::vector<std::pair<uint32_t, std::vector<uint8_t>>> g_progress_ready;
+
+void next_progress_chunk(presence::Pose& pose) {
+    if (g_progress_out.empty()) {
+        return;
+    }
+    size_t total = (g_progress_out.size() + presence::kProgressChunk - 1) / presence::kProgressChunk;
+    uint16_t index = static_cast<uint16_t>(g_progress_next++ % total);
+    size_t at = static_cast<size_t>(index) * presence::kProgressChunk;
+    size_t count = std::min(presence::kProgressChunk, g_progress_out.size() - at);
+    pose.progress_index = index;
+    pose.progress_total = static_cast<uint16_t>(total);
+    pose.progress_hash = g_progress_hash;
+    pose.progress_chunk.fill(0);
+    std::memcpy(pose.progress_chunk.data(), g_progress_out.data() + at, count);
+}
+
+void note_progress(const std::vector<presence::Peer>& peers) {
+    g_progress_in.erase(std::remove_if(g_progress_in.begin(), g_progress_in.end(), [&](const Progress& entry) {
+        return std::none_of(peers.begin(), peers.end(), [&](const presence::Peer& peer) { return peer.id == entry.id; });
+    }), g_progress_in.end());
+    for (const presence::Peer& peer : peers) {
+        if (peer.pose.progress_total == 0) {
+            continue;
+        }
+        auto entry = std::find_if(g_progress_in.begin(), g_progress_in.end(), [&](const Progress& known) { return known.id == peer.id; });
+        if (entry == g_progress_in.end()) {
+            g_progress_in.push_back({peer.id});
+            entry = g_progress_in.end() - 1;
+        }
+        size_t total = peer.pose.progress_total;
+        if (entry->hash != peer.pose.progress_hash || entry->got.size() != total) {
+            entry->hash = peer.pose.progress_hash;
+            entry->data.assign(total * presence::kProgressChunk, 0);
+            entry->got.assign(total, false);
+        }
+        std::memcpy(entry->data.data() + static_cast<size_t>(peer.pose.progress_index) * presence::kProgressChunk, peer.pose.progress_chunk.data(), presence::kProgressChunk);
+        entry->got[peer.pose.progress_index] = true;
+        if (entry->delivered != entry->hash && std::all_of(entry->got.begin(), entry->got.end(), [](bool got) { return got; })) {
+            entry->delivered = entry->hash;
+            g_progress_ready.push_back({entry->id, entry->data});
+        }
+    }
+}
+
 void note_chat(const std::vector<presence::Peer>& peers) {
     std::vector<std::pair<uint32_t, uint32_t>> seen;
     for (const presence::Peer& peer : peers) {
@@ -206,6 +263,9 @@ void pump_loop(std::shared_ptr<Session> session) {
             zone = g_zone;
             updated = g_updated;
             current_chat(pose, Clock::now());
+            if (Clock::now() >= next_send) {
+                next_progress_chunk(pose);
+            }
         }
         std::vector<presence::Peer> seen;
         std::string other;
@@ -245,6 +305,7 @@ void pump_loop(std::shared_ptr<Session> session) {
             }
             note_changes(g_peers, seen);
             note_chat(seen);
+            note_progress(seen);
             if (seen.size() != g_peers.size()) {
                 log::write("online", "%zu other player(s) connected", seen.size());
                 g_version++;
@@ -780,6 +841,26 @@ bool send_chat(uint32_t quick, const std::string& text) {
     }
     g_chat_out.push_back({g_chat_serial, quick, quick != 0 ? "" : clean});
     return true;
+}
+
+void set_progress(const std::vector<uint8_t>& data) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    uint32_t hash = 2166136261u;
+    for (uint8_t byte : data) {
+        hash = (hash ^ byte) * 16777619u;
+    }
+    if (hash == 0) {
+        hash = 1;
+    }
+    g_progress_out = data;
+    g_progress_hash = hash;
+}
+
+std::vector<std::pair<uint32_t, std::vector<uint8_t>>> take_progress() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> ready;
+    ready.swap(g_progress_ready);
+    return ready;
 }
 
 std::vector<Chat> take_chat() {
