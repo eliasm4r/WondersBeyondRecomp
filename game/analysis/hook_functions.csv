@@ -67,3 +67,4 @@ address,name
 0x800c4680,VisibilityStep
 0x80122480,FieldDataLoad
 0x802076a0,EndScene
+0x80040d00,BattleStep

@@ -430,6 +430,7 @@ void modifiers_frame(Cpu& c, bool park) {
 }
 
 void chase_step(Cpu& c, HleFunction original) {
+    coop_challenge_step();
     uint32_t accessor = c.r[4];
     Chased* slot = &g_chased[0];
     for (Chased& entry : g_chased) {

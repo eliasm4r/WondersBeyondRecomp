@@ -97,15 +97,27 @@ std::string g_waiting_names;
 constexpr float kAnywhere = 1e9f;
 constexpr uint64_t kStoryApartSteps = 120;
 bool g_in_story = false;
-bool g_story_held = false;
+uint8_t g_held_for = presence::kNotWaiting;
+uint64_t g_hud_step = 0;
+uint64_t g_challenge_step = 0;
+uint64_t g_challenge_call = 0;
+uint64_t g_challenge_streak = 0;
+bool g_challenge_started = false;
+constexpr uint64_t kChallengeQuietSteps = 120;
+constexpr uint64_t kChallengeGapSteps = 2;
+constexpr uint64_t kChallengeSteadySteps = 30;
 uint64_t g_story_end_step = 0;
 
 uint8_t exit_kind() {
     return g_exit_to_attraction ? presence::kWaitingAttraction : presence::kWaitingExit;
 }
 
+bool in_challenge() {
+    return g_challenge_step != 0 && g_hud_step - g_challenge_step <= kChallengeQuietSteps;
+}
+
 void publish_waiting() {
-    online::set_waiting(g_exit_taken ? exit_kind() : g_in_story ? presence::kWaitingScene : presence::kNotWaiting);
+    online::set_waiting(g_exit_taken ? exit_kind() : g_in_story ? presence::kWaitingScene : in_challenge() ? presence::kWaitingChallenge : presence::kNotWaiting);
 }
 
 void show_waiting(const char* label, int missing, const std::string& names) {
@@ -175,7 +187,6 @@ void release_exit() {
 }
 bool g_restoring_field = false;
 constexpr const char* kHeroSettings[] = {"pikachu", "oshawott", "snivy", "tepig"};
-uint64_t g_hud_step = 0;
 uint64_t g_map_step = 0;
 uint64_t g_choice_step = 0;
 uint64_t g_frame_step = 0;
@@ -206,12 +217,29 @@ void read_test_request() {
 
 }
 
+void coop_challenge_step() {
+    g_challenge_streak = g_hud_step - g_challenge_call <= kChallengeGapSteps ? g_challenge_streak + 1 : 1;
+    g_challenge_call = g_hud_step;
+    if (g_challenge_streak < kChallengeSteadySteps) {
+        return;
+    }
+    if (!in_challenge()) {
+        g_challenge_started = true;
+    }
+    g_challenge_step = g_hud_step;
+}
+
+void battle_step(Cpu& c, HleFunction original) {
+    coop_challenge_step();
+    original(c);
+}
+
 bool coop_in_scene() {
-    return g_in_story || g_story_held;
+    return g_in_story || g_held_for == presence::kWaitingScene;
 }
 
 bool coop_waiting() {
-    return g_exit_held || g_story_held;
+    return g_exit_held || g_held_for != presence::kNotWaiting;
 }
 
 void pick_scene(Cpu& c, HleFunction original) {
@@ -321,18 +349,19 @@ void layout_draw(Cpu& c, HleFunction original) {
 
 void scene_manager_run_begin(Cpu& c, HleFunction original) {
     puppets_scene_change(c);
-    if (g_story_held) {
+    if (g_held_for != presence::kNotWaiting) {
         std::string names;
-        int missing = online::running() ? exit_waiting_for(keep_publishing(), presence::kWaitingScene, kAnywhere, &names) : 0;
+        int missing = online::running() ? exit_waiting_for(keep_publishing(), g_held_for, kAnywhere, &names) : 0;
+        bool scene = g_held_for == presence::kWaitingScene;
         if (missing > 0 && !go_alone()) {
-            show_waiting("hint.waiting_scene", missing, names);
+            show_waiting(scene ? "hint.waiting_scene" : "hint.waiting_challenge", missing, names);
             return;
         }
-        g_story_held = false;
+        g_held_for = presence::kNotWaiting;
         g_waiting_names.clear();
         hint::clear_note();
         if (missing == 0) {
-            log::write("online", "everyone is in the story scene");
+            log::write("online", scene ? "everyone is in the story scene" : "everyone is in the challenge");
         }
     }
     original(c);
@@ -365,9 +394,28 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         if (!in_story) {
             g_story_end_step = g_hud_step;
         } else if (!g_exit_taken && g_hud_step - g_story_end_step > kStoryApartSteps && exit_waiting_for(keep_publishing(), presence::kWaitingScene, kAnywhere) > 0) {
-            g_story_held = true;
+            g_held_for = presence::kWaitingScene;
             g_alone_armed = false;
             log::write("online", "waiting for the other players to start the story scene");
+        }
+    }
+    static double fake_challenge_from = -1, fake_challenge_to = -1;
+    static const bool fake_challenge = std::getenv("WP_FAKE_CHALLENGE") && std::sscanf(std::getenv("WP_FAKE_CHALLENGE"), "%lf,%lf", &fake_challenge_from, &fake_challenge_to) == 2;
+    if (fake_challenge && since >= fake_challenge_from && since < fake_challenge_to) {
+        coop_challenge_step();
+    }
+    static bool was_in_challenge = false;
+    if (in_challenge() != was_in_challenge) {
+        was_in_challenge = !was_in_challenge;
+        publish_waiting();
+    }
+    if (g_challenge_started) {
+        g_challenge_started = false;
+        log::write("online", "a challenge starts");
+        if (online::running() && !g_exit_taken && !g_in_story && exit_waiting_for(keep_publishing(), presence::kWaitingChallenge, kAnywhere) > 0) {
+            g_held_for = presence::kWaitingChallenge;
+            g_alone_armed = false;
+            log::write("online", "waiting for the other players to start the challenge");
         }
     }
     if (g_exit_loaded && loading) {
@@ -380,7 +428,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         publish_waiting();
     }
     static auto next_join = std::chrono::steady_clock::now();
-    if (park && !g_exit_held && !g_in_story && !g_story_held && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
+    if (park && !g_exit_held && !g_in_story && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
         next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         if (uint32_t zone = coop_zone_to_join(c)) {
             log::write("online", "going to zone %04u where the other players are", zone);
