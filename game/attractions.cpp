@@ -91,7 +91,24 @@ bool g_exit_loaded = false;
 bool g_exit_arrived = false;
 int g_exit_ready_shown = -1;
 
-int exit_waiting_for(const std::array<float, 3>& here) {
+constexpr float kAnywhere = 1e9f;
+constexpr uint64_t kStoryApartSteps = 120;
+bool g_in_story = false;
+bool g_story_held = false;
+uint64_t g_story_end_step = 0;
+
+void publish_waiting() {
+    online::set_waiting(g_exit_taken || g_in_story);
+}
+
+void show_waiting(const char* label, int missing) {
+    size_t players = online::peers().size() + 1;
+    char line[160];
+    std::snprintf(line, sizeof line, ui::label(label), static_cast<int>(players) - missing, static_cast<int>(players));
+    hint::note({line}, static_cast<double>(players - missing) / players);
+}
+
+int exit_waiting_for(const std::array<float, 3>& here, float reach = kExitReach) {
     int missing = 0;
     for (const presence::Peer& peer : online::peers()) {
         if (peer.zone != disc::current_field() || peer.zone == 0) {
@@ -100,7 +117,7 @@ int exit_waiting_for(const std::array<float, 3>& here) {
         float dx = peer.position[0] - here[0];
         float dy = peer.position[1] - here[1];
         float dz = peer.position[2] - here[2];
-        if (!peer.pose.waiting || dx * dx + dy * dy + dz * dz > kExitReach * kExitReach) {
+        if (!peer.pose.waiting || dx * dx + dy * dy + dz * dz > reach * reach) {
             missing++;
         }
     }
@@ -171,7 +188,7 @@ void end_scene(Cpu& c, HleFunction original) {
     if (exit && online::running()) {
         g_exit_taken = true;
         g_exit_loaded = false;
-        online::set_waiting(true);
+        publish_waiting();
     }
     if (exit && online::running() && exit_waiting_for(keep_publishing()) > 0) {
         g_exit_held = true;
@@ -246,6 +263,20 @@ void layout_draw(Cpu& c, HleFunction original) {
 
 void scene_manager_run_begin(Cpu& c, HleFunction original) {
     puppets_scene_change(c);
+    if (g_story_held) {
+        int missing = online::running() ? exit_waiting_for(keep_publishing(), kAnywhere) : 0;
+        if (missing > 0) {
+            if (missing != g_exit_ready_shown) {
+                g_exit_ready_shown = missing;
+                show_waiting("hint.waiting_scene", missing);
+            }
+            return;
+        }
+        g_story_held = false;
+        g_exit_ready_shown = -1;
+        hint::clear_note();
+        log::write("online", "everyone is in the story scene");
+    }
     original(c);
     update_prompts();
     constexpr uint64_t kSceneHiddenSteps = 60;
@@ -265,6 +296,21 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     bool scene = park && !loading && !choice_shown && (framed || g_hud_step - g_map_step > kSceneHiddenSteps);
     bool over = !park || loading || choice_shown || (g_skipping_framed ? frame_gone : map_shown);
     g_skipping = skip_scene(c, scene, over, g_scene == kSceneTitle);
+    static const auto started = std::chrono::steady_clock::now();
+    static double fake_from = -1, fake_to = -1;
+    static const bool fake = std::getenv("WP_FAKE_STORY") && std::sscanf(std::getenv("WP_FAKE_STORY"), "%lf,%lf", &fake_from, &fake_to) == 2;
+    double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    bool in_story = (scene || (fake && since >= fake_from && since < fake_to)) && online::running();
+    if (in_story != g_in_story) {
+        g_in_story = in_story;
+        publish_waiting();
+        if (!in_story) {
+            g_story_end_step = g_hud_step;
+        } else if (g_hud_step - g_story_end_step > kStoryApartSteps && exit_waiting_for(keep_publishing(), kAnywhere) > 0) {
+            g_story_held = true;
+            log::write("online", "waiting for the other players to start the story scene");
+        }
+    }
     if (g_exit_loaded && loading) {
         g_exit_arrived = true;
     }
@@ -272,7 +318,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         g_exit_taken = false;
         g_exit_loaded = false;
         g_exit_arrived = false;
-        online::set_waiting(false);
+        publish_waiting();
     }
     static auto next_join = std::chrono::steady_clock::now();
     if (park && !g_exit_held && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
@@ -294,10 +340,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
             call(c, kEndScene);
         } else if (missing != g_exit_ready_shown) {
             g_exit_ready_shown = missing;
-            size_t players = online::peers().size() + 1;
-            char line[160];
-            std::snprintf(line, sizeof line, ui::label("hint.waiting_exit"), static_cast<int>(players) - missing, static_cast<int>(players));
-            hint::note({line}, static_cast<double>(players - missing) / players);
+            show_waiting("hint.waiting_exit", missing);
         }
     }
     coop_frame(c);
