@@ -1,5 +1,7 @@
 #pragma once
 
+#include <string>
+
 #include "wp/cpu.h"
 #include "wp/hle.h"
 
@@ -13,11 +15,15 @@ void scene_manager_run_begin(Cpu& c, HleFunction original);
 void dance_frame(Cpu& c, HleFunction original);
 void dance_frame_second_part(Cpu& c, HleFunction original);
 void dance_judge(Cpu& c, HleFunction original);
+void bash_step(Cpu& c, HleFunction original);
+void flight_score(Cpu& c, HleFunction original);
+void cake_score(Cpu& c, HleFunction original);
 bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 void layout_draw(Cpu& c, HleFunction original);
 bool coop_waiting();
 bool coop_in_scene();
 void coop_challenge_step();
 void battle_step(Cpu& c, HleFunction original);
+void attraction_result(const std::string& name, uint32_t attraction, uint32_t score);
 
 }

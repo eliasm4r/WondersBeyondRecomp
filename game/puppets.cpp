@@ -384,7 +384,7 @@ void replay(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t accesso
         if (static_cast<int32_t>(event.serial - newest) > 0) {
             newest = event.serial;
         }
-        if (event.kind == kSharedDamage) {
+        if (event.kind == kSharedDamage || event.kind == kAttractionResult) {
             continue;
         }
         if (event.kind == 10) {
