@@ -25,6 +25,7 @@
 #include "wp/log.h"
 #include "wp/disc.h"
 #include "wp/hint.h"
+#include "wp/input.h"
 #include "wp/memory.h"
 #include "wp/online.h"
 #include "wp/settings.h"
@@ -105,7 +106,37 @@ void show_waiting(const char* label, int missing) {
     size_t players = online::peers().size() + 1;
     char line[160];
     std::snprintf(line, sizeof line, ui::label(label), static_cast<int>(players) - missing, static_cast<int>(players));
-    hint::note({line}, static_cast<double>(players - missing) / players);
+    hint::note({line, ui::label("hint.go_alone")}, static_cast<double>(players - missing) / players);
+}
+
+constexpr double kAloneHoldSeconds = 1.5;
+bool g_alone_armed = false;
+std::chrono::steady_clock::time_point g_alone_since{};
+
+bool go_alone() {
+    bool held = (input::held(0) & input::kButtonPlus) != 0;
+    if (!held || !g_alone_armed) {
+        if (g_alone_since != std::chrono::steady_clock::time_point{}) {
+            hint::hide();
+        }
+        g_alone_since = {};
+        g_alone_armed = !held;
+        return false;
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (g_alone_since == std::chrono::steady_clock::time_point{}) {
+        g_alone_since = now;
+    }
+    double elapsed = std::chrono::duration<double>(now - g_alone_since).count();
+    if (elapsed < kAloneHoldSeconds) {
+        hint::hold("hint.going_alone", kAloneHoldSeconds, elapsed);
+        return false;
+    }
+    hint::hide();
+    g_alone_since = {};
+    g_alone_armed = false;
+    log::write("online", "going on without the other players");
+    return true;
 }
 
 int exit_waiting_for(const std::array<float, 3>& here, float reach = kExitReach) {
@@ -162,6 +193,10 @@ void read_test_request() {
 
 }
 
+bool coop_waiting() {
+    return g_exit_held || g_story_held;
+}
+
 void pick_scene(Cpu& c, HleFunction original) {
     int scene = static_cast<int>(c.r[3]);
     if (g_choosing_hero && scene == kSceneAttraction) {
@@ -192,6 +227,7 @@ void end_scene(Cpu& c, HleFunction original) {
     }
     if (exit && online::running() && exit_waiting_for(keep_publishing()) > 0) {
         g_exit_held = true;
+        g_alone_armed = false;
         log::write("online", "waiting for the other players at the zone exit");
         return;
     }
@@ -265,7 +301,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     puppets_scene_change(c);
     if (g_story_held) {
         int missing = online::running() ? exit_waiting_for(keep_publishing(), kAnywhere) : 0;
-        if (missing > 0) {
+        if (missing > 0 && !go_alone()) {
             if (missing != g_exit_ready_shown) {
                 g_exit_ready_shown = missing;
                 show_waiting("hint.waiting_scene", missing);
@@ -275,7 +311,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         g_story_held = false;
         g_exit_ready_shown = -1;
         hint::clear_note();
-        log::write("online", "everyone is in the story scene");
+        if (missing == 0) {
+            log::write("online", "everyone is in the story scene");
+        }
     }
     original(c);
     update_prompts();
@@ -308,6 +346,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
             g_story_end_step = g_hud_step;
         } else if (g_hud_step - g_story_end_step > kStoryApartSteps && exit_waiting_for(keep_publishing(), kAnywhere) > 0) {
             g_story_held = true;
+            g_alone_armed = false;
             log::write("online", "waiting for the other players to start the story scene");
         }
     }
@@ -333,7 +372,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     if (g_exit_held) {
         int missing = online::running() ? exit_waiting_for(keep_publishing()) : 0;
-        if (missing == 0) {
+        if (missing == 0 || go_alone()) {
             release_exit();
             log::write("online", "everyone is at the zone exit");
             call(c, kSceneManagerGet);

@@ -1,5 +1,6 @@
 #include "modifiers.h"
 
+#include "attractions.h"
 #include "puppets.h"
 #include "coop.h"
 
@@ -372,7 +373,7 @@ void force_hero(Cpu& c) {
 
 void modifiers_frame(Cpu& c, bool park) {
     g_in_park = park;
-    input::set_masked_buttons(park && g_hero_forced && online::running() ? input::kButtonA : 0);
+    input::set_masked_buttons((park && g_hero_forced && online::running() ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
