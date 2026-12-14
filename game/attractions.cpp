@@ -100,8 +100,12 @@ bool g_in_story = false;
 bool g_story_held = false;
 uint64_t g_story_end_step = 0;
 
+uint8_t exit_kind() {
+    return g_exit_to_attraction ? presence::kWaitingAttraction : presence::kWaitingExit;
+}
+
 void publish_waiting() {
-    online::set_waiting(g_exit_taken || g_in_story);
+    online::set_waiting(g_exit_taken ? exit_kind() : g_in_story ? presence::kWaitingScene : presence::kNotWaiting);
 }
 
 void show_waiting(const char* label, int missing) {
@@ -141,7 +145,7 @@ bool go_alone() {
     return true;
 }
 
-int exit_waiting_for(const std::array<float, 3>& here, float reach = kExitReach) {
+int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach = kExitReach) {
     int missing = 0;
     for (const presence::Peer& peer : online::peers()) {
         if (peer.zone != disc::current_field() || peer.zone == 0) {
@@ -150,7 +154,7 @@ int exit_waiting_for(const std::array<float, 3>& here, float reach = kExitReach)
         float dx = peer.position[0] - here[0];
         float dy = peer.position[1] - here[1];
         float dz = peer.position[2] - here[2];
-        if (!peer.pose.waiting || dx * dx + dy * dy + dz * dz > reach * reach) {
+        if (peer.pose.waiting != kind || dx * dx + dy * dy + dz * dz > reach * reach) {
             missing++;
         }
     }
@@ -225,7 +229,9 @@ void pick_scene(Cpu& c, HleFunction original) {
 
 void end_scene(Cpu& c, HleFunction original) {
     bool exit = (g_exit_asked && c.lr == kExitEndSceneReturn) || g_attraction_asked;
-    g_exit_to_attraction = g_attraction_asked;
+    if (exit) {
+        g_exit_to_attraction = g_attraction_asked;
+    }
     g_exit_asked = false;
     g_attraction_asked = false;
     if (exit && online::running()) {
@@ -233,7 +239,7 @@ void end_scene(Cpu& c, HleFunction original) {
         g_exit_loaded = false;
         publish_waiting();
     }
-    if (exit && online::running() && exit_waiting_for(keep_publishing()) > 0) {
+    if (exit && online::running() && exit_waiting_for(keep_publishing(), exit_kind()) > 0) {
         g_exit_held = true;
         g_alone_armed = false;
         log::write("online", g_exit_to_attraction ? "waiting for the other players at the attraction" : "waiting for the other players at the zone exit");
@@ -309,7 +315,7 @@ void layout_draw(Cpu& c, HleFunction original) {
 void scene_manager_run_begin(Cpu& c, HleFunction original) {
     puppets_scene_change(c);
     if (g_story_held) {
-        int missing = online::running() ? exit_waiting_for(keep_publishing(), kAnywhere) : 0;
+        int missing = online::running() ? exit_waiting_for(keep_publishing(), presence::kWaitingScene, kAnywhere) : 0;
         if (missing > 0 && !go_alone()) {
             if (missing != g_exit_ready_shown) {
                 g_exit_ready_shown = missing;
@@ -353,7 +359,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         publish_waiting();
         if (!in_story) {
             g_story_end_step = g_hud_step;
-        } else if (g_hud_step - g_story_end_step > kStoryApartSteps && exit_waiting_for(keep_publishing(), kAnywhere) > 0) {
+        } else if (!g_exit_taken && g_hud_step - g_story_end_step > kStoryApartSteps && exit_waiting_for(keep_publishing(), presence::kWaitingScene, kAnywhere) > 0) {
             g_story_held = true;
             g_alone_armed = false;
             log::write("online", "waiting for the other players to start the story scene");
@@ -380,7 +386,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         }
     }
     if (g_exit_held) {
-        int missing = online::running() ? exit_waiting_for(keep_publishing()) : 0;
+        int missing = online::running() ? exit_waiting_for(keep_publishing(), exit_kind()) : 0;
         if (missing == 0 || go_alone()) {
             release_exit();
             log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");

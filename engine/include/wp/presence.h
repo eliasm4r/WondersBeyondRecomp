@@ -13,6 +13,13 @@ constexpr size_t kChatCharacters = 100;
 constexpr size_t kChatBytes = 160;
 constexpr size_t kProgressChunk = 64;
 
+enum Waiting : uint8_t {
+    kNotWaiting = 0,
+    kWaitingExit = 1,
+    kWaitingScene = 2,
+    kWaitingAttraction = 3,
+};
+
 std::string clean_chat(const std::string& text);
 
 struct Event {
@@ -40,7 +47,7 @@ struct Pose {
     uint32_t chat_serial = 0;
     uint32_t chat_quick = 0;
     std::string chat_text;
-    bool waiting = false;
+    uint8_t waiting = kNotWaiting;
     uint16_t progress_index = 0;
     uint16_t progress_total = 0;
     uint32_t progress_hash = 0;

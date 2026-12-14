@@ -53,7 +53,7 @@ std::vector<Chat> take_chat();
 std::string other_version();
 bool reconnecting();
 void say_goodbye();
-void set_waiting(bool waiting);
+void set_waiting(uint8_t waiting);
 void set_progress(const std::vector<uint8_t>& data);
 std::vector<std::pair<uint32_t, std::vector<uint8_t>>> take_progress();
 inline constexpr const char* kColorNames[] = {"auto", "yellow", "blue", "green", "red", "purple", "orange", "pink", "white"};

@@ -756,9 +756,9 @@ void start_from_environment() {
 
 std::vector<std::pair<uint32_t, uint32_t>> given_colors(uint32_t extra);
 
-std::atomic<bool> g_waiting{false};
+std::atomic<uint8_t> g_waiting{presence::kNotWaiting};
 
-void set_waiting(bool waiting) {
+void set_waiting(uint8_t waiting) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_waiting = waiting;
     g_pose.waiting = waiting;

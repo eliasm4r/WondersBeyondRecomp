@@ -357,17 +357,17 @@ void test_presence() {
     }
     CHECK(cleaned);
     wp::presence::Pose waiting;
-    waiting.waiting = true;
+    waiting.waiting = wp::presence::kWaitingAttraction;
     first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
     settle(1.2);
     bool saw_waiting = false;
     for (const auto& peer : second.peers()) {
-        saw_waiting = saw_waiting || (peer.name == "First" && peer.pose.waiting);
+        saw_waiting = saw_waiting || (peer.name == "First" && peer.pose.waiting == wp::presence::kWaitingAttraction);
     }
     CHECK(saw_waiting);
     bool host_saw_waiting = false;
     for (const auto& peer : host.peers()) {
-        host_saw_waiting = host_saw_waiting || (peer.name == "First" && peer.pose.waiting);
+        host_saw_waiting = host_saw_waiting || (peer.name == "First" && peer.pose.waiting == wp::presence::kWaitingAttraction);
     }
     CHECK(host_saw_waiting);
     wp::presence::Pose chunked;
