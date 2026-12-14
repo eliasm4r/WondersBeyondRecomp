@@ -11,6 +11,8 @@
 #include <cstdlib>
 #include <iterator>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -78,6 +80,11 @@ constexpr uint32_t kCameraFollowed = 0xb8;
 constexpr uint32_t kObjectHandle = 0x4;
 uint32_t g_controlled_accessor = 0;
 constexpr uint32_t kWholeBody = 0xffffffff;
+constexpr uint32_t kOshawott = 1;
+constexpr uint32_t kPlayerInWater = 0x49b;
+constexpr uint32_t kWaterWallReturn = 0x800dfe30;
+constexpr uint32_t kSwimmerCollision = 0x40;
+constexpr uint32_t kWaterCollision = 0x80;
 constexpr uint32_t kLongestMotion = 16;
 std::string g_motion;
 uint32_t g_motion_flags = 0;
@@ -497,6 +504,56 @@ uint32_t shown_camera(Cpu& c) {
     return find_screen_camera(c);
 }
 
+bool all_swim() {
+    static const settings::LiveFlag on("game.all_swim", "WP_ALL_SWIM");
+    return on();
+}
+
+uint32_t guest_text(const std::string& text) {
+    static std::map<std::string, uint32_t> found;
+    uint32_t& at = found[text];
+    if (at && std::memcmp(g_memory + (at & 0x1fffffff), text.c_str(), text.size() + 1) == 0) {
+        return at;
+    }
+    std::string needle = '\0' + text + '\0';
+    std::boyer_moore_horspool_searcher finder(needle.begin(), needle.end());
+    at = 0;
+    for (auto [from, to] : {std::pair{0x00000000u, 0x01800000u}, std::pair{0x10000000u, 0x14000000u}}) {
+        uint8_t* hit = std::search(g_memory + from, g_memory + to, finder);
+        if (hit != g_memory + to) {
+            at = (static_cast<uint32_t>(hit - g_memory) + 1) | 0x80000000u;
+            break;
+        }
+    }
+    return at;
+}
+
+const char* swim_motion(const std::string& motion) {
+    if (motion == "Walk0" || motion == "Walk1" || motion == "Run0") {
+        return "Dash0";
+    }
+    if (motion == "NorIdle0" || motion.rfind("Random", 0) == 0) {
+        return "ItmIdle0";
+    }
+    return nullptr;
+}
+
+void swim_like_oshawott(Cpu& c) {
+    if (!g_player || c.r[4] != rd32(g_player + kPlayerAccessor) || !c.r[6] || c.r[8] != kWholeBody ||
+        rd16(g_player + kPlayerCharacter) == kOshawott || !rd8(g_player + kPlayerInWater) || !all_swim()) {
+        return;
+    }
+    std::string motion;
+    for (uint32_t i = 0; i < 16 && rd8(c.r[6] + i); i++) {
+        motion.push_back(static_cast<char>(rd8(c.r[6] + i)));
+    }
+    if (const char* swim = swim_motion(motion)) {
+        if (uint32_t name = guest_text(swim)) {
+            c.r[6] = name;
+        }
+    }
+}
+
 void player_move(Cpu& c, HleFunction original) {
     static const settings::LiveNumber speed("cheats.run_speed", "WP_CHEAT_RUN_SPEED");
     static const settings::LiveNumber jump("cheats.jump", "WP_CHEAT_JUMP");
@@ -510,6 +567,10 @@ void player_move(Cpu& c, HleFunction original) {
     }
     g_player = player;
     g_frames_since_move = 0;
+    if (c.lr == kWaterWallReturn && all_swim()) {
+        c.r[5] |= kSwimmerCollision;
+        c.r[6] &= ~kWaterCollision;
+    }
     uint32_t now = body + kBodyPosition;
     start_online_once();
     static uint32_t last_followed = 0;
@@ -582,6 +643,7 @@ void player_move(Cpu& c, HleFunction original) {
 }
 
 void motion_start(Cpu& c, HleFunction original) {
+    swim_like_oshawott(c);
     if (c.r[8] == kWholeBody && puppets_blocks_motion(c.r[4])) {
         c.r[8] = 0;
     }

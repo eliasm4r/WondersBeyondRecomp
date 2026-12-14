@@ -188,6 +188,15 @@
       "defaults": { "game/hard_mode": "0" }
     },
     {
+      "id": "all_swim", "label": "All heroes swim",
+      "help": "Pikachu, Snivy and Tepig can swim in the water like Oshawott.",
+      "choices": [
+        { "label": "Off", "set": { "game/all_swim": "0" } },
+        { "label": "On", "set": { "game/all_swim": "1" } }
+      ],
+      "defaults": { "game/all_swim": "1" }
+    },
+    {
       "id": "save_photos", "label": "Save photos as PNG",
       "help": "Each photo you save in the game is also written in full resolution to the photos folder next to the game.",
       "choices": [

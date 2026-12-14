@@ -87,6 +87,7 @@ const Option kBaseOptions[] = {
     {"game.text_speed", "1"},
     {"game.skip_movies", "1"},
     {"game.hard_mode", "0"},
+    {"game.all_swim", "1"},
     {"game.button_icons", "1"},
     {"game.save_photos", "1"},
     {"cheats.berries", "100"},
