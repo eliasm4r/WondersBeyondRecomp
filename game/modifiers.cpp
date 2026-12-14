@@ -102,6 +102,7 @@ constexpr float kJumpSplashScale = 0.9f;
 constexpr uint32_t kFloorPolygon = 0x60;
 constexpr uint32_t kPolygonGroups = 0x32;
 constexpr uint32_t kWaterWallReturn = 0x800dfe30;
+constexpr uint32_t kMotionStart = 0x800912a0;
 constexpr uint32_t kSwimmerCollision = 0x40;
 constexpr uint32_t kWaterCollision = 0x80;
 constexpr uint32_t kJumpCollision = 0x1e;
@@ -423,6 +424,8 @@ bool coop_on() {
     return g_story_started && online::synced();
 }
 
+void swim_frame(Cpu& c, bool active);
+
 void modifiers_frame(Cpu& c, bool park) {
     if (uint32_t data = save_data(c)) {
         g_story_started = rd16(data + kSaveChapter) >= kFirstChapter;
@@ -447,7 +450,9 @@ void modifiers_frame(Cpu& c, bool park) {
     }
     report_ended_sounds(c);
     publish_player();
-    puppets_frame(c, park, g_player && rd32(g_player) == kPlayerTable && g_frames_since_move < kPlayerActiveFrames);
+    bool active = g_player && rd32(g_player) == kPlayerTable && g_frames_since_move < kPlayerActiveFrames;
+    puppets_frame(c, park, active);
+    swim_frame(c, park && active);
     g_frames_since_move++;
     static const settings::LiveNumber gained("cheats.berries", "WP_CHEAT_BERRIES");
     static const settings::LiveNumber prices("cheats.prices", "WP_CHEAT_PRICES");
@@ -560,7 +565,7 @@ uint32_t guest_text(const std::string& text) {
     return at;
 }
 
-const char* swim_motion(const std::string& motion) {
+std::string swim_motion(const std::string& motion) {
     bool made = swim::built();
     if (motion == "Walk0" || motion == "Walk1" || motion == "Run0") {
         return made ? "AquaSwim0" : "Dash0";
@@ -571,7 +576,20 @@ const char* swim_motion(const std::string& motion) {
     if (motion == "NorIdle0" || motion.rfind("Random", 0) == 0) {
         return made ? "AquaIdle0" : "ItmIdle0";
     }
-    return nullptr;
+    if (made && (motion == "Brake0" || motion == "Brake1")) {
+        return "Aqua" + motion;
+    }
+    if (made && motion.size() == 7 && motion.rfind("Jump", 0) == 0 && (motion.substr(5) == "_1" || motion.substr(5) == "_2")) {
+        return "AquaJump1" + motion.substr(5);
+    }
+    return {};
+}
+
+uint32_t lasting_effect(const std::string& shown) {
+    if (shown == "AquaIdle0" || shown == "ItmIdle0") {
+        return kIdleRipple;
+    }
+    return shown == "AquaSwim0" || shown == "AquaDash0" || shown == "Dash0" ? kSwimWake : 0;
 }
 
 void with_guest_frame(Cpu& c, const std::function<void(uint32_t)>& work) {
@@ -629,31 +647,64 @@ void water_effect_stop(Cpu& c, uint32_t accessor, uint32_t id, bool now) {
     call(c, rd32(rd32(effects) + kEffectStopSlot));
 }
 
+struct Swimmer {
+    uint32_t player = 0;
+    uint32_t accessor = 0;
+    uint32_t lasting = 0;
+    bool was_wet = false;
+    uint32_t dive_left = 0;
+    uint32_t dive_owner = 0;
+    uint32_t dive_handle[2] = {};
+    uint32_t dive_name = 0;
+    uint32_t dive_flags = 0;
+};
+Swimmer g_swimmer;
+
 void swim_like_oshawott(Cpu& c) {
-    static uint32_t swimmer = 0;
-    static uint32_t lasting = 0;
-    static bool was_wet = false;
+    Swimmer& s = g_swimmer;
     if (!g_player || c.r[4] != rd32(g_player + kPlayerAccessor) || !c.r[6] || c.r[8] != kWholeBody ||
         rd16(g_player + kPlayerCharacter) == kOshawott || !all_swim()) {
         return;
     }
-    if (swimmer != g_player) {
-        swimmer = g_player;
-        lasting = 0;
-        was_wet = false;
+    if (s.player != g_player) {
+        s = {};
+        s.player = g_player;
     }
+    s.accessor = c.r[4];
     std::string motion;
     for (uint32_t i = 0; i < 16 && rd8(c.r[6] + i); i++) {
         motion.push_back(static_cast<char>(rd8(c.r[6] + i)));
     }
     bool wet = in_water(g_player);
-    const char* swim = wet ? swim_motion(motion) : nullptr;
+    std::string swim = wet ? swim_motion(motion) : "";
+    if (s.dive_left && wet && motion.rfind("Jump", 0) != 0) {
+        if (uint32_t then = guest_text(swim.empty() ? motion : swim)) {
+            s.dive_name = then;
+            s.dive_flags = c.r[7];
+        }
+        c.r[8] = 0;
+        return;
+    }
+    s.dive_left = 0;
     bool jump = wet && motion.rfind("Jump", 0) == 0 && motion.size() > 2 && motion.substr(motion.size() - 2) == "_1";
-    bool splash = wet && (!was_wet || motion == "Fall3");
-    was_wet = wet;
+    bool splash = wet && (!s.was_wet || motion == "Fall3");
+    uint32_t dive_length = swim::length("AquaIn0");
+    if (splash && !jump && motion.rfind("Jump", 0) != 0 && dive_length) {
+        uint32_t then = guest_text(swim.empty() ? "AquaIdle0" : swim);
+        if (uint32_t dive = guest_text("AquaIn0"); dive && then) {
+            s.dive_left = dive_length;
+            s.dive_owner = c.r[3];
+            s.dive_handle[0] = rd32(c.r[5]);
+            s.dive_handle[1] = rd32(c.r[5] + 4);
+            s.dive_name = then;
+            s.dive_flags = c.r[7];
+            swim = "AquaIn0";
+        }
+    }
+    s.was_wet = wet;
     uint32_t accessor = c.r[4];
-    uint32_t stopping = lasting;
-    lasting = swim ? (std::string(swim) == "AquaIdle0" || std::string(swim) == "ItmIdle0" ? kIdleRipple : kSwimWake) : 0;
+    uint32_t stopping = s.lasting;
+    uint32_t lasting = s.lasting = lasting_effect(swim.empty() ? motion : swim);
     if (stopping || lasting || jump || splash) {
         with_guest_frame(c, [&](uint32_t frame) {
             if (stopping) {
@@ -676,10 +727,44 @@ void swim_like_oshawott(Cpu& c) {
             }
         });
     }
-    if (swim) {
+    if (!swim.empty()) {
         if (uint32_t name = guest_text(swim)) {
             c.r[6] = name;
         }
+    }
+}
+
+void swim_frame(Cpu& c, bool active) {
+    Swimmer& s = g_swimmer;
+    if (!s.player) {
+        return;
+    }
+    if (s.player != g_player) {
+        s = {};
+        return;
+    }
+    if (!active) {
+        return;
+    }
+    if (s.lasting && !in_water(s.player)) {
+        uint32_t lasting = s.lasting;
+        s.lasting = 0;
+        with_guest_frame(c, [&](uint32_t) { water_effect_stop(c, s.accessor, lasting, true); });
+    }
+    if (s.dive_left && --s.dive_left == 0 && in_water(s.player)) {
+        with_guest_frame(c, [&](uint32_t frame) {
+            uint32_t handle = frame + kSwimVectors;
+            wr32(handle, s.dive_handle[0]);
+            wr32(handle + 4, s.dive_handle[1]);
+            c.r[3] = s.dive_owner;
+            c.r[4] = s.accessor;
+            c.r[5] = handle;
+            c.r[6] = s.dive_name;
+            c.r[7] = s.dive_flags;
+            c.r[8] = kWholeBody;
+            c.f[1] = 0.0;
+            call(c, kMotionStart);
+        });
     }
 }
 

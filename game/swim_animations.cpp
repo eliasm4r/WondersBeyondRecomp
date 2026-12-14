@@ -23,7 +23,7 @@ using Angles = std::array<double, 3>;
 
 constexpr const char* kDonor = "Pokemon/Mijumaru.brres";
 constexpr std::array<const char*, 3> kHeroes = {"Pokemon/Pikachu.brres", "Pokemon/Pokabu.brres", "Pokemon/Tsutarja.brres"};
-constexpr std::array<const char*, 3> kAnimations = {"AquaSwim0", "AquaIdle0", "AquaDash0"};
+constexpr std::array<const char*, 8> kAnimations = {"AquaSwim0", "AquaIdle0", "AquaDash0", "AquaIn0", "AquaBrake0", "AquaBrake1", "AquaJump1_1", "AquaJump1_2"};
 constexpr double kWaistLift = 0.15;
 constexpr double kPi = 3.141592653589793;
 constexpr double kFixedSpread = 1e-4;
@@ -35,6 +35,7 @@ constexpr int kFixedRotation = 16;
 constexpr int kFixedTranslation = 19;
 
 bool g_built = false;
+std::map<std::string, uint32_t> g_lengths;
 
 const std::map<std::string, std::string> kSources = {
     {"Origin", "Origin"}, {"Waist", "Waist"},      {"LThigh", "LThigh"},       {"LHips", "LThigh"},        {"RThigh", "RThigh"},
@@ -557,6 +558,7 @@ std::vector<uint8_t> with_swim_animations(const std::vector<uint8_t>& donor, con
     std::vector<std::pair<Animation, Pose>> made;
     for (const char* name : kAnimations) {
         Animation animation = read_animation(donor, find(donor_animations, name));
+        g_lengths[name] = animation.frames;
         made.push_back({animation, retarget(donor_bones, hero_bones, animation, lift)});
     }
     Bytes d = hero;
@@ -700,6 +702,11 @@ bool build() {
 
 bool built() {
     return g_built;
+}
+
+uint32_t length(const std::string& name) {
+    auto found = g_lengths.find(name);
+    return found == g_lengths.end() ? 0 : found->second;
 }
 
 }

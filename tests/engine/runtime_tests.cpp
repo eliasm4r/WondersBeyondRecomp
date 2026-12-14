@@ -2662,7 +2662,7 @@ void test_options_menu() {
                                                                  "video.brightness", "video.contrast", "video.saturation", "video.gamma", "video.colors_reset"}));
     CHECK(std::strcmp(wp::ui::label("video.colors_reset", wp::ui::Language::French), "Couleurs d'origine") == 0);
     CHECK(std::strcmp(wp::ui::label("video.brightness", wp::ui::Language::French), "Luminosité") == 0);
-    CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", "stats.play_time"}));
+    CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "game.all_swim", "system.discord", "stats.play_time"}));
     CHECK((wp::options::tab_keys(7) == std::vector<std::string>{"saves.cloud_status", "saves.cloud_create", "saves.cloud_enter", "saves.backups"}));
     CHECK((wp::options::tab_keys(2) == std::vector<std::string>{"audio.volume", "audio.mute", "audio.wiimote_speaker"}));
     CHECK((wp::options::tab_keys(6) == std::vector<std::string>{"cheats.fly_camera", "cheats.need_save"}));
@@ -2760,9 +2760,11 @@ void test_options_menu() {
     CHECK(wp::settings::flag("game.save_photos", nullptr));
     CHECK(rows[4].key == "game.hard_mode" && rows[4].kind == wp::options::Kind::Toggle && rows[4].live);
     CHECK(!wp::settings::flag("game.hard_mode", nullptr));
-    menu.select(6);
+    CHECK(rows[5].key == "game.all_swim" && rows[5].kind == wp::options::Kind::Toggle && rows[5].live);
+    CHECK(wp::settings::flag("game.all_swim", nullptr));
+    menu.select(7);
     rows = menu.rows();
-    CHECK(rows[6].kind == wp::options::Kind::Info && !rows[6].value.empty() && rows[6].live);
+    CHECK(rows[7].kind == wp::options::Kind::Info && !rows[7].value.empty() && rows[7].live);
     CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.handle(wp::options::Action::Next).empty());
     CHECK(menu.handle(wp::options::Action::Previous).empty() && !menu.capturing());
 
