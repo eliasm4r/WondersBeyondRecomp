@@ -831,6 +831,14 @@ constexpr uint32_t kLifeDamage = 0x800b01c0;
 constexpr uint32_t kLifeMost = 0xc;
 bool g_applying_shared = false;
 
+void send_attraction_result(uint32_t attraction, uint32_t score) {
+    presence::Event event;
+    event.kind = kAttractionResult;
+    event.a = attraction;
+    event.b = score;
+    record(event);
+}
+
 void apply_shared_damage(Cpu& c, uint32_t life, float damage, float most) {
     if (!g_in_park || life < kFirstPointer || life >= kPastPointers || rd32(life) != kLifeTable || !(damage > 0.0f && damage < 1e6f) || rdf32(life + kLifeMost) != most) {
         log::write("online", "shared hit of %g on %08x has no match here", damage, life);
