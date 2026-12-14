@@ -822,10 +822,11 @@ void shot_effect_at(Cpu& c, HleFunction original) {
 
 constexpr uint32_t kLifeTable = 0x80445e40;
 constexpr uint32_t kLifeDamage = 0x800b01c0;
+constexpr uint32_t kLifeMost = 0xc;
 bool g_applying_shared = false;
 
-void apply_shared_damage(Cpu& c, uint32_t life, float damage) {
-    if (!g_in_park || life < kFirstPointer || life >= kPastPointers || rd32(life) != kLifeTable || !(damage > 0.0f && damage < 1e6f)) {
+void apply_shared_damage(Cpu& c, uint32_t life, float damage, float most) {
+    if (!g_in_park || life < kFirstPointer || life >= kPastPointers || rd32(life) != kLifeTable || !(damage > 0.0f && damage < 1e6f) || rdf32(life + kLifeMost) != most) {
         log::write("online", "shared hit of %g on %08x has no match here", damage, life);
         return;
     }
@@ -869,6 +870,7 @@ void life_damage(Cpu& c, HleFunction original) {
         event.kind = kSharedDamage;
         event.id = c.r[3];
         event.f1 = c.f[1];
+        event.f2 = rdf32(c.r[3] + kLifeMost);
         record(event);
     }
     original(c);
