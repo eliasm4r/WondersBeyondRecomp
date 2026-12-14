@@ -57,7 +57,7 @@ std::vector<uint8_t> read_save(uint32_t data) {
 
 }
 
-void coop_frame(Cpu& c) {
+void coop_frame(Cpu& c, bool share) {
     if (!online::running()) {
         g_received.clear();
         g_hits_heard.clear();
@@ -85,7 +85,7 @@ void coop_frame(Cpu& c) {
             g_received.push_back({id, std::move(save)});
         }
     }
-    if (g_frames++ % kShareEveryFrames != 0) {
+    if (!share || g_frames++ % kShareEveryFrames != 0) {
         return;
     }
     if (uint32_t data = save_data(c)) {

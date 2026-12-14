@@ -391,7 +391,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
             show_waiting(g_exit_to_attraction ? "hint.waiting_attraction" : "hint.waiting_exit", missing);
         }
     }
-    coop_frame(c);
+    coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
     modifiers_frame(c, park);
     achievements_frame(c, park, g_scene == kSceneTitle);
     if (attraction::mode() == attraction::Mode::Shake) {
