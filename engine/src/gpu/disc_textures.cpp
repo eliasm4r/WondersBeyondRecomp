@@ -58,6 +58,8 @@ struct Bytes {
 struct Export {
     std::filesystem::path folder;
     std::unordered_set<std::string> names;
+    const std::unordered_set<std::string>* wanted = nullptr;
+    std::unordered_map<std::string, Picture>* found = nullptr;
 };
 
 bool unpack_lz11(Bytes in, std::vector<uint8_t>& out) {
@@ -120,6 +122,12 @@ void texture(Export& job, Bytes image, uint32_t width, uint32_t height, uint32_t
     std::copy_n(palette.data, std::min(palette.size, tlut.size()), tlut.begin());
     std::string name = custom_textures::name_texture(image.data, size, width, height, format, false, tlut.data()).full();
     if (!job.names.insert(name).second) {
+        return;
+    }
+    if (job.wanted) {
+        if (job.wanted->count(name)) {
+            (*job.found)[name] = {render::decode_texture(image.data, width, height, format, tlut.data(), palette_format), width, height};
+        }
         return;
     }
     std::filesystem::path path = job.folder / (name + ".png");
@@ -214,6 +222,17 @@ void walk(Export& job, Bytes file, int depth) {
 
 bool unpack_lz11(const std::vector<uint8_t>& in, std::vector<uint8_t>& out) {
     return in.size() >= 4 && in[0] == 0x11 && unpack_lz11(Bytes{in.data(), in.size()}, out);
+}
+
+std::unordered_map<std::string, Picture> find(const std::filesystem::path& file, const std::unordered_set<std::string>& wanted) {
+    std::unordered_map<std::string, Picture> found;
+    Export job{{}, {}, &wanted, &found};
+    std::ifstream in(file, std::ios::binary);
+    std::vector<uint8_t> data((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    if (data.size() >= 8 && data.size() <= kLargestFile) {
+        walk(job, {data.data(), data.size()}, 0);
+    }
+    return found;
 }
 
 size_t export_flat(const std::filesystem::path& files, const std::filesystem::path& folder) {

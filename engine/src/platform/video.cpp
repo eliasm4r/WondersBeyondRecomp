@@ -330,6 +330,11 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         note_press(message == WM_LBUTTONDOWN ? VK_LBUTTON : VK_RBUTTON);
         return DefWindowProc(window, message, wparam, lparam);
     case WM_MOUSEMOVE:
+        if (!options::menu_open() && options::title_screen()) {
+            RECT client{};
+            GetClientRect(window, &client);
+            hint::hover_sign(hint::hit(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), client.right, client.bottom));
+        }
         if (options::menu_open()) {
             options::menu_hover(window, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
             if (wparam & MK_LBUTTON) {

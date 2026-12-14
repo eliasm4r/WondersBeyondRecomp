@@ -24,6 +24,7 @@
 #include "wp/gx.h"
 #include "wp/log.h"
 #include "wp/disc.h"
+#include "wp/gamepad.h"
 #include "wp/hint.h"
 #include "wp/input.h"
 #include "wp/memory.h"
@@ -140,21 +141,6 @@ void show_results() {
         return;
     }
     note_results("hint.results");
-}
-
-void title_sign() {
-    static bool shown = false;
-    bool title = g_scene == kSceneTitle;
-    options::set_title_screen(title);
-    if (title == shown) {
-        return;
-    }
-    shown = title;
-    if (title) {
-        hint::note({ui::label("title.coop"), ui::label("title.coop_keys")}, 1.0);
-    } else {
-        hint::clear_note();
-    }
 }
 
 void live_scores() {
@@ -294,6 +280,19 @@ uint64_t g_hud_step = 0;
 uint64_t g_map_step = 0;
 uint64_t g_choice_step = 0;
 uint64_t g_frame_step = 0;
+uint64_t g_start_play_step = ~0ull >> 1;
+
+void title_sign() {
+    static bool shown = false;
+    bool sign = g_scene == kSceneTitle && g_hud_step - g_start_play_step <= 4;
+    options::set_title_screen(sign);
+    if (sign) {
+        hint::sign(ui::label("title.coop"), ui::label("title.coop_play"), gamepad::connected(0));
+    } else if (shown) {
+        hint::clear_sign();
+    }
+    shown = sign;
+}
 std::chrono::steady_clock::time_point g_hud_drawn{};
 bool g_skipping = false;
 bool g_skipping_framed = false;
@@ -426,6 +425,9 @@ void layout_draw(Cpu& c, HleFunction original) {
     constexpr uint32_t kLayoutName = 0x0C;
     constexpr uint32_t kLayoutShown = 0x2C;
     bool hud = c.lr == kHudLayoutReturn;
+    if (g_scene == kSceneTitle && rd8(c.r[3] + kLayoutShown) != 0 && guest_text_is(c.r[3] + kLayoutName, "MnStStartPlay")) {
+        g_start_play_step = g_hud_step;
+    }
     bool minimap = hud && guest_text_is(c.r[3] + kLayoutName, "MnFdMap");
     if (hud) {
         g_hud_drawn = std::chrono::steady_clock::now();

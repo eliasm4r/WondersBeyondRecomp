@@ -512,6 +512,13 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
             free_camera::add_mouse(event.motion.xrel, event.motion.yrel);
             return;
         }
+        if (!options::menu_open() && options::title_screen()) {
+            float density = SDL_GetWindowPixelDensity(window);
+            int width = 0;
+            int height = 0;
+            SDL_GetWindowSizeInPixels(window, &width, &height);
+            hint::hover_sign(hint::hit(static_cast<int>(event.motion.x * density), static_cast<int>(event.motion.y * density), width, height));
+        }
         if (options::menu_open()) {
             float density = SDL_GetWindowPixelDensity(window);
             int x = static_cast<int>(event.motion.x * density);

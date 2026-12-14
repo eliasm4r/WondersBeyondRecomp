@@ -14,6 +14,7 @@
 
 #include "wp/audio.h"
 #include "wp/canvas.h"
+#include "wp/coop_sign.h"
 #include "wp/ui_text.h"
 #include "wp/video.h"
 
@@ -49,7 +50,7 @@ constexpr uint32_t kToastText = rgba(196, 204, 222);
 constexpr uint32_t kSparkle = rgba(255, 236, 170);
 constexpr double kPi = 3.14159265358979323846;
 
-enum class Motion { Still, Timed, Busy, Toast };
+enum class Motion { Still, Timed, Busy, Toast, Sign };
 
 struct Entry {
     bool on = false;
@@ -59,10 +60,11 @@ struct Entry {
     Motion motion = Motion::Still;
     std::chrono::steady_clock::time_point started{};
     double seconds = 0.0;
+    int variant = 0;
 };
 
 bool operator==(const Entry& a, const Entry& b) {
-    return a.on == b.on && a.lines == b.lines && a.step == b.step && a.steps == b.steps && a.motion == b.motion;
+    return a.on == b.on && a.lines == b.lines && a.step == b.step && a.steps == b.steps && a.motion == b.motion && a.variant == b.variant;
 }
 
 std::mutex g_mutex;
@@ -73,6 +75,7 @@ int g_shown_height = 0;
 uint64_t g_version = 0;
 Entry g_hint;
 Entry g_note;
+Entry g_sign;
 Entry g_toast;
 std::deque<std::vector<std::string>> g_toasts;
 Entry g_drawn;
@@ -138,6 +141,9 @@ options::Image render(const Entry& entry, int client_height) {
     if (entry.motion == Motion::Toast) {
         return render_toast(entry, client_height);
     }
+    if (entry.motion == Motion::Sign) {
+        return coop_sign::render(client_height, (entry.variant & 1) != 0, (entry.variant & 2) != 0, entry.lines[0], entry.lines[1]);
+    }
     options::Image image;
     if (!canvas::font_ok(canvas::FontId::Body) || entry.lines.empty()) {
         return image;
@@ -189,7 +195,7 @@ options::Image render(const Entry& entry, int client_height) {
 }
 
 const Entry& shown() {
-    return g_hint.on ? g_hint : g_toast.on ? g_toast : g_note;
+    return g_hint.on ? g_hint : g_toast.on ? g_toast : g_sign.on ? g_sign : g_note;
 }
 
 void refresh(std::unique_lock<std::mutex>& lock) {
@@ -321,6 +327,38 @@ void note(const std::vector<std::string>& lines, double progress) {
     refresh(lock);
 }
 
+void sign(const std::string& title, const std::string& action, bool pad) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    Entry entry;
+    entry.on = true;
+    entry.lines = {title, action};
+    entry.motion = Motion::Sign;
+    entry.variant = (g_sign.variant & 1) | (pad ? 2 : 0);
+    if (entry == g_sign) {
+        return;
+    }
+    g_sign = std::move(entry);
+    refresh(lock);
+}
+
+void hover_sign(bool over) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    if (!g_sign.on || ((g_sign.variant & 1) != 0) == over) {
+        return;
+    }
+    g_sign.variant = (g_sign.variant & ~1) | (over ? 1 : 0);
+    refresh(lock);
+}
+
+void clear_sign() {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    if (!g_sign.on) {
+        return;
+    }
+    g_sign = Entry{};
+    refresh(lock);
+}
+
 void clear_note() {
     std::unique_lock<std::mutex> lock(g_mutex);
     if (!g_note.on) {
@@ -359,7 +397,7 @@ void toast(const std::string& title, const std::string& text, int tier, int earn
 
 bool take(uint64_t& version, options::Image& image, bool& visible) {
     std::unique_lock<std::mutex> lock(g_mutex);
-    if (advance(g_hint) || next_toast() || (!g_hint.on && !g_toast.on && advance(g_note))) {
+    if (advance(g_hint) || next_toast() || (!g_hint.on && !g_toast.on && !g_sign.on && advance(g_note))) {
         refresh(lock);
     }
     if (version == g_version) {
@@ -399,6 +437,9 @@ options::Rect place(int client_width, int client_height, int width, int height) 
     result.x = client_width - margin - result.width;
     result.y = client_height - margin - result.height;
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_visible && g_drawn.motion == Motion::Sign) {
+        result.y = client_height - result.height * 4 / 5;
+    }
     if (g_visible && g_drawn.motion == Motion::Toast) {
 #ifdef __ANDROID__
         result.y = margin;
