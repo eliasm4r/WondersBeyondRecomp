@@ -395,7 +395,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         int missing = online::running() ? exit_waiting_for(keep_publishing(), exit_kind(), kExitReach, &names) : 0;
         if (missing == 0 || go_alone()) {
             release_exit();
-            log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
+            if (missing == 0) {
+                log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
+            }
             call(c, kSceneManagerGet);
             call(c, kEndScene);
         } else {
