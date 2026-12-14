@@ -39,6 +39,7 @@ struct Pose {
     uint32_t chat_serial = 0;
     uint32_t chat_quick = 0;
     std::string chat_text;
+    bool waiting = false;
 };
 
 struct Snapshot {

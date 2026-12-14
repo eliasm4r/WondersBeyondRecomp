@@ -210,6 +210,11 @@ bool chased(uint32_t accessor) {
 
 }
 
+std::array<float, 3> keep_publishing() {
+    g_shown.valid = g_shown.character != 0 || g_shown.position != std::array<float, 3>{};
+    return g_shown.position;
+}
+
 void publish_player() {
     if (!g_shown.valid || !online::running()) {
         g_shown.valid = false;

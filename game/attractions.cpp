@@ -22,9 +22,12 @@
 #include "wp/canvas.h"
 #include "wp/gx.h"
 #include "wp/log.h"
+#include "wp/disc.h"
+#include "wp/hint.h"
 #include "wp/memory.h"
 #include "wp/online.h"
 #include "wp/settings.h"
+#include "wp/ui_text.h"
 
 namespace wp::game {
 
@@ -78,6 +81,36 @@ bool g_choosing_hero = false;
 bool g_hero_chosen = false;
 uint32_t g_field_before_choice = 0;
 uint8_t g_heroes_before_choice = 0;
+constexpr uint32_t kExitEndSceneReturn = 0x80204684;
+constexpr float kExitReach = 30.0f;
+bool g_exit_asked = false;
+bool g_exit_held = false;
+bool g_exit_taken = false;
+bool g_exit_loaded = false;
+bool g_exit_arrived = false;
+int g_exit_ready_shown = -1;
+
+int exit_waiting_for(const std::array<float, 3>& here) {
+    int missing = 0;
+    for (const presence::Peer& peer : online::peers()) {
+        if (peer.zone != disc::current_field() || peer.zone == 0) {
+            continue;
+        }
+        float dx = peer.position[0] - here[0];
+        float dy = peer.position[1] - here[1];
+        float dz = peer.position[2] - here[2];
+        if (!peer.pose.waiting || dx * dx + dy * dy + dz * dz > kExitReach * kExitReach) {
+            missing++;
+        }
+    }
+    return missing;
+}
+
+void release_exit() {
+    g_exit_held = false;
+    g_exit_ready_shown = -1;
+    hint::clear_note();
+}
 bool g_restoring_field = false;
 constexpr const char* kHeroSettings[] = {"pikachu", "oshawott", "snivy", "tepig"};
 uint64_t g_hud_step = 0;
@@ -131,6 +164,22 @@ void pick_scene(Cpu& c, HleFunction original) {
     original(c);
 }
 
+void end_scene(Cpu& c, HleFunction original) {
+    bool exit = g_exit_asked && c.lr == kExitEndSceneReturn;
+    g_exit_asked = false;
+    if (exit && online::running()) {
+        g_exit_taken = true;
+        g_exit_loaded = false;
+        online::set_waiting(true);
+    }
+    if (exit && online::running() && exit_waiting_for(keep_publishing()) > 0) {
+        g_exit_held = true;
+        log::write("online", "waiting for the other players at the zone exit");
+        return;
+    }
+    original(c);
+}
+
 void field_data_load(Cpu& c, HleFunction original) {
     if (g_restoring_field) {
         g_restoring_field = false;
@@ -138,11 +187,17 @@ void field_data_load(Cpu& c, HleFunction original) {
         c.r[5] = g_field_before_choice & 0xff;
         wr16(save_data(c) + kSaveField, static_cast<uint16_t>(g_field_before_choice));
     }
+    g_exit_loaded = g_exit_taken;
+    Cpu kept = c;
     force_hero(c);
+    c = kept;
     original(c);
 }
 
 void add_scene_parameter(Cpu& c, HleFunction original) {
+    if (guest_text_is(c.r[4], "ChangeField")) {
+        g_exit_asked = true;
+    }
     if (g_choosing_hero && guest_text_is(c.r[4], "ExplanationSkip")) {
         c.r[5] = 1;
     }
@@ -208,6 +263,30 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     bool scene = park && !loading && !choice_shown && (framed || g_hud_step - g_map_step > kSceneHiddenSteps);
     bool over = !park || loading || choice_shown || (g_skipping_framed ? frame_gone : map_shown);
     g_skipping = skip_scene(c, scene, over, g_scene == kSceneTitle);
+    if (g_exit_loaded && loading) {
+        g_exit_arrived = true;
+    }
+    if (g_exit_taken && g_exit_arrived && park && map_shown && !loading) {
+        g_exit_taken = false;
+        g_exit_loaded = false;
+        g_exit_arrived = false;
+        online::set_waiting(false);
+    }
+    if (g_exit_held) {
+        int missing = online::running() ? exit_waiting_for(keep_publishing()) : 0;
+        if (missing == 0) {
+            release_exit();
+            log::write("online", "everyone is at the zone exit");
+            call(c, kSceneManagerGet);
+            call(c, kEndScene);
+        } else if (missing != g_exit_ready_shown) {
+            g_exit_ready_shown = missing;
+            size_t players = online::peers().size() + 1;
+            char line[160];
+            std::snprintf(line, sizeof line, ui::label("hint.waiting_exit"), static_cast<int>(players) - missing, static_cast<int>(players));
+            hint::note({line}, static_cast<double>(players - missing) / players);
+        }
+    }
     modifiers_frame(c, park);
     achievements_frame(c, park, g_scene == kSceneTitle);
     if (attraction::mode() == attraction::Mode::Shake) {
@@ -219,7 +298,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     read_test_request();
     if (!online::running()) {
         g_hero_chosen = false;
-    } else if (!g_hero_chosen && !loading && map_shown && save_data(c) && rd16(save_data(c) + kSaveField) != 0) {
+    } else if (!g_hero_chosen && !loading && map_shown && !std::getenv("WP_ONLINE_HERO") && save_data(c) && rd16(save_data(c) + kSaveField) != 0) {
         g_hero_chosen = true;
         g_choosing_hero = true;
         g_field_before_choice = rd16(save_data(c) + kSaveField);

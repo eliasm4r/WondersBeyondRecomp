@@ -52,6 +52,7 @@ std::vector<Chat> take_chat();
 std::string other_version();
 bool reconnecting();
 void say_goodbye();
+void set_waiting(bool waiting);
 inline constexpr const char* kColorNames[] = {"auto", "yellow", "blue", "green", "red", "purple", "orange", "pink", "white"};
 
 uint32_t player_color(uint32_t id);

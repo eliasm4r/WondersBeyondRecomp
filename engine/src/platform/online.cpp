@@ -695,10 +695,19 @@ void start_from_environment() {
 
 std::vector<std::pair<uint32_t, uint32_t>> given_colors(uint32_t extra);
 
+std::atomic<bool> g_waiting{false};
+
+void set_waiting(bool waiting) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_waiting = waiting;
+    g_pose.waiting = waiting;
+}
+
 void update(const std::array<float, 3>& position, uint32_t zone, const presence::Pose& pose) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_position = position;
     g_pose = pose;
+    g_pose.waiting = g_waiting;
     g_pose.color = own_color_index();
     if (g_pose.color != 0 && g_session) {
         for (const auto& player : given_colors(0)) {

@@ -355,6 +355,20 @@ void test_presence() {
         cleaned = cleaned || peer.name == "Second?";
     }
     CHECK(cleaned);
+    wp::presence::Pose waiting;
+    waiting.waiting = true;
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.2);
+    bool saw_waiting = false;
+    for (const auto& peer : second.peers()) {
+        saw_waiting = saw_waiting || (peer.name == "First" && peer.pose.waiting);
+    }
+    CHECK(saw_waiting);
+    bool host_saw_waiting = false;
+    for (const auto& peer : host.peers()) {
+        host_saw_waiting = host_saw_waiting || (peer.name == "First" && peer.pose.waiting);
+    }
+    CHECK(host_saw_waiting);
     wp::presence::Pose pose;
     wp::presence::Event sent;
     sent.serial = 9;
