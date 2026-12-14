@@ -4,7 +4,10 @@
 #include "modifiers.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
+#include <cstdlib>
 #include <utility>
 #include <vector>
 
@@ -20,6 +23,7 @@ namespace {
 constexpr uint32_t kShareEveryFrames = 300;
 
 uint32_t g_frames = 0;
+uint16_t g_lead_seen = 0;
 std::vector<std::pair<uint32_t, uint32_t>> g_hits_heard;
 
 void apply_hits(Cpu& c) {
@@ -57,6 +61,7 @@ void coop_frame(Cpu& c) {
         g_received.clear();
         g_hits_heard.clear();
         g_frames = 0;
+        g_lead_seen = 0;
         return;
     }
     apply_hits(c);
@@ -82,7 +87,16 @@ void coop_frame(Cpu& c) {
         return;
     }
     if (uint32_t data = save_data(c)) {
-        online::set_progress(read_save(data));
+        std::vector<uint8_t> save = read_save(data);
+        static double fake_after = -1;
+        static unsigned fake_chapter = 0;
+        static const bool fake = std::getenv("WP_FAKE_LEAD") && std::sscanf(std::getenv("WP_FAKE_LEAD"), "%lf,%u", &fake_after, &fake_chapter) == 2;
+        static const auto started = std::chrono::steady_clock::now();
+        if (fake && std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count() >= fake_after) {
+            save[0] = static_cast<uint8_t>(fake_chapter >> 8);
+            save[1] = static_cast<uint8_t>(fake_chapter);
+        }
+        online::set_progress(save);
     }
 }
 
@@ -103,7 +117,8 @@ uint32_t coop_zone_to_join(Cpu& c) {
     if (!data || g_received.empty() || !online::running()) {
         return 0;
     }
-    uint16_t best = rd16(data);
+    uint16_t mine = rd16(data);
+    uint16_t best = mine;
     uint32_t zone = 0;
     for (const presence::Peer& peer : online::peers()) {
         for (const auto& entry : g_received) {
@@ -114,6 +129,12 @@ uint32_t coop_zone_to_join(Cpu& c) {
             }
         }
     }
+    if (best > mine) {
+        bool seen = g_lead_seen == best;
+        g_lead_seen = best;
+        return seen ? zone : 0;
+    }
+    g_lead_seen = 0;
     return zone != disc::current_field() ? zone : 0;
 }
 
