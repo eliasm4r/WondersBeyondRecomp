@@ -699,6 +699,9 @@ uint32_t menu_buttons() {
         if (held(SDL_GAMEPAD_BUTTON_START) && (held(SDL_GAMEPAD_BUTTON_GUIDE) || held(SDL_GAMEPAD_BUTTON_BACK))) {
             result |= kMenuToggle;
         }
+        if (held(SDL_GAMEPAD_BUTTON_BACK) && !held(SDL_GAMEPAD_BUTTON_START)) {
+            result |= kMenuSync;
+        }
     }
     return result;
 }

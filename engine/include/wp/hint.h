@@ -18,5 +18,6 @@ void toast(const std::string& title, const std::string& text, int tier, int earn
 options::Image toast_preview(const std::string& title, const std::string& text, int tier, int earned, int total, int client_height);
 bool take(uint64_t& version, options::Image& image, bool& visible);
 options::Rect place(int client_width, int client_height, int width, int height);
+bool hit(int x, int y, int client_width, int client_height);
 
 }

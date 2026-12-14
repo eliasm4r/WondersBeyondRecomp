@@ -68,6 +68,8 @@ bool operator==(const Entry& a, const Entry& b) {
 std::mutex g_mutex;
 options::Image g_image;
 bool g_visible = false;
+int g_shown_width = 0;
+int g_shown_height = 0;
 uint64_t g_version = 0;
 Entry g_hint;
 Entry g_note;
@@ -215,6 +217,8 @@ void refresh(std::unique_lock<std::mutex>& lock) {
         if (!(wanted == shown())) {
             continue;
         }
+        g_shown_width = static_cast<int>(image.width);
+        g_shown_height = static_cast<int>(image.height);
         g_image = std::move(image);
         g_drawn = std::move(wanted);
         g_drawn_height = client_height;
@@ -366,6 +370,21 @@ bool take(uint64_t& version, options::Image& image, bool& visible) {
     image = std::move(g_image);
     g_image = options::Image{};
     return true;
+}
+
+bool hit(int x, int y, int client_width, int client_height) {
+    int width = 0;
+    int height = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_visible) {
+            return false;
+        }
+        width = g_shown_width;
+        height = g_shown_height;
+    }
+    options::Rect rect = place(client_width, client_height, width, height);
+    return rect.width > 0 && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
 }
 
 options::Rect place(int client_width, int client_height, int width, int height) {

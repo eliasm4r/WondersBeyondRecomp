@@ -17,6 +17,7 @@ constexpr uint32_t kMenuCancel = 0x20;
 constexpr uint32_t kMenuToggle = 0x40;
 constexpr uint32_t kMenuTabPrevious = 0x80;
 constexpr uint32_t kMenuTabNext = 0x100;
+constexpr uint32_t kMenuSync = 0x200;
 
 struct State {
     bool connected = false;

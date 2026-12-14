@@ -33,6 +33,7 @@
 #include "wp/game.h"
 #include "wp/gx.h"
 #include "wp/ghosts.h"
+#include "wp/hint.h"
 #include "wp/gx_render.h"
 #include "wp/host_stacks.h"
 #include "wp/input.h"
@@ -444,6 +445,9 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
             }
             return;
         }
+        if (vk == 'M' && !repeat && options::open_online_from_title(window)) {
+            return;
+        }
         if (!repeat && !options::menu_capturing() && input::bindings().has(keymap::Action::Overlay, vk)) {
             settings::store("overlay.show", settings::flag("overlay.show", nullptr) ? "0" : "1");
             perf::update();
@@ -482,6 +486,15 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
             float density = SDL_GetWindowPixelDensity(window);
             chat::tap(static_cast<int>(event.button.x * density), static_cast<int>(event.button.y * density));
             return;
+        }
+        if (vk == kLeftButton && !options::menu_open() && options::title_screen()) {
+            float density = SDL_GetWindowPixelDensity(window);
+            int width = 0;
+            int height = 0;
+            SDL_GetWindowSizeInPixels(window, &width, &height);
+            if (hint::hit(static_cast<int>(event.button.x * density), static_cast<int>(event.button.y * density), width, height) && options::open_online_from_title(window)) {
+                return;
+            }
         }
         if (options::menu_open()) {
             if (vk == kLeftButton || vk == kRightButton) {

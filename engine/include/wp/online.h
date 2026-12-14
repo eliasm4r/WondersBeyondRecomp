@@ -43,6 +43,8 @@ std::vector<presence::Peer> peers();
 State state();
 Problem problem();
 bool running();
+void set_synced(bool synced);
+bool synced();
 size_t others();
 std::string room_code();
 std::string local_address();

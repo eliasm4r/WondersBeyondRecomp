@@ -355,10 +355,13 @@ void start_online_once() {
 
 void force_hero(Cpu& c) {
     uint32_t data = save_data(c);
-    if (!data || rd16(data + kSaveChapter) < kFirstChapter) {
+    if (!data) {
         return;
     }
     start_online_once();
+    if (rd16(data + kSaveChapter) < kFirstChapter) {
+        return;
+    }
     std::string chosen = settings::text("online.hero", "WP_ONLINE_HERO");
     int wanted = -1;
     for (int i = 0; i < static_cast<int>(std::size(kHeroNames)); i++) {
@@ -368,7 +371,7 @@ void force_hero(Cpu& c) {
     }
     std::string kept = settings::text("online.saved_hero", nullptr);
     uint8_t now = rd8(data + kSaveHero);
-    g_hero_forced = online::running() && wanted >= 0;
+    g_hero_forced = online::synced() && wanted >= 0;
     if (g_hero_forced) {
         if (kept.empty()) {
             settings::store("online.saved_hero", std::to_string(now));
@@ -387,7 +390,7 @@ void force_hero(Cpu& c) {
 
 void modifiers_frame(Cpu& c, bool park) {
     g_in_park = park;
-    input::set_masked_buttons((park && g_hero_forced && online::running() ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
+    input::set_masked_buttons((park && g_hero_forced && online::synced() ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {

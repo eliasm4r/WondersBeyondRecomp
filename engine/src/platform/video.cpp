@@ -25,6 +25,7 @@
 #include "wp/game.h"
 #include "wp/gx.h"
 #include "wp/ghosts.h"
+#include "wp/hint.h"
 #include "wp/gx_render.h"
 #include "wp/input.h"
 #include "wp/keymap.h"
@@ -230,6 +231,9 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             }
             return 0;
         }
+        if (wparam == 'M' && !repeat && options::open_online_from_title(window)) {
+            return 0;
+        }
         if (toggle_overlay(window, wparam, lparam)) {
             return 0;
         }
@@ -315,6 +319,13 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         if (options::menu_open()) {
             apply_option(window, options::menu_click(window, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), message == WM_RBUTTONDOWN));
             return 0;
+        }
+        if (message == WM_LBUTTONDOWN && options::title_screen()) {
+            RECT client{};
+            GetClientRect(window, &client);
+            if (hint::hit(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), client.right, client.bottom) && options::open_online_from_title(window)) {
+                return 0;
+            }
         }
         note_press(message == WM_LBUTTONDOWN ? VK_LBUTTON : VK_RBUTTON);
         return DefWindowProc(window, message, wparam, lparam);

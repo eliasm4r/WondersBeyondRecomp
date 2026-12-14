@@ -738,6 +738,7 @@ void start_from_environment() {
     if (!given) {
         return;
     }
+    set_synced(true);
     const char* named = std::getenv("WP_ONLINE_NAME");
     const std::string name = named ? named : "Player";
     const std::string text = given;
@@ -799,6 +800,16 @@ Problem problem() {
 bool running() {
     State now = state();
     return now == State::Connecting || now == State::Hosting || now == State::Joined;
+}
+
+std::atomic<bool> g_synced{false};
+
+void set_synced(bool synced) {
+    g_synced = synced;
+}
+
+bool synced() {
+    return g_synced && running();
 }
 
 size_t others() {

@@ -46,6 +46,9 @@ constexpr size_t kVisibleRows = 9;
 constexpr size_t kTallRows = 6;
 
 const char* tab_label(size_t tab);
+size_t tab_of(const char* label_key);
+void set_sync_page(bool on);
+bool sync_page();
 std::vector<std::string> tab_keys(size_t tab, Device device = Device::Keyboard);
 Kind kind(const std::string& key);
 bool live(const std::string& key);

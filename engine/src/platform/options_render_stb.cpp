@@ -491,7 +491,10 @@ Image render(const Menu& menu, int client_height) {
 
     Face tab_face = canvas::make_face(FontId::Body, unit, kTabSpacing);
     for (size_t tab = 0; tab < kTabCount; tab++) {
-        Rect r = tab_rect(frame, tab);
+        if (sync_page() && tab != menu.tab()) {
+            continue;
+        }
+        Rect r = tab_rect(frame, sync_page() ? 0 : tab);
         bool active = tab == menu.tab();
         bool over = !active && hover.part == Part::Tab && hover.tab == static_cast<int>(tab);
         float skew = std::tan(12.0f * 3.14159265f / 180.0f) * r.height;

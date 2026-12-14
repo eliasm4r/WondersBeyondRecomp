@@ -120,6 +120,7 @@ constexpr const char* kCloudKeepOther = "saves.cloud_keep_other";
 constexpr const char* kCloudOff = "saves.cloud_off";
 constexpr size_t kCloudCodeLength = 10;
 
+bool g_sync_page = false;
 bool g_code_entry = false;
 std::string g_code_typed;
 size_t g_code_letter = 0;
@@ -448,6 +449,7 @@ bool online_action(const std::string& key, Action action) {
         g_field_letter = 0;
         g_keyboard_wanted = true;
     } else if (key == kOnlineHost) {
+        online::set_synced(g_sync_page);
         online::host(settings::text(kOnlineName, nullptr));
     } else if (key == kOnlineJoin) {
         std::string target = settings::text(kOnlineAddress, nullptr);
@@ -457,6 +459,7 @@ bool online_action(const std::string& key, Action action) {
             g_field_letter = 0;
             g_keyboard_wanted = true;
         } else {
+            online::set_synced(g_sync_page);
             online::join(target, settings::text(kOnlineName, nullptr));
         }
     } else if (key == kOnlineLeave) {
@@ -565,8 +568,25 @@ uint64_t g_overlay_version = 0;
 
 }
 
+void set_sync_page(bool on) {
+    g_sync_page = on;
+}
+
+bool sync_page() {
+    return g_sync_page;
+}
+
 const char* tab_label(size_t tab) {
-    return ui::label(kTabLabels[tab < kTabCount ? tab : 0]);
+    return ui::label(g_sync_page ? "tab.coop" : kTabLabels[tab < kTabCount ? tab : 0]);
+}
+
+size_t tab_of(const char* label_key) {
+    for (size_t tab = 0; tab < kTabCount; tab++) {
+        if (std::strcmp(kTabLabels[tab], label_key) == 0) {
+            return tab;
+        }
+    }
+    return 0;
 }
 
 std::vector<std::string> tab_keys(size_t tab, Device device) {
@@ -1234,10 +1254,14 @@ std::string Menu::handle(Action action) {
         open_ = false;
         return "";
     case Action::TabPrevious:
-        select_tab((tab_ + kTabCount - 1) % kTabCount);
+        if (!g_sync_page) {
+            select_tab((tab_ + kTabCount - 1) % kTabCount);
+        }
         return "";
     case Action::TabNext:
-        select_tab((tab_ + 1) % kTabCount);
+        if (!g_sync_page) {
+            select_tab((tab_ + 1) % kTabCount);
+        }
         return "";
     case Action::Accept:
         if (type == Kind::Key || type == Kind::Pad) {
@@ -1566,7 +1590,7 @@ Hover hit_test(const Layout& layout, const Rect& placed, int x, int y) {
         result.part = Part::Close;
         return result;
     }
-    for (size_t tab = 0; tab < kTabCount; tab++) {
+    for (size_t tab = 0; tab < kTabCount && !g_sync_page; tab++) {
         if (inside(tab_rect(layout, tab), 0)) {
             result.part = Part::Tab;
             result.tab = static_cast<int>(tab);
