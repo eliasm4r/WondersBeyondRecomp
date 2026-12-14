@@ -69,6 +69,9 @@ void update_mode() {
 }
 
 constexpr uint32_t kDanceScore = 0x1f68;
+constexpr uint32_t kBashScore = 0x2d48;
+constexpr uint32_t kFlightScore = 0x7df4;
+constexpr uint32_t kCakeScore = 0x8d68;
 constexpr auto kResultsShown = std::chrono::seconds(15);
 int64_t g_attraction_score = -1;
 int g_result_attraction = -1;
@@ -306,6 +309,7 @@ void pick_scene(Cpu& c, HleFunction original) {
             g_results.clear();
         } else if (g_scene == kSceneAttraction && g_attraction_score >= 0) {
             g_result_due = true;
+            log::write("game", "attraction score %lld", static_cast<long long>(g_attraction_score));
         }
     }
     g_scene = scene;
@@ -1197,6 +1201,24 @@ void note_dance(Cpu& c, int part) {
     label_icons(dance);
 }
 
+}
+
+void bash_step(Cpu& c, HleFunction original) {
+    uint32_t bash = c.r[3];
+    original(c);
+    g_attraction_score = static_cast<int32_t>(rd32(bash + kBashScore));
+}
+
+void flight_score(Cpu& c, HleFunction original) {
+    uint32_t flight = c.r[3];
+    original(c);
+    g_attraction_score = static_cast<int32_t>(rd32(flight + kFlightScore));
+}
+
+void cake_score(Cpu& c, HleFunction original) {
+    uint32_t cake = c.r[3];
+    original(c);
+    g_attraction_score = static_cast<int32_t>(rd32(cake + kCakeScore));
 }
 
 void dance_frame(Cpu& c, HleFunction original) {
