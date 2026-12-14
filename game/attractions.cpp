@@ -105,7 +105,7 @@ void publish_waiting() {
 }
 
 void show_waiting(const char* label, int missing) {
-    size_t players = online::peers().size() + 1;
+    size_t players = static_cast<size_t>(coop_players_here());
     char line[160];
     std::snprintf(line, sizeof line, ui::label(label), static_cast<int>(players) - missing, static_cast<int>(players));
     hint::note({line, ui::label("hint.go_alone")}, static_cast<double>(players - missing) / players);
