@@ -3,6 +3,7 @@
 #include "coop_rules.h"
 #include "modifiers.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <utility>
 #include <vector>
@@ -19,6 +20,26 @@ namespace {
 constexpr uint32_t kShareEveryFrames = 300;
 
 uint32_t g_frames = 0;
+std::vector<std::pair<uint32_t, uint32_t>> g_hits_heard;
+
+void apply_hits(Cpu& c) {
+    std::vector<std::pair<uint32_t, uint32_t>> heard;
+    for (const presence::Peer& peer : online::peers()) {
+        auto known = std::find_if(g_hits_heard.begin(), g_hits_heard.end(), [&](const auto& entry) { return entry.first == peer.id; });
+        uint32_t last = known != g_hits_heard.end() ? known->second : 0;
+        uint32_t newest = last;
+        for (const presence::Event& event : peer.pose.events) {
+            if (static_cast<int32_t>(event.serial - newest) > 0) {
+                newest = event.serial;
+            }
+            if (known != g_hits_heard.end() && event.kind == kSharedDamage && static_cast<int32_t>(event.serial - last) > 0) {
+                apply_shared_damage(c, event.id, event.f1);
+            }
+        }
+        heard.push_back({peer.id, newest});
+    }
+    g_hits_heard.swap(heard);
+}
 std::vector<std::pair<uint32_t, std::vector<uint8_t>>> g_received;
 
 std::vector<uint8_t> read_save(uint32_t data) {
@@ -34,9 +55,11 @@ std::vector<uint8_t> read_save(uint32_t data) {
 void coop_frame(Cpu& c) {
     if (!online::running()) {
         g_received.clear();
+        g_hits_heard.clear();
         g_frames = 0;
         return;
     }
+    apply_hits(c);
     for (auto& [id, save] : online::take_progress()) {
         if (save.size() < kSaveDataSize) {
             continue;
@@ -61,6 +84,18 @@ void coop_frame(Cpu& c) {
     if (uint32_t data = save_data(c)) {
         online::set_progress(read_save(data));
     }
+}
+
+int coop_players_here() {
+    if (!online::running()) {
+        return 1;
+    }
+    uint32_t zone = disc::current_field();
+    int players = 1;
+    for (const presence::Peer& peer : online::peers()) {
+        players += zone != 0 && peer.zone == zone;
+    }
+    return players;
 }
 
 uint32_t coop_zone_to_join(Cpu& c) {

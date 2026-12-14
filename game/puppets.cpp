@@ -1,4 +1,5 @@
 #include "puppets.h"
+#include "modifiers.h"
 
 #include <algorithm>
 #include <array>
@@ -378,6 +379,9 @@ void replay(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t accesso
         }
         if (static_cast<int32_t>(event.serial - newest) > 0) {
             newest = event.serial;
+        }
+        if (event.kind == kSharedDamage) {
+            continue;
         }
         if (event.kind == 10) {
             uint32_t shots = method(c, accessor, kShotSlot);

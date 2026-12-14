@@ -1,6 +1,7 @@
 #include "modifiers.h"
 
 #include "puppets.h"
+#include "coop.h"
 
 #include <algorithm>
 #include <array>
@@ -44,6 +45,7 @@ constexpr uint32_t kOtherLife = 0x64;
 constexpr float kHardSpeed = 1.25f;
 constexpr float kHardDamage = 1.5f;
 constexpr float kHardLife = 1.5f;
+constexpr float kChasePerPlayer = 0.1f;
 constexpr int kFighterFrames = 1800;
 constexpr uint32_t kPastPointers = 0x81800000;
 constexpr uint32_t kMoveFrame = 0x20;
@@ -796,7 +798,30 @@ void shot_effect_at(Cpu& c, HleFunction original) {
     wr32(age, 1);
 }
 
+constexpr uint32_t kLifeTable = 0x80445e40;
+constexpr uint32_t kLifeDamage = 0x800b01c0;
+bool g_applying_shared = false;
+
+void apply_shared_damage(Cpu& c, uint32_t life, float damage) {
+    if (!g_in_park || life < kFirstPointer || life >= kPastPointers || rd32(life) != kLifeTable || !(damage > 0.0f && damage < 1e6f)) {
+        log::write("online", "shared hit of %g on %08x has no match here", damage, life);
+        return;
+    }
+    Cpu kept = c;
+    c.r[3] = life;
+    c.f[1] = damage;
+    g_applying_shared = true;
+    call(c, kLifeDamage);
+    g_applying_shared = false;
+    c = kept;
+    log::write("online", "shared hit of %g on %08x", damage, life);
+}
+
 void life_damage(Cpu& c, HleFunction original) {
+    if (g_applying_shared) {
+        original(c);
+        return;
+    }
     static const settings::LiveNumber dealt("cheats.damage_dealt", "WP_CHEAT_DAMAGE_DEALT");
     static const settings::LiveNumber taken("cheats.damage_taken", "WP_CHEAT_DAMAGE_TAKEN");
     bool hurt = g_player && rd32(g_player) == kPlayerTable && rd32(rd32(g_player + kPlayerAccessor) + kAccessorLife) == c.r[3];
@@ -809,9 +834,20 @@ void life_damage(Cpu& c, HleFunction original) {
             note_fighter(c.r[3]);
         }
     }
+    int players = g_in_park && !hurt ? coop_players_here() : 1;
+    if (players > 1) {
+        scale /= players;
+    }
     if (scale != 1.0) {
         c.f[1] = static_cast<float>(damage * scale);
         log::write("cheats", "damage %s %g becomes %g", hurt ? "taken" : "dealt", damage, c.f[1]);
+    }
+    if (players > 1 && rd32(c.r[3]) == kLifeTable) {
+        presence::Event event;
+        event.kind = kSharedDamage;
+        event.id = c.r[3];
+        event.f1 = c.f[1];
+        record(event);
     }
     original(c);
 }
@@ -822,6 +858,10 @@ void kinetic_energy_update(Cpu& c, HleFunction original) {
     uint32_t energy = c.r[3];
     bool chasing = chased(c.r[4]);
     float k = chasing && percent > 0 ? percent / 100.0f : 1.0f;
+    int players = chasing && g_in_park ? coop_players_here() : 1;
+    if (players > 1) {
+        k *= 1.0f + kChasePerPlayer * static_cast<float>(players - 1);
+    }
     if (hard_mode() && g_in_park && (chasing || fighting(c.r[4]))) {
         k *= kHardSpeed;
         static uint32_t last_sped = 0;
