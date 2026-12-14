@@ -86,6 +86,8 @@ uint8_t g_heroes_before_choice = 0;
 constexpr uint32_t kExitEndSceneReturn = 0x80204684;
 constexpr float kExitReach = 30.0f;
 bool g_exit_asked = false;
+bool g_attraction_asked = false;
+bool g_exit_to_attraction = false;
 bool g_exit_held = false;
 bool g_exit_taken = false;
 bool g_exit_loaded = false;
@@ -222,8 +224,10 @@ void pick_scene(Cpu& c, HleFunction original) {
 }
 
 void end_scene(Cpu& c, HleFunction original) {
-    bool exit = g_exit_asked && c.lr == kExitEndSceneReturn;
+    bool exit = (g_exit_asked && c.lr == kExitEndSceneReturn) || g_attraction_asked;
+    g_exit_to_attraction = g_attraction_asked;
     g_exit_asked = false;
+    g_attraction_asked = false;
     if (exit && online::running()) {
         g_exit_taken = true;
         g_exit_loaded = false;
@@ -232,7 +236,7 @@ void end_scene(Cpu& c, HleFunction original) {
     if (exit && online::running() && exit_waiting_for(keep_publishing()) > 0) {
         g_exit_held = true;
         g_alone_armed = false;
-        log::write("online", "waiting for the other players at the zone exit");
+        log::write("online", g_exit_to_attraction ? "waiting for the other players at the attraction" : "waiting for the other players at the zone exit");
         return;
     }
     original(c);
@@ -267,6 +271,7 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
     if (guest_text_is(c.r[4], "AttractionId")) {
         int attraction = static_cast<int>(c.r[5]);
         g_attraction = attraction;
+        g_attraction_asked = g_scene == kScenePark && !g_choosing_hero;
         log::write("game", "attraction %d (%s)", attraction, attraction >= 0 && attraction < 4 ? kAttractionNames[attraction] : "unknown");
         update_mode();
     }
@@ -378,12 +383,12 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         int missing = online::running() ? exit_waiting_for(keep_publishing()) : 0;
         if (missing == 0 || go_alone()) {
             release_exit();
-            log::write("online", "everyone is at the zone exit");
+            log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
             call(c, kSceneManagerGet);
             call(c, kEndScene);
         } else if (missing != g_exit_ready_shown) {
             g_exit_ready_shown = missing;
-            show_waiting("hint.waiting_exit", missing);
+            show_waiting(g_exit_to_attraction ? "hint.waiting_attraction" : "hint.waiting_exit", missing);
         }
     }
     coop_frame(c);
