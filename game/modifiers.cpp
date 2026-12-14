@@ -218,6 +218,10 @@ std::array<float, 3> keep_publishing() {
     return g_shown.position;
 }
 
+std::array<float, 3> hero_position() {
+    return g_shown.position;
+}
+
 void publish_player() {
     if (!g_shown.valid || !online::running()) {
         g_shown.valid = false;
@@ -447,6 +451,23 @@ void chase_step(Cpu& c, HleFunction original) {
 
 void note_field_camera(uint32_t camera) {
     g_field_camera = camera;
+}
+
+bool ground_axes(std::array<float, 3>& right, std::array<float, 3>& back) {
+    uint32_t camera = g_render_camera ? g_render_camera : g_field_camera;
+    if (!camera) {
+        return false;
+    }
+    for (auto [axis, row] : {std::pair{&right, 0u}, std::pair{&back, 2u}}) {
+        float x = rdf32(camera + kCameraView + 4 * (4 * row));
+        float z = rdf32(camera + kCameraView + 4 * (4 * row + 2));
+        float length = std::sqrt(x * x + z * z);
+        if (!(length > 0.0f)) {
+            return false;
+        }
+        *axis = {x / length, 0.0f, z / length};
+    }
+    return true;
 }
 
 uint32_t shown_camera(Cpu& c) {

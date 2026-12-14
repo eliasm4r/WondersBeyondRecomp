@@ -193,6 +193,10 @@ void read_test_request() {
 
 }
 
+bool coop_in_scene() {
+    return g_in_story || g_story_held;
+}
+
 bool coop_waiting() {
     return g_exit_held || g_story_held;
 }

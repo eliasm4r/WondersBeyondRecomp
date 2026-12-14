@@ -1,4 +1,5 @@
 #include "puppets.h"
+#include "attractions.h"
 #include "modifiers.h"
 
 #include <algorithm>
@@ -99,6 +100,9 @@ constexpr float kBaseAgree = 0.5f;
 constexpr float kBodyNear = 4.0f;
 constexpr float kFollowSlack = 0.25f;
 constexpr float kModelOff = 3.0f;
+constexpr float kSceneCrowd = 3.0f;
+constexpr float kSceneGap = 3.5f;
+constexpr float kSceneStepBack = 1.0f;
 constexpr uint32_t kNameSpace = 0x200;
 constexpr uint32_t kHitSlot = 0x68;
 constexpr uint32_t kJostleSlot = 0x5c;
@@ -587,6 +591,19 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         }
     }
     presence::Snapshot shown = presence::snapshot_at(puppet.snapshots, now - puppet.clock_gap - kShownBehind, kTeleport);
+    std::array<float, 3> hero = hero_position();
+    std::array<float, 3> right{};
+    std::array<float, 3> back{};
+    float hero_dx = shown.position[0] - hero[0];
+    float hero_dz = shown.position[2] - hero[2];
+    if (coop_in_scene() && peer.pose.waiting && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
+        const auto& peers = online::peers();
+        int slot = static_cast<int>(std::count_if(peers.begin(), peers.end(), [&](const presence::Peer& other) { return other.id < peer.id; }));
+        float side = (slot % 2 == 0 ? 1.0f : -1.0f) * kSceneGap * static_cast<float>(1 + slot / 2);
+        for (int i : {0, 2}) {
+            shown.position[i] = hero[i] + right[i] * side - back[i] * kSceneStepBack;
+        }
+    }
     float distance = 0.0f;
     for (int i = 0; i < 3; i++) {
         float gap = shown.position[i] - puppet.position[i];

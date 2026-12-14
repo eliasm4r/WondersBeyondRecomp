@@ -10,11 +10,13 @@ namespace wp::game {
 uint32_t save_data(Cpu& c);
 void force_hero(Cpu& c);
 std::array<float, 3> keep_publishing();
+std::array<float, 3> hero_position();
 void modifiers_frame(Cpu& c, bool park);
 void kinetic_energy_update(Cpu& c, HleFunction original);
 void chase_step(Cpu& c, HleFunction original);
 void note_field_camera(uint32_t camera);
 uint32_t shown_camera(Cpu& c);
+bool ground_axes(std::array<float, 3>& right, std::array<float, 3>& back);
 void player_move(Cpu& c, HleFunction original);
 void motion_start(Cpu& c, HleFunction original);
 void sound_play(Cpu& c, HleFunction original);

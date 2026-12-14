@@ -16,5 +16,6 @@ void dance_judge(Cpu& c, HleFunction original);
 bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 void layout_draw(Cpu& c, HleFunction original);
 bool coop_waiting();
+bool coop_in_scene();
 
 }
