@@ -27,7 +27,11 @@ uint32_t g_frames = 0;
 uint16_t g_lead_seen = 0;
 bool g_met_host = false;
 std::vector<std::pair<uint32_t, uint32_t>> g_hits_heard;
-std::vector<uint32_t> g_challengers;
+struct Challenger {
+    uint32_t id = 0;
+    std::vector<uint8_t> baseline;
+};
+std::vector<Challenger> g_challengers;
 
 void apply_hits(Cpu& c) {
     std::vector<std::pair<uint32_t, uint32_t>> heard;
@@ -126,18 +130,32 @@ bool coop_challenge_won(Cpu& c, bool challenging) {
     }
     uint32_t zone = disc::current_field();
     for (const presence::Peer& peer : online::peers()) {
-        if (zone != 0 && peer.zone == zone && peer.pose.waiting == presence::kWaitingChallenge &&
-            std::find(g_challengers.begin(), g_challengers.end(), peer.id) == g_challengers.end()) {
-            g_challengers.push_back(peer.id);
+        bool known = std::any_of(g_challengers.begin(), g_challengers.end(), [&](const Challenger& entry) { return entry.id == peer.id; });
+        if (zone != 0 && peer.zone == zone && peer.pose.waiting == presence::kWaitingChallenge && !known) {
+            g_challengers.push_back({peer.id, {}});
         }
     }
     uint32_t data = save_data(c);
     if (!data || g_challengers.empty()) {
         return false;
     }
-    std::vector<uint8_t> mine = read_save(data);
-    for (const auto& entry : g_received) {
-        if (std::find(g_challengers.begin(), g_challengers.end(), entry.first) != g_challengers.end() && won_beyond(mine.data(), entry.second.data())) {
+    std::vector<uint8_t> mine;
+    for (Challenger& challenger : g_challengers) {
+        auto received = std::find_if(g_received.begin(), g_received.end(), [&](const auto& entry) { return entry.first == challenger.id; });
+        if (received == g_received.end()) {
+            continue;
+        }
+        if (challenger.baseline.empty()) {
+            challenger.baseline = received->second;
+            continue;
+        }
+        if (!won_beyond(challenger.baseline.data(), received->second.data())) {
+            continue;
+        }
+        if (mine.empty()) {
+            mine = read_save(data);
+        }
+        if (won_beyond(mine.data(), received->second.data())) {
             g_challengers.clear();
             return true;
         }
