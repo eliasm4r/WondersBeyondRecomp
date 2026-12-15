@@ -616,6 +616,15 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         g_exit_arrived = false;
         publish_waiting();
     }
+    if (coop_challenge_won(c, park && in_challenge() && !g_exit_held && !g_in_story && !g_restoring_field)) {
+        uint32_t zone = disc::current_field();
+        log::write("online", "another player won the challenge, reloading zone %04u", zone);
+        g_field_before_choice = (zone / 100) << 8 | (zone % 100);
+        g_restoring_field = true;
+        g_challenge_step = 0;
+        call(c, kSceneManagerGet);
+        call(c, kEndScene);
+    }
     static auto next_join = std::chrono::steady_clock::now();
     if (park && !g_exit_held && !g_in_story && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
         next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);

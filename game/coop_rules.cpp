@@ -16,6 +16,7 @@ constexpr uint32_t kCollectionItems = 28;
 constexpr uint32_t kQuills = 0x10c0;
 constexpr uint32_t kQuillBytes = 8;
 constexpr uint32_t kHeroes = 0x14a8;
+constexpr uint16_t kFriendPoints = 100;
 
 uint16_t be16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] << 8 | p[1]);
@@ -56,6 +57,19 @@ bool merge_items(uint8_t* mine, const uint8_t* theirs) {
 
 uint16_t save_chapter(const uint8_t* save) {
     return be16(save);
+}
+
+bool won_beyond(const uint8_t* mine, const uint8_t* theirs) {
+    if (save_chapter(theirs) > save_chapter(mine)) {
+        return true;
+    }
+    for (uint32_t slot = 0; slot < kFriendshipSlots; slot++) {
+        uint32_t at = kFriendship + slot * kFriendshipStride;
+        if (be16(theirs + at) >= kFriendPoints && be16(mine + at) < kFriendPoints) {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool merge_progress(uint8_t* mine, const uint8_t* theirs) {

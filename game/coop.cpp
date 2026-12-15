@@ -27,6 +27,7 @@ uint32_t g_frames = 0;
 uint16_t g_lead_seen = 0;
 bool g_met_host = false;
 std::vector<std::pair<uint32_t, uint32_t>> g_hits_heard;
+std::vector<uint32_t> g_challengers;
 
 void apply_hits(Cpu& c) {
     std::vector<std::pair<uint32_t, uint32_t>> heard;
@@ -116,6 +117,32 @@ int coop_players_here() {
         players += zone != 0 && peer.zone == zone;
     }
     return players;
+}
+
+bool coop_challenge_won(Cpu& c, bool challenging) {
+    if (!challenging || !coop_on()) {
+        g_challengers.clear();
+        return false;
+    }
+    uint32_t zone = disc::current_field();
+    for (const presence::Peer& peer : online::peers()) {
+        if (zone != 0 && peer.zone == zone && peer.pose.waiting == presence::kWaitingChallenge &&
+            std::find(g_challengers.begin(), g_challengers.end(), peer.id) == g_challengers.end()) {
+            g_challengers.push_back(peer.id);
+        }
+    }
+    uint32_t data = save_data(c);
+    if (!data || g_challengers.empty()) {
+        return false;
+    }
+    std::vector<uint8_t> mine = read_save(data);
+    for (const auto& entry : g_received) {
+        if (std::find(g_challengers.begin(), g_challengers.end(), entry.first) != g_challengers.end() && won_beyond(mine.data(), entry.second.data())) {
+            g_challengers.clear();
+            return true;
+        }
+    }
+    return false;
 }
 
 uint32_t coop_zone_to_join(Cpu& c) {

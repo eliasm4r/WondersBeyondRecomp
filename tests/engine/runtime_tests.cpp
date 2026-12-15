@@ -693,6 +693,16 @@ void test_coop_rules() {
     CHECK(wp::game::merge_progress(mine.data(), behind.data()));
     CHECK(mine[0x28 + 8 * 5 + 1] == 100 && mine[0x10c0] == 0x80 && mine[0x1071 + 2 * 4 + 1] == 1);
     CHECK(mine[0x700] == 0 && wp::game::save_chapter(mine.data()) == 0x0c00);
+    std::vector<uint8_t> same = mine;
+    CHECK(!wp::game::won_beyond(mine.data(), same.data()));
+    same[0x28 + 8 * 9 + 1] = 99;
+    CHECK(!wp::game::won_beyond(mine.data(), same.data()));
+    same[0x28 + 8 * 9 + 1] = 100;
+    CHECK(wp::game::won_beyond(mine.data(), same.data()));
+    CHECK(!wp::game::won_beyond(same.data(), mine.data()));
+    same = mine;
+    same[1] = 0x01;
+    CHECK(wp::game::won_beyond(mine.data(), same.data()));
 }
 
 void test_achievement_rules() {
