@@ -339,6 +339,9 @@ void read_test_request() {
 }
 
 void coop_challenge_step() {
+    if (g_challenge_call == g_hud_step && g_challenge_streak != 0) {
+        return;
+    }
     g_challenge_streak = g_hud_step - g_challenge_call <= kChallengeGapSteps ? g_challenge_streak + 1 : 1;
     g_challenge_call = g_hud_step;
     if (g_challenge_streak < kChallengeSteadySteps) {

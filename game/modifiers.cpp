@@ -1198,7 +1198,7 @@ void life_damage(Cpu& c, HleFunction original) {
         c.f[1] = static_cast<float>(damage * scale);
         log::write("cheats", "damage %s %g becomes %g", hurt ? "taken" : "dealt", damage, c.f[1]);
     }
-    if (players > 1 && rd32(c.r[3]) == kLifeTable) {
+    if (players > 1 && c.f[1] > 0.0 && rd32(c.r[3]) == kLifeTable) {
         presence::Event event;
         event.kind = kSharedDamage;
         event.id = c.r[3];
