@@ -843,6 +843,7 @@ struct SceneSkip {
     int64_t started = 0;
     bool hinted = false;
     bool confirming = false;
+    bool wanted = false;
     uint64_t normal = 0;
     uint64_t step = 0;
     uint64_t message_waits = 0;
@@ -933,10 +934,17 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     }
     int64_t held_for = state.since != 0 ? now - state.since : 0;
     if (state.since != 0 && held_for >= kSkipHoldMs) {
-        active = true;
-        state.started = now;
+        state.wanted = true;
         state.since = 0;
         state.armed = false;
+    }
+    if (!scene || active) {
+        state.wanted = false;
+    }
+    if (coop_skip_ready(state.wanted, active)) {
+        active = true;
+        state.started = now;
+        state.wanted = false;
     }
     bool charging = !active && state.since != 0;
     if (charging != state.charging) {

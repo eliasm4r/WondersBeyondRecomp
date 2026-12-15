@@ -49,6 +49,7 @@ struct Pose {
     uint32_t chat_quick = 0;
     std::string chat_text;
     uint8_t waiting = kNotWaiting;
+    bool skip = false;
     uint16_t progress_index = 0;
     uint16_t progress_total = 0;
     uint32_t progress_hash = 0;

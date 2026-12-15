@@ -765,11 +765,20 @@ void set_waiting(uint8_t waiting) {
     g_pose.waiting = waiting;
 }
 
+std::atomic<bool> g_skip{false};
+
+void set_skip(bool skip) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_skip = skip;
+    g_pose.skip = skip;
+}
+
 void update(const std::array<float, 3>& position, uint32_t zone, const presence::Pose& pose) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_position = position;
     g_pose = pose;
     g_pose.waiting = g_waiting;
+    g_pose.skip = g_skip;
     g_pose.color = own_color_index();
     if (g_pose.color != 0 && g_session) {
         for (const auto& player : given_colors(0)) {

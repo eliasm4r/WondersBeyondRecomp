@@ -368,6 +368,44 @@ bool coop_in_scene() {
     return g_in_story || g_held_for == presence::kWaitingScene;
 }
 
+bool coop_skip_ready(bool wanted, bool skipping) {
+    static bool published = false;
+    static bool noted = false;
+    bool flag = wanted || skipping;
+    if (flag != published) {
+        published = flag;
+        online::set_skip(flag);
+        if (wanted) {
+            g_alone_armed = false;
+            log::write("online", "wants to skip the scene");
+        }
+    }
+    int missing = 0;
+    std::string names;
+    if (wanted && coop_on()) {
+        uint32_t zone = disc::current_field();
+        for (const presence::Peer& peer : online::peers()) {
+            if (zone != 0 && peer.zone == zone && !peer.pose.skip) {
+                missing++;
+                names += (names.empty() ? "" : ", ") + peer.name;
+            }
+        }
+    }
+    bool ready = wanted && (missing == 0 || go_alone());
+    if (wanted && !ready) {
+        noted = true;
+        show_waiting("hint.waiting_skip", missing, names);
+    } else if (noted) {
+        noted = false;
+        g_waiting_names.clear();
+        hint::clear_note();
+    }
+    if (ready && missing == 0 && coop_on() && coop_players_here() > 1) {
+        log::write("online", "everyone skips the scene");
+    }
+    return ready;
+}
+
 bool coop_waiting() {
     return g_exit_held || g_held_for != presence::kNotWaiting;
 }
@@ -532,12 +570,13 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     bool scene = park && !loading && !choice_shown && (framed || g_hud_step - g_map_step > kSceneHiddenSteps);
     bool over = !park || loading || choice_shown || (g_skipping_framed ? frame_gone : map_shown);
-    g_skipping = skip_scene(c, scene, over, g_scene == kSceneTitle);
     static const auto started = std::chrono::steady_clock::now();
     static double fake_from = -1, fake_to = -1;
     static const bool fake = std::getenv("WP_FAKE_STORY") && std::sscanf(std::getenv("WP_FAKE_STORY"), "%lf,%lf", &fake_from, &fake_to) == 2;
     double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    bool in_story = (scene || (fake && since >= fake_from && since < fake_to)) && coop_on();
+    bool faked = fake && since >= fake_from && since < fake_to;
+    g_skipping = skip_scene(c, scene || faked, over && !faked, g_scene == kSceneTitle);
+    bool in_story = (scene || faked) && coop_on();
     if (in_story != g_in_story) {
         g_in_story = in_story;
         publish_waiting();

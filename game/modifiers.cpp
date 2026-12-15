@@ -435,7 +435,7 @@ void modifiers_frame(Cpu& c, bool park) {
     }
     g_in_park = park;
     bool every_hero_taken = online::peers().size() + 1 >= std::size(kHeroNames);
-    input::set_masked_buttons((park && g_hero_forced && coop_on() && every_hero_taken ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
+    input::set_masked_buttons((park && g_hero_forced && coop_on() && every_hero_taken ? input::kButtonA : 0) | (coop_waiting() || coop_in_scene() ? input::kButtonPlus : 0));
     uint32_t playing = park && g_hero_forced && coop_on() ? save_data(c) : 0;
     uint8_t hero = playing ? rd8(playing + kSaveHero) : 0;
     static int seen_hero = -1;
