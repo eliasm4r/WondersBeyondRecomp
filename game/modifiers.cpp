@@ -103,6 +103,9 @@ constexpr uint32_t kFloorPolygon = 0x60;
 constexpr uint32_t kPolygonGroups = 0x32;
 constexpr uint32_t kWaterWallReturn = 0x800dfe30;
 constexpr uint32_t kMotionStart = 0x800912a0;
+constexpr uint32_t kNoEffect = 0xffffffff;
+constexpr uint32_t kFireEffects = 0x20020000;
+constexpr uint32_t kFireCharge = 0x2002001d;
 constexpr uint32_t kSwimmerCollision = 0x40;
 constexpr uint32_t kWaterCollision = 0x80;
 constexpr uint32_t kJumpCollision = 0x1e;
@@ -1038,6 +1041,13 @@ void sound_stop_all(Cpu& c, HleFunction original) {
     original(c);
 }
 
+void hide_fire_in_water(Cpu& c) {
+    if ((c.r[4] - kFireEffects <= 2 || c.r[4] == kFireCharge) && g_player && all_swim() && c.r[3] == module_at(rd32(g_player + kPlayerAccessor), kEffectSlot) &&
+        in_water(g_player)) {
+        c.r[4] = kNoEffect;
+    }
+}
+
 void effect_at(Cpu& c, HleFunction original) {
     if (c.r[3] == g_effect_module && online::running()) {
         presence::Event event;
@@ -1063,6 +1073,7 @@ void note_effect_stop(Cpu& c, uint32_t slot) {
 }
 
 void effect_on(Cpu& c, HleFunction original) {
+    hide_fire_in_water(c);
     if (c.r[3] == g_effect_module && online::running()) {
         presence::Event event;
         event.kind = 2;
@@ -1078,6 +1089,7 @@ void effect_on(Cpu& c, HleFunction original) {
 }
 
 void effect_placed(Cpu& c, HleFunction original) {
+    hide_fire_in_water(c);
     if (c.r[3] == g_effect_module && online::running()) {
         std::array<float, 3> scale = vector_at(c.r[9]);
         presence::Event event;

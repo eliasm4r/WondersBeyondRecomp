@@ -24,13 +24,17 @@ using Angles = std::array<double, 3>;
 constexpr const char* kDonor = "Pokemon/Mijumaru.brres";
 constexpr std::array<const char*, 3> kHeroes = {"Pokemon/Pikachu.brres", "Pokemon/Pokabu.brres", "Pokemon/Tsutarja.brres"};
 constexpr std::array<const char*, 8> kAnimations = {"AquaSwim0", "AquaIdle0", "AquaDash0", "AquaIn0", "AquaBrake0", "AquaBrake1", "AquaJump1_1", "AquaJump1_2"};
+constexpr const char* kBellySwimmer = "Pokemon/Pokabu.brres";
 constexpr double kWaistLift = 0.15;
+constexpr double kBellySink = 0.65;
 constexpr double kPi = 3.141592653589793;
 constexpr double kFixedSpread = 1e-4;
 constexpr uint32_t kHeaderSize = 0x2c;
 constexpr uint32_t kBoneRecord = 8 + 4 * 6;
 constexpr uint32_t kChr0Version = 5;
 constexpr uint32_t kBoneFlags = 1 | 1 << 3 | 1 << 4 | 1 << 11 | 7 << 13 | 1 << 23 | 3u << 27 | 1 << 24 | 3u << 30;
+constexpr uint32_t kScaleOne = 1 << 3;
+constexpr uint32_t kHasScale = 1 << 22;
 constexpr int kFixedRotation = 16;
 constexpr int kFixedTranslation = 19;
 
@@ -247,6 +251,7 @@ std::vector<double> read_track(const Bytes& d, size_t at, uint32_t format, int f
 struct Motion {
     bool rotated = false;
     bool moved = false;
+    double size = 1.0;
     std::array<std::vector<double>, 3> rotation;
     std::array<std::vector<double>, 3> translation;
 };
@@ -294,6 +299,9 @@ Animation read_animation(const Bytes& d, size_t chr) {
                 (*part.out)[2] = (*part.out)[0];
             }
             *part.present = true;
+        }
+        if (scaled) {
+            motion.size = scale[0][0];
         }
         animation.bones[name] = motion;
     }
@@ -366,7 +374,33 @@ struct Pose {
     std::vector<std::vector<Angles>> translation;
 };
 
-Pose retarget(const std::vector<Bone>& donor, const std::vector<Bone>& hero, const Animation& animation, double lift) {
+const std::map<std::string, std::string> kOwnJumps = {{"AquaJump1_1", "Jump0_1"}, {"AquaJump1_2", "Jump0_2"}};
+
+Pose own_pose(const std::vector<Bone>& hero, const Animation& animation) {
+    int frames = static_cast<int>(animation.frames) + 1;
+    Pose pose{std::vector<std::vector<Angles>>(hero.size()), std::vector<std::vector<Angles>>(hero.size())};
+    for (size_t i = 0; i < hero.size(); i++) {
+        auto found = animation.bones.find(hero[i].name);
+        const Motion* motion = found == animation.bones.end() ? nullptr : &found->second;
+        for (int f = 0; f < frames; f++) {
+            Angles degrees = hero[i].rotation;
+            Angles place = hero[i].translation;
+            for (int axis = 0; axis < 3; axis++) {
+                if (motion && motion->rotated) {
+                    degrees[axis] = motion->rotation[axis][f];
+                }
+                if (motion && motion->moved) {
+                    place[axis] = motion->translation[axis][f];
+                }
+            }
+            pose.rotation[i].push_back(degrees);
+            pose.translation[i].push_back(place);
+        }
+    }
+    return pose;
+}
+
+Pose retarget(const std::vector<Bone>& donor, const std::vector<Bone>& hero, const Animation& animation, double lift, const Matrix& turn = identity(), double sink = 0.0) {
     std::vector<Matrix> donor_bind = bind_world(donor);
     std::vector<Matrix> hero_bind = bind_world(hero);
     int frames = static_cast<int>(animation.frames) + 1;
@@ -391,6 +425,9 @@ Pose retarget(const std::vector<Bone>& donor, const std::vector<Bone>& hero, con
             Matrix parent = bone.parent < 0 ? identity() : hero_world[bone.parent];
             Matrix world = from < 0 ? multiply(parent, rotation(bone.rotation))
                                     : multiply(multiply(donor_world[from], transpose(donor_bind[from])), hero_bind[i]);
+            if (from >= 0 && bone.name != "Origin") {
+                world = multiply(turn, world);
+            }
             hero_world.push_back(world);
             Angles degrees = angles(multiply(transpose(parent), world));
             if (!pose.rotation[i].empty()) {
@@ -413,6 +450,7 @@ Pose retarget(const std::vector<Bone>& donor, const std::vector<Bone>& hero, con
                 for (int axis = 0; axis < 3; axis++) {
                     place[axis] += (motion->translation[axis][f] - donor[donor_waist].translation[axis]) * lift;
                 }
+                place[1] -= sink;
             }
             pose.translation[i].push_back(place);
         }
@@ -541,7 +579,7 @@ void align(Bytes& d, size_t to) {
 
 }
 
-std::vector<uint8_t> with_swim_animations(const std::vector<uint8_t>& donor, const std::vector<uint8_t>& hero) {
+std::vector<uint8_t> with_swim_animations(const std::vector<uint8_t>& donor, const std::vector<uint8_t>& hero, bool belly) {
     std::vector<Bone> donor_bones = skeleton(donor);
     std::vector<Bone> hero_bones = skeleton(hero);
     int hero_waist = index_of(hero_bones, "Waist");
@@ -555,11 +593,29 @@ std::vector<uint8_t> with_swim_animations(const std::vector<uint8_t>& donor, con
         order.push_back(bone.name);
     }
     auto donor_animations = folder(donor, "AnmChr(NW4R)");
+    Animation idle = read_animation(hero, find(folder(hero, "AnmChr(NW4R)"), "NorIdle0"));
     std::vector<std::pair<Animation, Pose>> made;
+    auto hero_animations = folder(hero, "AnmChr(NW4R)");
+    Matrix turn = identity();
+    if (belly) {
+        Animation swim = read_animation(donor, find(donor_animations, "AquaSwim0"));
+        Pose back = retarget(donor_bones, hero_bones, swim, lift);
+        Matrix waist = identity();
+        for (int i = hero_waist; i >= 0; i = hero_bones[i].parent) {
+            waist = multiply(rotation(back.rotation[i][0]), waist);
+        }
+        turn = multiply(bind_world(hero_bones)[hero_waist], transpose(waist));
+    }
+    double sink = belly ? kBellySink * hero_bones[hero_waist].translation[1] : 0.0;
     for (const char* name : kAnimations) {
         Animation animation = read_animation(donor, find(donor_animations, name));
         g_lengths[name] = animation.frames;
-        made.push_back({animation, retarget(donor_bones, hero_bones, animation, lift)});
+        if (belly && kOwnJumps.count(name)) {
+            Animation own = read_animation(hero, find(hero_animations, kOwnJumps.at(name)));
+            made.push_back({own, own_pose(hero_bones, own)});
+        } else {
+            made.push_back({animation, retarget(donor_bones, hero_bones, animation, lift, turn, sink)});
+        }
     }
     Bytes d = hero;
     Strings strings(d);
@@ -581,15 +637,25 @@ std::vector<uint8_t> with_swim_animations(const std::vector<uint8_t>& donor, con
         uint32_t count = static_cast<uint32_t>(order.size());
         uint32_t group_size = 8 + 16 * (count + 1);
         uint32_t bone_area = kHeaderSize + group_size;
-        uint32_t data_start = bone_area + kBoneRecord * count;
+        std::vector<double> sizes;
+        std::vector<uint32_t> bone_places;
+        uint32_t data_start = bone_area;
+        for (const std::string& bone : order) {
+            auto own = idle.bones.find(bone);
+            sizes.push_back(own == idle.bones.end() ? 1.0 : own->second.size);
+            bone_places.push_back(data_start);
+            data_start += kBoneRecord + (std::fabs(sizes.back() - 1.0) > kFixedSpread ? 4 : 0);
+        }
         Bytes records;
         Bytes tracks;
-        std::vector<uint32_t> bone_places;
         for (uint32_t b = 0; b < count; b++) {
-            uint32_t record = bone_area + kBoneRecord * b;
-            bone_places.push_back(record);
+            uint32_t record = bone_places[b];
             uint32_t flags = kBoneFlags;
             Bytes fields;
+            if (std::fabs(sizes[b] - 1.0) > kFixedSpread) {
+                flags = (flags & ~kScaleOne) | kHasScale;
+                addf(fields, sizes[b]);
+            }
             const std::vector<Angles>* parts[] = {&pose.rotation[b], &pose.translation[b]};
             const int fixed_bits[] = {kFixedRotation, kFixedTranslation};
             for (int p = 0; p < 2; p++) {
@@ -633,7 +699,7 @@ std::vector<uint8_t> with_swim_animations(const std::vector<uint8_t>& donor, con
         }
         add_group(chr, build_group(order), strings, start + kHeaderSize, absolute);
         for (uint32_t b = 0; b < count; b++) {
-            put32(records, kBoneRecord * b, strings.at(order[b]) - (start + bone_places[b]));
+            put32(records, bone_places[b] - bone_area, strings.at(order[b]) - (start + bone_places[b]));
         }
         chr.insert(chr.end(), records.begin(), records.end());
         chr.insert(chr.end(), tracks.begin(), tracks.end());
@@ -687,7 +753,7 @@ bool build() {
             if (!disc::read_disc_file(path, hero)) {
                 return false;
             }
-            Bytes changed = with_swim_animations(donor, hero);
+            Bytes changed = with_swim_animations(donor, hero, std::string(path) == kBellySwimmer);
             if (!disc::replace(path, std::move(changed))) {
                 return false;
             }
