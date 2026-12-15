@@ -338,8 +338,14 @@ void read_test_request() {
 
 }
 
+uint64_t g_challenge_over_step = 0;
+constexpr uint64_t kChallengeOverSteps = 300;
+
 void coop_challenge_step() {
     if (g_challenge_call == g_hud_step && g_challenge_streak != 0) {
+        return;
+    }
+    if (g_challenge_over_step != 0 && g_hud_step - g_challenge_over_step <= kChallengeOverSteps) {
         return;
     }
     g_challenge_streak = g_hud_step - g_challenge_call <= kChallengeGapSteps ? g_challenge_streak + 1 : 1;
@@ -496,6 +502,16 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
     original(c);
 }
 
+const char* challenge_layout(uint32_t name) {
+    static constexpr const char* kMarks[] = {"rMnFdStart", "rMnFdTime00", "rMnFdTime01", "oMnFdWin", "oMnFdLose", "oMnFdEnd"};
+    for (const char* mark : kMarks) {
+        if (guest_text_is(name, mark + 1)) {
+            return mark;
+        }
+    }
+    return nullptr;
+}
+
 void layout_draw(Cpu& c, HleFunction original) {
     constexpr uint32_t kHudLayoutReturn = 0x80143248;
     constexpr uint32_t kLayoutName = 0x0C;
@@ -521,6 +537,20 @@ void layout_draw(Cpu& c, HleFunction original) {
             g_map_step = g_hud_step;
         } else if (guest_text_is(c.r[3] + kLayoutName, "MnEvFrame")) {
             g_frame_step = g_hud_step;
+        } else if (const char* mark = challenge_layout(c.r[3] + kLayoutName)) {
+            static uint64_t last_shown[2] = {};
+            bool over = mark[0] == 'o';
+            if (g_hud_step - last_shown[over] > 1) {
+                log::write("game", "challenge layout %s shown", mark + 1);
+            }
+            last_shown[over] = g_hud_step;
+            if (over) {
+                g_challenge_over_step = g_hud_step;
+                g_challenge_step = 0;
+                g_challenge_streak = 0;
+            } else {
+                coop_challenge_step();
+            }
         } else if (guest_text_is(c.r[3] + kLayoutName, "MnFdYesNoButton") || guest_text_is(c.r[3] + kLayoutName, "MnFdList") ||
                    guest_text_is(c.r[3] + kLayoutName, "MnFdListQuiz") || guest_text_is(c.r[3] + kLayoutName, "MnFdBattleWindow")) {
             g_choice_step = g_hud_step;
