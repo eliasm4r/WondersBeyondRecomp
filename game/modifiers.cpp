@@ -434,7 +434,20 @@ void modifiers_frame(Cpu& c, bool park) {
         g_story_started = rd16(data + kSaveChapter) >= kFirstChapter;
     }
     g_in_park = park;
-    input::set_masked_buttons((park && g_hero_forced && coop_on() ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
+    bool every_hero_taken = online::peers().size() + 1 >= std::size(kHeroNames);
+    input::set_masked_buttons((park && g_hero_forced && coop_on() && every_hero_taken ? input::kButtonA : 0) | (coop_waiting() ? input::kButtonPlus : 0));
+    uint32_t playing = park && g_hero_forced && coop_on() ? save_data(c) : 0;
+    uint8_t hero = playing ? rd8(playing + kSaveHero) : 0;
+    static int seen_hero = -1;
+    if (!playing) {
+        seen_hero = -1;
+    } else if (hero != seen_hero) {
+        if (seen_hero >= 0 && hero < std::size(kHeroNames)) {
+            settings::store("online.hero", kHeroNames[hero]);
+            log::write("online", "switched to %s with the game's menu", kHeroNames[hero]);
+        }
+        seen_hero = hero;
+    }
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
