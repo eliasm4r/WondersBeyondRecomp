@@ -288,7 +288,7 @@ void publish_player() {
         if (names() && peer.zone != 0 && peer.zone == zone) {
             std::array<float, 3> at = peer.position;
             puppets_position(peer.id, at);
-            static const char* const kWaitingTags[] = {nullptr, "online.tag.exit", "online.tag.scene", "online.tag.attraction"};
+            static const char* const kWaitingTags[] = {nullptr, "online.tag.exit", "online.tag.scene", "online.tag.attraction", "online.tag.challenge"};
             std::string label = peer.name;
             if (peer.pose.waiting < std::size(kWaitingTags) && kWaitingTags[peer.pose.waiting]) {
                 label += std::string(" (") + ui::label(kWaitingTags[peer.pose.waiting]) + ")";
@@ -491,6 +491,7 @@ void modifiers_frame(Cpu& c, bool park) {
 }
 
 void chase_step(Cpu& c, HleFunction original) {
+    coop_challenge_step();
     uint32_t accessor = c.r[4];
     Chased* slot = &g_chased[0];
     for (Chased& entry : g_chased) {

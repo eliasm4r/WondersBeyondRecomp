@@ -67,6 +67,7 @@ address,name
 0x800c4680,VisibilityStep
 0x80122480,FieldDataLoad
 0x802076a0,EndScene
+0x80040d00,BattleStep
 0x801c7800,BashStep
 0x801d37c0,FlightScore
 0x801b1b30,CakeScore

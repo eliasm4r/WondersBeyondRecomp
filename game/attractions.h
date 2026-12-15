@@ -22,6 +22,8 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 void layout_draw(Cpu& c, HleFunction original);
 bool coop_waiting();
 bool coop_in_scene();
+void coop_challenge_step();
+void battle_step(Cpu& c, HleFunction original);
 void attraction_result(const std::string& name, uint32_t attraction, uint32_t score);
 
 }
