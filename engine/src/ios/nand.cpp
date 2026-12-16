@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -61,12 +62,23 @@ bool g_backup_pending = false;
 bool g_backed_up = false;
 std::chrono::steady_clock::time_point g_last_backup;
 
+std::atomic<bool> g_coop_saves{false};
+
+bool game_save_file(const fs::path& relative) {
+    std::string name = relative.filename().string();
+    return relative.begin() != relative.end() && *relative.begin() == "title" && relative.parent_path().filename() == "data" &&
+           (name.rfind("GD", 0) == 0 || name.rfind("Pic", 0) == 0);
+}
+
 fs::path host_path(const std::string& path) {
     fs::path relative;
     for (const auto& part : fs::path(path).relative_path()) {
         if (part != "." && part != "..") {
             relative /= part;
         }
+    }
+    if (g_coop_saves && game_save_file(relative)) {
+        relative = relative.parent_path() / "coop" / relative.filename();
     }
     return g_root / relative;
 }
@@ -439,6 +451,33 @@ bool widescreen() {
         }
     }
     return false;
+}
+
+void set_coop_saves(bool on) {
+    if (g_coop_saves.exchange(on) == on) {
+        return;
+    }
+    log::write("nand", on ? "synced co-op uses its own save files" : "back to the usual save files");
+    if (!on || g_save.empty()) {
+        return;
+    }
+    constexpr size_t kSlotData = 0x14C0;
+    constexpr size_t kSlotFile = 0x14E0;
+    constexpr uint8_t kEmptySlotCrc[] = {0x20, 0xA5, 0x5B, 0xF1};
+    fs::path folder = g_root / g_save / "coop";
+    std::error_code error;
+    fs::create_directories(folder, error);
+    for (const char* name : {"GD0", "GD0M", "GD1", "GD1M"}) {
+        if (fs::exists(folder / name, error)) {
+            continue;
+        }
+        std::vector<uint8_t> empty(kSlotFile);
+        std::memcpy(empty.data() + kSlotData, kEmptySlotCrc, sizeof kEmptySlotCrc);
+        if (std::FILE* file = std::fopen((folder / name).string().c_str(), "wb")) {
+            std::fwrite(empty.data(), 1, empty.size(), file);
+            std::fclose(file);
+        }
+    }
 }
 
 bool exists(const std::string& path) {

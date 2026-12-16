@@ -29,6 +29,7 @@
 #include "wp/hint.h"
 #include "wp/input.h"
 #include "wp/memory.h"
+#include "wp/nand.h"
 #include "wp/online.h"
 #include "wp/options_window.h"
 #include "wp/settings.h"
@@ -673,6 +674,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         }
     }
     coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
+    if (g_scene == kSceneTitle) {
+        nand::set_coop_saves(online::synced());
+    }
     title_sign();
     send_result(park);
     live_scores();

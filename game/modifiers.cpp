@@ -430,6 +430,7 @@ bool coop_on() {
 void swim_frame(Cpu& c, bool active);
 
 void modifiers_frame(Cpu& c, bool park) {
+    start_online_once();
     if (uint32_t data = save_data(c)) {
         g_story_started = rd16(data + kSaveChapter) >= kFirstChapter;
     }
