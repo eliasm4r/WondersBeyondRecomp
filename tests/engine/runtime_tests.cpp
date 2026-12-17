@@ -45,6 +45,7 @@
 #include "wp/options_window.h"
 #include "wp/disc.h"
 #include "wp/chat.h"
+#include "wp/text_entry.h"
 #include "wp/ghosts.h"
 #include "wp/online.h"
 #include "wp/presence.h"
@@ -524,6 +525,42 @@ void test_chat() {
     CHECK(std::string(wp::keymap::action(wp::keymap::Action::Chat).defaults) == "T");
     CHECK(wp::keymap::setting_key(static_cast<size_t>(wp::keymap::Action::Chat)) == "keys.chat");
     CHECK(!wp::chat::holds_key('T'));
+}
+
+void test_text_entry() {
+    namespace entry = wp::entry;
+    std::string out;
+    entry::begin("ab-c d\xC3\xA9", 21, true);
+    CHECK(entry::active());
+    CHECK(entry::shown() == "ABCD_");
+    entry::text("127.0.0.1");
+    CHECK(entry::shown() == "ABCD127.0.0.1_");
+    entry::key(0x08, false);
+    CHECK(entry::take(out) == entry::Result::Editing && out == "ABCD127.0.0.");
+    entry::key(0x0D, false);
+    CHECK(entry::take(out) == entry::Result::Done && out == "ABCD127.0.0.");
+    CHECK(!entry::active() && entry::take(out) == entry::Result::Idle);
+    entry::begin("Melio", 6, false);
+    entry::text("\xC3\xA9t\xC3\xA9");
+    CHECK(entry::take(out) == entry::Result::Editing && out == "Melio\xC3\xA9");
+    entry::erase();
+    entry::pick(1);
+    CHECK(entry::shown() == "Melio[A]");
+    entry::pick(-1);
+    CHECK(entry::shown() == "Melio[ ]");
+    entry::pick(2);
+    entry::add_picked();
+    entry::add_picked();
+    CHECK(entry::shown() == "MelioB_");
+    entry::key(0x1B, false);
+    CHECK(entry::take(out) == entry::Result::Cancelled);
+    entry::begin("", 21, true);
+    entry::pick(1);
+    entry::pick(1);
+    CHECK(entry::shown() == "[1]");
+    entry::paste(" wb-k7m q2x ");
+    entry::finish();
+    CHECK(entry::take(out) == entry::Result::Done && out == "WBK7MQ2X");
 }
 
 void test_presence_rejoin() {
@@ -3702,6 +3739,7 @@ int main() {
     test_presence();
     test_coop_rules();
     test_chat();
+    test_text_entry();
     test_presence_rejoin();
     test_presence_session();
     test_discord_invite();

@@ -4,6 +4,7 @@
 #include <mutex>
 
 #include "wp/chat.h"
+#include "wp/cloud_sync.h"
 #include "wp/online.h"
 
 namespace wp::entry {
@@ -13,7 +14,6 @@ namespace {
 constexpr int kBackspace = 0x08;
 constexpr int kReturn = 0x0D;
 constexpr int kEscape = 0x1B;
-constexpr const char* kCodeLetters = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 constexpr const char* kNameLetters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_. ";
 
 std::mutex g_mutex;
@@ -59,7 +59,7 @@ void add(const std::string& utf8) {
 }
 
 const char* letters() {
-    return g_code ? kCodeLetters : kNameLetters;
+    return g_code ? cloud::code_letters() : kNameLetters;
 }
 
 }
