@@ -199,7 +199,11 @@ void retrace() {
 }
 
 void keep_remote_connected(Cpu& c) {
-    log::write("input", "kept Wii Remote %u connected when the game asked to drop it", c.r[3] + 1);
+    static uint32_t told = 0;
+    if (c.r[3] < 32 && !(told & (1u << c.r[3]))) {
+        told |= 1u << c.r[3];
+        log::write("input", "kept Wii Remote %u connected when the game asked to drop it", c.r[3] + 1);
+    }
     c.r[3] = 0;
 }
 

@@ -46,6 +46,12 @@ constexpr uint32_t kSceneManagerGet = 0x80074a90;
 constexpr uint32_t kEndScene = 0x802076a0;
 constexpr uint32_t kAddSceneParameter = 0x80207730;
 constexpr uint32_t kAttractionIdName = 0x8045394c;
+constexpr uint32_t kPlayerNumName = 0x8045395c;
+constexpr uint32_t kLobbyParameters = 0x38;
+constexpr uint32_t kMultiName = 0x804b03e0;
+constexpr uint32_t kLobbyAttractionName = 0x80453a94;
+constexpr uint32_t kLobbySkipName = 0x80453ad0;
+constexpr uint32_t kLobbyHeroName = 0x80453ae0;
 constexpr uint32_t kSaveField = 0x14a6;
 constexpr uint32_t kSaveHeroes = 0x14a8;
 constexpr uint8_t kAllHeroes = 0x0f;
@@ -64,6 +70,7 @@ constexpr const char* kAttractionNames[] = {"Cake Contraption", "Dance Inferno",
 
 std::atomic<int> g_scene{-1};
 std::atomic<int> g_attraction{-1};
+bool g_online_attraction = false;
 
 void update_mode() {
     int scene = g_scene;
@@ -149,7 +156,7 @@ void show_results() {
 }
 
 void live_scores() {
-    if (g_scene != kSceneAttraction || g_attraction_score < 0 || !coop_on()) {
+    if (g_scene != kSceneAttraction || g_attraction_score < 0 || !coop_on() || g_online_attraction) {
         return;
     }
     auto now = std::chrono::steady_clock::now();
@@ -286,6 +293,53 @@ int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach
     return missing;
 }
 
+std::vector<uint32_t> players_at_attraction() {
+    std::vector<uint32_t> players;
+    std::array<float, 3> here = keep_publishing();
+    for (const presence::Peer& peer : online::peers()) {
+        float dx = peer.position[0] - here[0];
+        float dy = peer.position[1] - here[1];
+        float dz = peer.position[2] - here[2];
+        if (peer.zone != 0 && peer.zone == disc::current_field() && peer.pose.waiting == exit_kind() && dx * dx + dy * dy + dz * dz <= kExitReach * kExitReach) {
+            players.push_back(peer.id);
+        }
+    }
+    return players;
+}
+
+void connect_remotes(Cpu& c, uint32_t players) {
+    for (uint32_t i = 0; i < players; i++) {
+        wr8(c.r[13] - 0x36b4 + i, 1);
+    }
+    call(c, 0x800725b0);
+    call(c, 0x802d3180);
+    for (uint32_t i = 0; i < players; i++) {
+        call(c, 0x800768d0);
+        c.r[4] = i;
+        call(c, 0x80065f10);
+    }
+}
+
+void add_scene_parameter_to(Cpu& c, uint32_t list, uint32_t name, uint32_t value) {
+    call(c, kSceneManagerGet);
+    c.r[3] += list;
+    c.r[4] = name;
+    c.r[5] = value;
+    call(c, kAddSceneParameter);
+}
+
+void send_together(Cpu& c) {
+    uint32_t players = coop_lobby_players();
+    g_online_attraction = true;
+    input::set_seats(coop_lobby_seat(), kKeptRemotes);
+    connect_remotes(c, players);
+    add_scene_parameter_to(c, kLobbyParameters, kLobbyAttractionName, static_cast<uint32_t>(g_attraction));
+    add_scene_parameter_to(c, kLobbyParameters, kLobbySkipName, 1);
+    add_scene_parameter_to(c, kLobbyParameters, kPlayerNumName, players);
+    g_attraction_asked = false;
+    log::write("coop", "the attraction is played together by %u players", players);
+}
+
 void release_exit() {
     g_exit_held = false;
     g_waiting_names.clear();
@@ -300,6 +354,7 @@ uint64_t g_file_list_step = ~0ull >> 1;
 uint64_t g_file_list_from = 0;
 
 bool g_lobby_to_park = false;
+
 uint8_t g_heroes_before_lobby = 1;
 bool g_lobby_hero = false;
 
@@ -433,6 +488,16 @@ bool coop_waiting() {
 
 void pick_scene(Cpu& c, HleFunction original) {
     int scene = static_cast<int>(c.r[3]);
+    bool together = g_online_attraction;
+    static int picked_scene = -1;
+    static uint64_t picked_step = 0;
+    if (scene == picked_scene && g_hud_step == picked_step) {
+        log::write("game", "scene %d asked twice in one step, the second is dropped", scene);
+        c.r[3] = 1;
+        return;
+    }
+    picked_scene = scene;
+    picked_step = g_hud_step;
     if (g_lobby_to_park && scene == kSceneAttraction) {
         g_lobby_to_park = false;
         scene = kScenePark;
@@ -445,6 +510,18 @@ void pick_scene(Cpu& c, HleFunction original) {
         for (uint32_t i = 1; i < 4; i++) {
             wr8(c.r[13] - 0x36b4 + i, 0);
         }
+    }
+    if (g_online_attraction && scene == kSceneTitle) {
+        scene = kScenePark;
+        c.r[3] = kScenePark;
+    }
+    if (g_online_attraction && scene == kScenePark) {
+        g_online_attraction = false;
+        coop_lobby_done();
+        for (uint32_t i = 1; i < 4; i++) {
+            wr8(c.r[13] - 0x36b4 + i, 0);
+        }
+        log::write("coop", "back in the park after the attraction played together");
     }
     if (g_choosing_hero && scene == kSceneAttraction) {
         g_choosing_hero = false;
@@ -463,7 +540,7 @@ void pick_scene(Cpu& c, HleFunction original) {
             g_live_score = -1;
             g_result_attraction = g_attraction;
             g_results.clear();
-        } else if (g_scene == kSceneAttraction && g_attraction_score >= 0) {
+        } else if (g_scene == kSceneAttraction && g_attraction_score >= 0 && !together) {
             g_result_due = true;
             log::write("game", "attraction score %lld", static_cast<long long>(g_attraction_score));
         }
@@ -484,6 +561,14 @@ void end_scene(Cpu& c, HleFunction original) {
         g_exit_taken = true;
         g_exit_loaded = false;
         publish_waiting();
+    }
+    if (exit && coop_on() && g_exit_to_attraction && exit_waiting_for(keep_publishing(), exit_kind()) == 0) {
+        if (coop_attraction_seats(players_at_attraction()) > 1) {
+            log::write("online", "everyone is at the attraction");
+            Cpu kept = c;
+            send_together(c);
+            c = kept;
+        }
     }
     if (exit && coop_on() && exit_waiting_for(keep_publishing(), exit_kind()) > 0) {
         g_exit_held = true;
@@ -511,31 +596,26 @@ void field_data_load(Cpu& c, HleFunction original) {
 
 void add_scene_parameter(Cpu& c, HleFunction original) {
     uint32_t lobby_players = coop_lobby_players();
+    if (g_online_attraction && g_scene == kScenePark && guest_text_is(c.r[4], "PokemonId")) {
+        c.r[4] = kPlayerNumName;
+        c.r[5] = lobby_players;
+    }
     if (lobby_players > 0 && g_scene == kSceneTitle && guest_text_is(c.r[4], "Single")) {
         uint32_t r3 = c.r[3];
         uint32_t r5 = c.r[5];
-        input::set_seats(coop_lobby_seat(), lobby_players);
+        input::set_seats(coop_lobby_seat(), kKeptRemotes);
         if (uint32_t data = save_data(c)) {
             g_heroes_before_lobby = rd8(data + kSaveHeroes);
             wr8(data + kSaveHeroes, kAllHeroes);
         }
-        for (uint32_t i = 0; i < lobby_players; i++) {
-            wr8(c.r[13] - 0x36b4 + i, 1);
-        }
-        call(c, 0x800725b0);
-        call(c, 0x802d3180);
-        for (uint32_t i = 0; i < lobby_players; i++) {
-            call(c, 0x800768d0);
-            c.r[4] = i;
-            call(c, 0x80065f10);
-        }
+        connect_remotes(c, lobby_players);
         c.r[3] = r3;
-        c.r[4] = 0x804b03e0;
+        c.r[4] = kMultiName;
         c.r[5] = r5;
         log::write("game", "the title goes to the Pokémon choice for %u players", lobby_players);
         original(c);
         c.r[3] = r3;
-        c.r[4] = 0x8045395c;
+        c.r[4] = kPlayerNumName;
         c.r[5] = lobby_players;
     }
     if (guest_text_is(c.r[4], "ChangeField")) {
@@ -544,7 +624,7 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
     if ((g_choosing_hero || coop_lobby_players() > 0) && guest_text_is(c.r[4], "ExplanationSkip")) {
         c.r[5] = 1;
     }
-    if (coop_lobby_players() > 0 && g_scene == kSceneLobby && guest_text_is(c.r[4], "PlayerId")) {
+    if (coop_lobby_players() > 0 && !g_online_attraction && g_scene == kSceneLobby && guest_text_is(c.r[4], "PlayerId")) {
         uint32_t hero = (c.r[5] >> (8 * coop_lobby_seat())) & 0xff;
         if (hero < std::size(kHeroSettings)) {
             settings::store("online.hero", kHeroSettings[hero]);
@@ -669,11 +749,7 @@ void put_float(uint32_t address, float value) {
 }
 
 bool lockstep_wanted() {
-    return g_scene == kSceneAttraction && coop_lobby_players() > 1 && std::getenv("WP_ONLINE_ATTRACTION");
-}
-
-bool lockstep_on() {
-    return g_lockstep && lockstep_wanted();
+    return g_scene == kSceneAttraction && coop_lobby_players() > 1 && (g_online_attraction || std::getenv("WP_ONLINE_ATTRACTION"));
 }
 
 uint32_t queued_polls(Cpu& c) {
@@ -933,10 +1009,19 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     if (g_exit_held) {
         std::string names;
         int missing = coop_on() ? exit_waiting_for(keep_publishing(), exit_kind(), kExitReach, &names) : 0;
+        bool together = missing == 0 && g_exit_to_attraction;
         if (missing == 0 || go_alone()) {
             release_exit();
             if (missing == 0) {
                 log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
+            }
+            if (together && coop_attraction_seats(players_at_attraction()) > 1) {
+                send_together(c);
+            } else if (g_exit_to_attraction && g_attraction >= 0) {
+                add_scene_parameter_to(c, kLobbyParameters, kLobbyAttractionName, static_cast<uint32_t>(g_attraction));
+                add_scene_parameter_to(c, kLobbyParameters, kLobbySkipName, 0);
+                add_scene_parameter_to(c, kLobbyParameters, kLobbyHeroName, 0);
+                g_attraction_asked = false;
             }
             call(c, kSceneManagerGet);
             call(c, kEndScene);
@@ -950,7 +1035,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     coop_menu_frame(g_scene == kSceneTitle);
     if (g_scene == kSceneLobby) {
-        coop_lobby_frame();
+        coop_lobby_frame(!g_online_attraction);
     }
     open_sign_for_test();
     title_sign();

@@ -408,7 +408,7 @@ void go(Step step) {
     g_step_from = g_frame;
 }
 
-void take_seats() {
+void take_seats(const std::vector<uint32_t>* only = nullptr) {
     g_seat_ids.clear();
     std::vector<presence::Peer> peers = online::peers();
     uint32_t own = online::own_id();
@@ -416,6 +416,12 @@ void take_seats() {
     uint32_t host = own;
     std::vector<uint32_t> guests;
     for (const presence::Peer& peer : peers) {
+        if (only && std::find(only->begin(), only->end(), peer.id) == only->end()) {
+            if (peer.hosting) {
+                host = 0;
+            }
+            continue;
+        }
         if (peer.hosting) {
             host = peer.id;
         } else {
@@ -426,7 +432,9 @@ void take_seats() {
         guests.push_back(own);
     }
     std::sort(guests.begin(), guests.end());
-    g_seat_ids.push_back(host);
+    if (host != 0) {
+        g_seat_ids.push_back(host);
+    }
     for (uint32_t id : guests) {
         if (g_seat_ids.size() < 4) {
             g_seat_ids.push_back(id);
@@ -435,7 +443,7 @@ void take_seats() {
     g_own_seat = static_cast<uint32_t>(std::find(g_seat_ids.begin(), g_seat_ids.end(), own) - g_seat_ids.begin());
     g_lobby_started = false;
     g_absent_frames = {};
-    input::set_seats(0, static_cast<uint32_t>(g_seat_ids.size()));
+    input::set_seats(0, kKeptRemotes);
     log::write("coop", "seat %u of %u in the Pokémon choice", g_own_seat + 1, static_cast<unsigned>(g_seat_ids.size()));
 }
 
@@ -548,7 +556,10 @@ void coop_lobby_done() {
     }
     g_seat_ids.clear();
     coop_menu_clear_texts();
-    input::set_seats(0, 0);
+    input::set_seats(0, online::running() ? kKeptRemotes : 0);
+    for (uint32_t seat = 0; seat < kKeptRemotes; seat++) {
+        input::set_seat_buttons(seat, 0);
+    }
     online::set_buttons(0);
     online::set_lobby(false, false);
 }
@@ -565,12 +576,22 @@ bool coop_lobby_waiting() {
     return ready + 1 < g_seat_ids.size();
 }
 
-void coop_lobby_frame() {
+uint32_t coop_attraction_seats(const std::vector<uint32_t>& players) {
+    take_seats(&players);
+    if (g_seat_ids.size() < 2) {
+        g_seat_ids.clear();
+    }
+    return coop_lobby_players();
+}
+
+void coop_lobby_frame(bool adventure) {
     if (g_seat_ids.empty()) {
         return;
     }
     online::set_lobby(true, false);
-    coop_menu_set_text("AT_50_020", game_label("coop.start_question"));
+    if (adventure) {
+        coop_menu_set_text("AT_50_020", game_label("coop.start_question"));
+    }
     std::vector<presence::Peer> peers = online::peers();
     bool waiting = coop_lobby_waiting();
     if (!waiting && !g_lobby_started) {
@@ -603,6 +624,9 @@ void coop_lobby_frame() {
 }
 
 void coop_menu_frame(bool title) {
+    if (g_seat_ids.empty() && !online::running()) {
+        input::set_seats(0, 0);
+    }
     g_frame++;
     if (!title) {
         if (g_step != Step::Off) {

@@ -2,6 +2,7 @@
 
 #include <array>
 #include <string>
+#include <vector>
 
 #include "wp/cpu.h"
 #include "wp/hle.h"
@@ -16,7 +17,9 @@ uint32_t coop_menu_mask();
 uint32_t coop_lobby_players();
 uint32_t coop_lobby_seat();
 uint32_t coop_lobby_seat_id(uint32_t seat);
-void coop_lobby_frame();
+void coop_lobby_frame(bool adventure);
+uint32_t coop_attraction_seats(const std::vector<uint32_t>& players);
+constexpr uint32_t kKeptRemotes = 4;
 void coop_lobby_done();
 bool coop_lobby_waiting();
 void coop_menu_set_text(const std::string& label, const std::string& text);
