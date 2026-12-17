@@ -387,12 +387,32 @@ uint64_t wall_clock_ticks() {
     return static_cast<uint64_t>(static_cast<int64_t>(now) - kSecondsFrom1970To2000 + offset) * kTimeBaseHz;
 }
 
-uint64_t time_base() {
+std::atomic<uint64_t> g_frozen_at{0};
+std::atomic<uint64_t> g_held_ticks{0};
+
+uint64_t running_time_base() {
     using clock = FastClock;
     static const clock::time_point origin = clock::now();
     static const uint64_t start = wall_clock_ticks();
     uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - origin).count());
     return start + elapsed / 1000000000ull * kTimeBaseHz + elapsed % 1000000000ull * kTimeBaseHz / 1000000000ull;
+}
+
+uint64_t time_base() {
+    uint64_t frozen = g_frozen_at.load();
+    return frozen != 0 ? frozen : running_time_base() - g_held_ticks.load();
+}
+
+void freeze_time(bool frozen) {
+    if (frozen == (g_frozen_at.load() != 0)) {
+        return;
+    }
+    if (frozen) {
+        g_frozen_at = running_time_base() - g_held_ticks.load();
+    } else {
+        g_held_ticks = running_time_base() - g_frozen_at.load();
+        g_frozen_at = 0;
+    }
 }
 
 }

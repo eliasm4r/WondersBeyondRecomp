@@ -37,6 +37,7 @@ void call(Cpu& c, uint32_t address);
 void trap(Cpu& c, uint32_t address);
 void system_call(Cpu& c);
 uint64_t time_base();
+void freeze_time(bool frozen);
 void locked_cache_dma(Cpu& c);
 void set_decrementer(Cpu& c, uint32_t value);
 uint32_t get_decrementer(Cpu& c);
