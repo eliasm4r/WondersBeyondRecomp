@@ -35,6 +35,10 @@ constexpr uint32_t kGlobalManagerGet = 0x80074c10;
 constexpr uint32_t kSaveData = 0x48;
 constexpr uint32_t kSaveBerries = 0x1474;
 constexpr uint32_t kSaveHero = 0x14a9;
+constexpr uint32_t kSaveHeroes = 0x14a8;
+constexpr int kSwitchMenuFrames = 30;
+constexpr uint32_t kPlayMode = 0x804bb280;
+constexpr uint32_t kPlayModeFree = 1;
 constexpr uint32_t kSaveChapter = 0;
 constexpr uint16_t kFirstChapter = 1000;
 constexpr const char* kHeroNames[] = {"pikachu", "oshawott", "snivy", "tepig"};
@@ -435,10 +439,29 @@ void modifiers_frame(Cpu& c, bool park) {
         g_story_started = rd16(data + kSaveChapter) >= kFirstChapter;
     }
     g_in_park = park;
-    bool every_hero_taken = online::peers().size() + 1 >= std::size(kHeroNames);
-    input::set_masked_buttons((park && g_hero_forced && coop_on() && every_hero_taken ? input::kButtonA : 0) | (coop_waiting() || coop_in_scene() ? input::kButtonPlus : 0));
     uint32_t playing = park && g_hero_forced && coop_on() ? save_data(c) : 0;
     uint8_t hero = playing ? rd8(playing + kSaveHero) : 0;
+    std::vector<presence::Peer> others = online::peers();
+    uint8_t taken = 0;
+    for (const presence::Peer& peer : others) {
+        taken |= peer.pose.character < std::size(kHeroNames) ? 1u << peer.pose.character : 0;
+    }
+    uint8_t offered = static_cast<uint8_t>(((1u << std::size(kHeroNames)) - 1) & ~taken);
+    bool hosting = std::none_of(others.begin(), others.end(), [](const presence::Peer& peer) { return peer.hosting; });
+    bool may_switch = playing && hosting && (offered & ~(1u << hero)) != 0;
+    input::set_masked_buttons((playing && !may_switch ? input::kButtonA : 0) | (coop_waiting() || coop_in_scene() ? input::kButtonPlus : 0));
+    static int switch_frames = -1;
+    static uint8_t unlocked = 0;
+    if (may_switch && switch_frames < 0 && (input::held(0) & input::kButtonA) != 0) {
+        unlocked = rd8(playing + kSaveHeroes);
+        wr8(playing + kSaveHeroes, static_cast<uint8_t>(offered | 1u << hero));
+        switch_frames = 0;
+    } else if (switch_frames >= 0 && ++switch_frames > kSwitchMenuFrames && rd32(kPlayMode) == kPlayModeFree) {
+        if (uint32_t data = save_data(c)) {
+            wr8(data + kSaveHeroes, unlocked);
+        }
+        switch_frames = -1;
+    }
     static int seen_hero = -1;
     if (!playing) {
         seen_hero = -1;
