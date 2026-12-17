@@ -351,6 +351,9 @@ std::array<std::string, 3> wanted_labels() {
     } else if (g_step == Step::Typing && g_typing_row == 2) {
         labels[2] = with("coop.name", entry::shown());
     }
+    if (g_step == Step::Typing && (gamepad::pad_last() || std::getenv("WP_COOP_PAD_KEYS"))) {
+        labels[0] = game_label("coop.pad_keys");
+    }
     if (state == online::State::Connecting) {
         labels[g_typing_row == 1 ? 1 : 0] = options::online_status_line();
     } else if (g_frame < g_flash_until) {
