@@ -21,6 +21,7 @@ int32_t remove(const std::string& path);
 int32_t rename(const std::string& from, const std::string& to);
 bool exists(const std::string& path);
 void set_coop_saves(bool on);
+std::string language_code();
 std::string host_directory(const std::string& path);
 bool widescreen();
 bool console_is_spanish();

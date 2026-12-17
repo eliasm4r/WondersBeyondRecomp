@@ -454,6 +454,17 @@ bool widescreen() {
     return false;
 }
 
+std::string language_code() {
+    static const std::pair<uint8_t, const char*> kCodes[] = {{kLanguageGerman, "de"}, {kLanguageFrench, "fr"}, {kLanguageSpanish, "es"}, {kLanguageItalian, "it"}, {kLanguageDutch, "nl"}};
+    uint8_t language = console_language();
+    for (const auto& [value, code] : kCodes) {
+        if (value == language) {
+            return code;
+        }
+    }
+    return "en";
+}
+
 static std::vector<uint8_t> fresh_save() {
     std::vector<uint8_t> save(0x14E0);
     auto put = [&save](size_t at, uint32_t value) {

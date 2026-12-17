@@ -21,6 +21,7 @@
 #include "wp/ui_text.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/nand.h"
 
 namespace wp::game {
 
@@ -290,8 +291,12 @@ uint32_t find_page(uint32_t layout) {
     return 0;
 }
 
+const char* game_label(const char* key) {
+    return ui::label(key, ui::language_of(nand::language_code()));
+}
+
 std::string with(const char* label, const std::string& value) {
-    std::string text = ui::label(label);
+    std::string text = game_label(label);
     size_t at = text.find("%s");
     return at == std::string::npos ? text + " " + value : text.replace(at, 2, value);
 }
@@ -317,11 +322,11 @@ std::array<std::string, 3> wanted_labels() {
     if (room) {
         labels[0] = g_frame < g_flash_until ? g_flash : with("coop.room", online::room_code().empty() ? online::local_address() : online::room_code());
         labels[1] = players_text();
-        labels[2] = ui::label(hosting ? "coop.choose" : "coop.wait_host");
+        labels[2] = game_label(hosting ? "coop.choose" : "coop.wait_host");
         return labels;
     }
-    labels[0] = ui::label("home.create");
-    labels[1] = ui::label("home.join");
+    labels[0] = game_label("home.create");
+    labels[1] = game_label("home.join");
     labels[2] = with("coop.name", name);
     if (g_step == Step::Typing && g_typing_row == 1) {
         labels[1] = with("coop.code", entry::shown());
@@ -517,7 +522,7 @@ void coop_lobby_frame() {
         return;
     }
     online::set_lobby(true, false);
-    coop_menu_set_text("AT_50_020", ui::label("coop.start_question"));
+    coop_menu_set_text("AT_50_020", game_label("coop.start_question"));
     std::vector<presence::Peer> peers = online::peers();
     bool waiting = coop_lobby_waiting();
     if (!waiting && !g_lobby_started) {
@@ -554,8 +559,8 @@ void coop_menu_frame(bool title) {
     }
     if (options::take_coop_asked() && g_step == Step::Off && list_on()) {
         log::write("coop", "opening the synced co-op menu");
-        coop_menu_set_text("TITLE_00_040", ui::label("title.coop"));
-        coop_menu_set_text("TITLE_00_041", ui::label("title.coop"));
+        coop_menu_set_text("TITLE_00_040", game_label("title.coop"));
+        coop_menu_set_text("TITLE_00_041", game_label("title.coop"));
         go(Step::Opening);
     }
     if (g_step == Step::Off) {
