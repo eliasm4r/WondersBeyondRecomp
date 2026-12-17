@@ -38,6 +38,7 @@ std::atomic<int64_t> g_wheel_down{0};
 std::atomic<bool> g_blocked{false};
 std::atomic<bool> g_chat_blocked{false};
 std::atomic<bool> g_auto_confirm{false};
+std::atomic<uint32_t> g_injected_buttons{0};
 std::atomic<uint32_t> g_auto_confirm_buttons{kButtonA};
 std::atomic<bool> g_gamepad_in_use{false};
 std::atomic<uint32_t> g_masked_buttons{0};
@@ -431,6 +432,10 @@ Sample device_sample(uint32_t channel) {
     return result;
 }
 
+void set_injected_buttons(uint32_t buttons) {
+    g_injected_buttons = buttons;
+}
+
 void set_auto_confirm(bool enabled, uint32_t buttons) {
     g_auto_confirm_buttons = buttons;
     g_auto_confirm = enabled;
@@ -490,6 +495,9 @@ Sample sample(uint32_t channel) {
     }
     if (waiting) {
         g_release_wait[channel] = false;
+    }
+    if (channel == 0) {
+        result.buttons |= g_injected_buttons.load();
     }
     if (channel == 0 && g_auto_confirm.load() && now_ms() % kConfirmPeriod < kConfirmLength) {
         result.buttons |= g_auto_confirm_buttons.load();

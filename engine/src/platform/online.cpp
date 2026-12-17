@@ -773,12 +773,25 @@ void set_skip(bool skip) {
     g_pose.skip = skip;
 }
 
+std::atomic<bool> g_ready{false};
+std::atomic<bool> g_launch{false};
+
+void set_lobby(bool ready, bool launch) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_ready = ready;
+    g_launch = launch;
+    g_pose.ready = ready;
+    g_pose.launch = launch;
+}
+
 void update(const std::array<float, 3>& position, uint32_t zone, const presence::Pose& pose) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_position = position;
     g_pose = pose;
     g_pose.waiting = g_waiting;
     g_pose.skip = g_skip;
+    g_pose.ready = g_ready;
+    g_pose.launch = g_launch;
     g_pose.color = own_color_index();
     if (g_pose.color != 0 && g_session) {
         for (const auto& player : given_colors(0)) {

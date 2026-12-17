@@ -484,6 +484,9 @@ void modifiers_frame(Cpu& c, bool park) {
         if (online::running()) {
             presence::Pose pose;
             pose.events = fresh_events();
+            for (uint32_t i = 0; i < std::size(kHeroNames); i++) {
+                pose.character = settings::text("online.hero", nullptr) == kHeroNames[i] ? i : pose.character;
+            }
             online::update({}, 0, pose);
             ghosts::set_view({}, {});
         }

@@ -300,4 +300,151 @@ options::Image render(int client_height, bool selected, bool pad, const std::str
     return image;
 }
 
+options::Image render_lobby(int width, int height, const Lobby& lobby) {
+    std::call_once(g_loaded, load);
+    options::Image image;
+    if (width <= 0 || height <= 0 || !canvas::font_ok(canvas::FontId::Heavy)) {
+        return image;
+    }
+    canvas::Canvas canvas;
+    canvas.width = width;
+    canvas.height = height;
+    canvas.pixels.assign(static_cast<size_t>(width) * height, 0);
+    float u = std::min(static_cast<float>(height) / 720.0f, static_cast<float>(width) / 1280.0f);
+    float W = static_cast<float>(width);
+    float cx = W / 2;
+    canvas.fill(0, 0, width, height, 0xC80D1B3E);
+
+    float pw = 420 * u;
+    float ph = 86 * u;
+    float px = cx - pw / 2;
+    float py = 70 * u;
+    for (float lx : {px + 40 * u, px + pw - 52 * u}) {
+        canvas.fill(static_cast<int>(lx), 0, static_cast<int>(lx + 12 * u), static_cast<int>(py + 10 * u), 0xFF9AA0AA);
+        canvas.fill(static_cast<int>(lx + 3 * u), 0, static_cast<int>(lx + 9 * u), static_cast<int>(py + 10 * u), 0xFFD2D7DE);
+    }
+    rounded(canvas, px - 3 * u, py - 3 * u, px + pw + 3 * u, py + ph + 3 * u, 14 * u, kOutline);
+    rounded(canvas, px, py, px + pw, py + ph, 12 * u, kGold);
+    Cover plank = [=](float x, float y) { return std::clamp(0.5f - rounded_distance(x, y, px + 4 * u, py + 4 * u, px + pw - 4 * u, py + ph - 4 * u, 9 * u), 0.0f, 1.0f); };
+    if (const Picture* board = find(kBoard)) {
+        draw(canvas, board, 262, 132, 298, 100, px, py, pw, ph, plank);
+    } else {
+        fill_cover(canvas, px, py, px + pw, py + ph, 0xFFF2E3C4, plank);
+    }
+    outlined(canvas, canvas::FontId::Heavy, 38 * u, lobby.title, px + 16 * u, py + 8 * u, px + pw - 16 * u, py + ph - 8 * u, 0xFFF06414, 0xFFFFFFFF, 2 * u);
+
+    float cw = 340 * u;
+    float ch = 210 * u;
+    float gap = 80 * u;
+    for (size_t i = 0; i < 4; i++) {
+        float x = cx + (i % 2 == 0 ? -gap / 2 - cw : gap / 2);
+        float y = 175 * u + static_cast<float>(i / 2) * (ch + 32 * u);
+        const Card* card = i < lobby.cards.size() ? &lobby.cards[i] : nullptr;
+        bool own = card && card->own;
+        if (own) {
+            float spread = 14 * u;
+            fill_cover(canvas, x - spread, y - spread, x + cw + spread, y + ch + spread, 0xFFFFE63C, [=](float qx, float qy) {
+                return std::clamp(1.0f - rounded_distance(qx, qy, x, y, x + cw, y + ch, 10 * u) / spread, 0.0f, 1.0f);
+            });
+        }
+        rounded(canvas, x + 4 * u, y + 6 * u, x + cw + 4 * u, y + ch + 6 * u, 10 * u, 0x60000000);
+        rounded(canvas, x - 2 * u, y - 2 * u, x + cw + 2 * u, y + ch + 2 * u, 12 * u, kOutline);
+        rounded(canvas, x, y, x + cw, y + ch, 10 * u, kWhite);
+        float ax = x + 10 * u;
+        float ay = y + 10 * u;
+        float aw = cw - 20 * u;
+        float ah = 150 * u;
+        bool hero = card && card->hero >= 0 && card->hero < 4;
+        uint32_t back = hero ? kHeroes[card->hero].back : 0xFFBEBEC8;
+        canvas.fill(static_cast<int>(ax), static_cast<int>(ay), static_cast<int>(ax + aw), static_cast<int>(ay + ah), back);
+        if (hero) {
+            for (float dy = 6 * u; dy < ah; dy += 12 * u) {
+                for (float dx = 6 * u; dx < aw; dx += 12 * u) {
+                    if (static_cast<int>(dx / (12 * u) + dy / (12 * u)) % 2 == 0) {
+                        canvas.circle(ax + dx, ay + dy, 2.5f * u, lighter(back, 22));
+                    }
+                }
+            }
+            const Hero& h = kHeroes[card->hero];
+            float side = ah;
+            float hx = ax + aw - side - 20 * u;
+            Cover inside = [=](float qx, float qy) { return qx >= ax && qx < ax + aw && qy >= ay && qy < ay + ah ? 1.0f : 0.0f; };
+            draw(canvas, find(h.texture), h.left, h.top, h.right - h.left, h.bottom - h.top, hx, ay, side, side, inside);
+        } else {
+            outlined(canvas, canvas::FontId::Heavy, 90 * u, "?", ax, ay, ax + aw, ay + ah, 0xFFA0A0AA, 0xFFFFFFFF, 2 * u);
+        }
+        for (float dx = 0; dx < aw; dx += 10 * u) {
+            canvas.fill(static_cast<int>(ax + dx), static_cast<int>(ay + ah + 2 * u), static_cast<int>(ax + dx + 5 * u), static_cast<int>(ay + ah + 4 * u), 0xFF5A3C28);
+        }
+        float ty = ay + ah + 6 * u;
+        canvas::Face name = canvas::make_face(canvas::FontId::Heavy, static_cast<int>(28 * u));
+        canvas::Face small = canvas::make_face(canvas::FontId::Heavy, static_cast<int>(19 * u));
+        if (card) {
+            uint32_t ink = hero ? kHeroes[card->hero].ring : 0xFF505050;
+            canvas.text(name, (ink & 0xFF000000u) | ((ink & 0xFEFEFEu) >> 1), card->name, static_cast<int>(ax + 6 * u), static_cast<int>(ty), static_cast<int>(ax + aw * 0.62f), static_cast<int>(y + ch - 4 * u), canvas::Align::Left, true);
+            if (hero && static_cast<size_t>(card->hero) < lobby.heroes.size()) {
+                canvas.text(small, 0xFF6E6458, lobby.heroes[static_cast<size_t>(card->hero)], static_cast<int>(ax + aw * 0.5f), static_cast<int>(ty + 4 * u), static_cast<int>(ax + aw - 6 * u), static_cast<int>(y + ch - 4 * u), canvas::Align::Right, true);
+            }
+            if (card->host) {
+                canvas::Face tag = canvas::make_face(canvas::FontId::Heavy, static_cast<int>(16 * u));
+                float tw = canvas::text_width(tag, lobby.host_tag) + 20 * u;
+                rounded(canvas, ax + 8 * u, ay + 8 * u, ax + 8 * u + tw, ay + 34 * u, 13 * u, 0xFFF06414);
+                rounded(canvas, ax + 10 * u, ay + 10 * u, ax + 6 * u + tw, ay + 32 * u, 11 * u, kWhite);
+                canvas.text(tag, 0xFFF06414, lobby.host_tag, static_cast<int>(ax + 8 * u), static_cast<int>(ay + 8 * u), static_cast<int>(ax + 8 * u + tw), static_cast<int>(ay + 34 * u), canvas::Align::Center, false);
+            }
+            if (card->ready) {
+                float rx = x + cw - 30 * u;
+                float ry = y + 30 * u;
+                disc(canvas, rx, ry, 25 * u, kWhite);
+                disc(canvas, rx, ry, 21 * u, 0xFF3CB43C);
+                canvas.fill_polygon({{rx - 12 * u, ry}, {rx - 6 * u, ry - 6 * u}, {rx - 2 * u, ry + 2 * u}, {rx + 9 * u, ry - 11 * u}, {rx + 14 * u, ry - 5 * u}, {rx - 2 * u, ry + 12 * u}}, kWhite);
+            }
+            if (own) {
+                for (int side = -1; side <= 1; side += 2) {
+                    float tx = side < 0 ? x - 20 * u : x + cw + 20 * u;
+                    float ty2 = y + 85 * u;
+                    float tip = tx + side * 16 * u;
+                    canvas.fill_polygon({{tx - side * 4 * u, ty2 - 26 * u}, {tip + side * 4 * u, ty2}, {tx - side * 4 * u, ty2 + 26 * u}}, kOutline);
+                    canvas.fill_polygon({{tx, ty2 - 20 * u}, {tip, ty2}, {tx, ty2 + 20 * u}}, 0xFFFFC814);
+                }
+            }
+        } else {
+            canvas.text(small, 0xFF9696A0, lobby.waiting, static_cast<int>(ax), static_cast<int>(ty + 4 * u), static_cast<int>(ax + aw), static_cast<int>(y + ch - 4 * u), canvas::Align::Center, false);
+        }
+    }
+
+    float by = static_cast<float>(height) - 70 * u;
+    canvas::Face key = canvas::make_face(canvas::FontId::Heavy, static_cast<int>(22 * u));
+    float kx = 60 * u;
+    for (const auto& [glyph, text] : lobby.keys) {
+        float gw = std::max(34 * u, canvas::text_width(key, glyph) + 16 * u);
+        rounded(canvas, kx, by - 17 * u, kx + gw, by + 17 * u, 17 * u, kOutline);
+        rounded(canvas, kx + 2 * u, by - 15 * u, kx + gw - 2 * u, by + 15 * u, 15 * u, 0xFF3C4048);
+        canvas.text(key, kWhite, glyph, static_cast<int>(kx), static_cast<int>(by - 17 * u), static_cast<int>(kx + gw), static_cast<int>(by + 17 * u), canvas::Align::Center, false);
+        kx += gw + 8 * u;
+        float tw = canvas::text_width(key, text);
+        outlined(canvas, canvas::FontId::Heavy, 22 * u, text, kx, by - 17 * u, kx + tw + 4 * u, by + 17 * u, kWhite, kOutline, 1.5f * u);
+        kx += tw + 34 * u;
+    }
+    float bw = 290 * u;
+    float bh = 62 * u;
+    float bx = W - bw - 40 * u;
+    float sy = lobby.button.empty() ? by - 17 * u : by - bh / 2 - 34 * u;
+    outlined(canvas, canvas::FontId::Heavy, 20 * u, lobby.status, bx, sy, bx + bw, sy + 30 * u, kWhite, kOutline, 1.5f * u);
+    if (!lobby.button.empty()) {
+        if (const Picture* button = find(lobby.button_on ? kOrange : kGreen)) {
+            draw(canvas, button, 0, 0, static_cast<float>(button->width), static_cast<float>(button->height), bx, by - bh / 2, bw, bh);
+        } else {
+            rounded(canvas, bx, by - bh / 2, bx + bw, by + bh / 2, bh / 2, lobby.button_on ? 0xFFF08214 : 0xFF46A046);
+        }
+        outlined(canvas, canvas::FontId::Heavy, 26 * u, lobby.button, bx + 14 * u, by - bh / 2, bx + bw - 14 * u, by + bh / 2, lobby.button_on ? kWhite : 0xFFDCDCDC,
+                 lobby.button_on ? 0xFF964600 : 0xFF286E14, 2 * u);
+    }
+
+    image.width = static_cast<uint32_t>(width);
+    image.height = static_cast<uint32_t>(height);
+    image.pixels = std::move(canvas.pixels);
+    return image;
+}
+
 }
