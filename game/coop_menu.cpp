@@ -1,0 +1,658 @@
+#include "coop_menu.h"
+
+#include <cmath>
+#include <cstdlib>
+#include <vector>
+#include <map>
+#include <string>
+
+#include <algorithm>
+#include <array>
+
+#include "wp/boot.h"
+#include "wp/canvas.h"
+#include "wp/gamepad.h"
+#include "wp/input.h"
+#include "wp/online.h"
+#include "wp/options.h"
+#include "wp/presence.h"
+#include "wp/settings.h"
+#include "wp/text_entry.h"
+#include "wp/ui_text.h"
+#include "wp/log.h"
+#include "wp/memory.h"
+
+namespace wp::game {
+
+namespace {
+
+std::string label_of(uint32_t message, uint32_t index) {
+    int32_t block = static_cast<int32_t>(rd32(message + 0x10));
+    if (block < 0) {
+        return "";
+    }
+    uint32_t data = rd32(rd32(message + 0xC) + static_cast<uint32_t>(block) * 16);
+    uint32_t size = rd32(rd32(message + 0xC) + static_cast<uint32_t>(block) * 16 + 8);
+    for (uint32_t at = rd32(data) * 8 + 4; at + 5 <= size; at += rd8(data + at) + 5) {
+        uint32_t length = rd8(data + at);
+        if (rd32(data + at + 1 + length) == index) {
+            std::string label;
+            for (uint32_t i = 0; i < length; i++) {
+                label += static_cast<char>(rd8(data + at + 1 + i));
+            }
+            return label;
+        }
+    }
+    return "";
+}
+
+constexpr uint32_t kTplMagic = 0x0020af30;
+constexpr uint32_t kTextSlot = 0x200;
+constexpr int kLabelWidth = 253;
+constexpr int kLabelHeight = 28;
+constexpr uint32_t kFormatCi8 = 9;
+
+std::map<std::string, std::string> g_texts;
+std::map<std::string, uint32_t> g_slots;
+
+struct Label {
+    uint32_t data = 0;
+    uint32_t palette = 0;
+    uint32_t palette_format = 0;
+    uint32_t entries = 0;
+    std::vector<uint8_t> original;
+};
+
+std::vector<Label> g_labels;
+
+uint32_t absolute(uint32_t value, uint32_t base) {
+    return value != 0 && value < 0x80000000u ? value + base : value;
+}
+
+std::vector<Label> find_labels() {
+    std::vector<Label> found;
+    for (uint32_t a = 0x90000000u; a < 0x93600000u; a += 32) {
+        if (rd32(a) != kTplMagic || rd32(a + 4) != 1) {
+            continue;
+        }
+        uint32_t table = absolute(rd32(a + 8), a);
+        uint32_t header = absolute(rd32(table), a);
+        uint32_t palette = absolute(rd32(table + 4), a);
+        if (rd16(header) != kLabelHeight || rd16(header + 2) != kLabelWidth || rd32(header + 4) != kFormatCi8 || !palette) {
+            continue;
+        }
+        Label label;
+        label.data = absolute(rd32(header + 8), a);
+        label.entries = rd16(palette);
+        label.palette_format = rd32(palette + 4);
+        label.palette = absolute(rd32(palette + 8), a);
+        found.push_back(label);
+    }
+    for (size_t i = 0; i + 2 < found.size(); i++) {
+        if (found[i + 1].data - found[i].data == found[i + 2].data - found[i + 1].data) {
+            return {found[i], found[i + 1], found[i + 2]};
+        }
+    }
+    return {};
+}
+
+std::array<int, 4> palette_colour(const Label& label, uint32_t index) {
+    uint16_t v = rd16(label.palette + 2 * index);
+    if (label.palette_format == 0) {
+        return {v & 0xff, v & 0xff, v & 0xff, v >> 8};
+    }
+    if (v & 0x8000) {
+        return {((v >> 10) & 31) * 255 / 31, ((v >> 5) & 31) * 255 / 31, (v & 31) * 255 / 31, 255};
+    }
+    return {((v >> 8) & 15) * 17, ((v >> 4) & 15) * 17, (v & 15) * 17, ((v >> 12) & 7) * 255 / 7};
+}
+
+uint32_t texel(int x, int y) {
+    constexpr int kBlocksAcross = (kLabelWidth + 7) / 8;
+    return static_cast<uint32_t>(((y / 4) * kBlocksAcross + x / 8) * 32 + (y % 4) * 8 + x % 8);
+}
+
+void draw_label(const Label& label, const std::string& text) {
+    canvas::Canvas canvas;
+    canvas.width = kLabelWidth;
+    canvas.height = kLabelHeight;
+    canvas.pixels.assign(static_cast<size_t>(kLabelWidth * kLabelHeight), 0);
+    int size = 22;
+    canvas::Face face = canvas::make_face(canvas::FontId::Heavy, size);
+    while (size > 10 && canvas::text_width(face, text) > kLabelWidth - 6) {
+        face = canvas::make_face(canvas::FontId::Heavy, --size);
+    }
+    constexpr uint32_t kStroke = 0xFF313131;
+    for (int ring : {2, 1}) {
+        for (int i = 0; i < 16; i++) {
+            float angle = static_cast<float>(i) * 0.3926991f;
+            int ox = static_cast<int>(std::lround(std::cos(angle) * ring));
+            int oy = static_cast<int>(std::lround(std::sin(angle) * ring));
+            canvas.text(face, kStroke, text, 3 + ox, 1 + oy, kLabelWidth + ox, kLabelHeight - 1 + oy, canvas::Align::Left, false);
+        }
+    }
+    canvas.text(face, 0xFFFFFFFF, text, 3, 1, kLabelWidth, kLabelHeight - 1, canvas::Align::Left, false);
+    std::vector<std::array<int, 4>> colours;
+    for (uint32_t i = 0; i < label.entries; i++) {
+        colours.push_back(palette_colour(label, i));
+    }
+    for (int y = 0; y < kLabelHeight; y++) {
+        for (int x = 0; x < kLabelWidth; x++) {
+            uint32_t p = canvas.pixels[static_cast<size_t>(y * kLabelWidth + x)];
+            int a = static_cast<int>(p >> 24);
+            int r = static_cast<int>((p >> 16) & 0xff);
+            int g = static_cast<int>((p >> 8) & 0xff);
+            int b = static_cast<int>(p & 0xff);
+            int best = 0;
+            int best_distance = 1 << 30;
+            for (size_t i = 0; i < colours.size(); i++) {
+                const auto& c = colours[i];
+                int distance = (c[3] - a) * (c[3] - a) * 4 + (a > 0 ? (c[0] - r) * (c[0] - r) + (c[1] - g) * (c[1] - g) + (c[2] - b) * (c[2] - b) : 0);
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    best = static_cast<int>(i);
+                }
+            }
+            wr8(label.data + texel(x, y), static_cast<uint8_t>(best));
+        }
+    }
+}
+
+uint32_t utf16_into(uint32_t at, const std::string& text) {
+    std::u32string units = canvas::decode(text);
+    uint32_t end = at + kTextSlot - 2;
+    for (char32_t unit : units) {
+        if (at + 2 > end) {
+            break;
+        }
+        wr16(at, static_cast<uint16_t>(unit < 0x10000 ? unit : '?'));
+        at += 2;
+    }
+    wr16(at, 0);
+    return at;
+}
+
+}
+
+void coop_menu_set_text(const std::string& label, const std::string& text) {
+    if (text.empty()) {
+        g_texts.erase(label);
+    } else {
+        g_texts[label] = text;
+    }
+}
+
+void coop_menu_clear_texts() {
+    g_texts.clear();
+}
+
+bool coop_menu_relabel(const std::array<std::string, 3>& texts) {
+    if (g_labels.empty()) {
+        g_labels = find_labels();
+        for (Label& label : g_labels) {
+            label.original.resize(static_cast<size_t>(texel(kLabelWidth - 1, kLabelHeight - 1) + 1));
+            for (size_t i = 0; i < label.original.size(); i++) {
+                label.original[i] = rd8(label.data + static_cast<uint32_t>(i));
+            }
+        }
+    }
+    if (g_labels.size() != 3) {
+        log::write("coop", "the file menu's button pictures were not found");
+        return false;
+    }
+    for (size_t i = 0; i < 3; i++) {
+        draw_label(g_labels[i], texts[i]);
+    }
+    return true;
+}
+
+void coop_menu_restore_labels() {
+    for (const Label& label : g_labels) {
+        for (size_t i = 0; i < label.original.size(); i++) {
+            wr8(label.data + static_cast<uint32_t>(i), label.original[i]);
+        }
+    }
+    g_labels.clear();
+}
+
+void message_text_by_index(Cpu& c, HleFunction original) {
+    uint32_t message = c.r[3];
+    uint32_t index = c.r[4];
+    original(c);
+    if (!g_texts.empty() && c.r[3] != 0 && host_block() != 0) {
+        std::string label = label_of(message, index);
+        auto text = g_texts.find(label);
+        if (text != g_texts.end()) {
+            auto slot = g_slots.find(label);
+            if (slot == g_slots.end()) {
+                if (g_slots.size() >= kHostBlockSize / kTextSlot) {
+                    return;
+                }
+                slot = g_slots.emplace(label, host_block() + static_cast<uint32_t>(g_slots.size()) * kTextSlot).first;
+            }
+            utf16_into(slot->second, text->second);
+            c.r[3] = slot->second;
+        }
+    }
+}
+
+namespace {
+
+enum class Step { Off, Opening, Menu, Typing, Launching };
+
+constexpr uint32_t kPageVtable = 0x80458614;
+constexpr uint32_t kPageLayout = 0x1C;
+constexpr uint32_t kPageCursor = 0x40;
+constexpr uint32_t kUp = 0x2;
+constexpr uint32_t kTwo = 0x100;
+constexpr uint32_t kOne = 0x200;
+constexpr uint32_t kA = 0x800;
+constexpr uint32_t kB = 0x400;
+constexpr uint32_t kPickLeft = 0x8;
+constexpr uint32_t kPickRight = 0x4;
+constexpr uint32_t kPlus = 0x10;
+constexpr uint32_t kConfirm = kTwo | kA;
+constexpr uint32_t kBack = kOne | kB;
+constexpr size_t kNameLimit = 16;
+constexpr size_t kCodeLimit = 21;
+
+Step g_step = Step::Off;
+uint64_t g_frame = 0;
+uint64_t g_list_step = 0;
+uint64_t g_step_from = 0;
+uint32_t g_menu_layout = 0;
+uint32_t g_menu_state = 0;
+uint64_t g_menu_step = 0;
+uint32_t g_page = 0;
+uint32_t g_previous = 0;
+int g_typing_row = -1;
+std::array<std::string, 3> g_drawn;
+std::vector<uint32_t> g_seat_ids;
+uint32_t g_own_seat = 0;
+bool g_lobby_started = false;
+std::string g_flash;
+uint64_t g_flash_until = 0;
+
+bool list_on() {
+    return g_frame - g_list_step <= 4;
+}
+
+bool menu_on() {
+    return g_frame - g_menu_step <= 4;
+}
+
+uint32_t find_page(uint32_t layout) {
+    for (uint32_t a = 0x80000000u; a < 0x81800000u; a += 4) {
+        if (rd32(a) == kPageVtable && rd32(a + kPageLayout) == layout) {
+            return a;
+        }
+    }
+    return 0;
+}
+
+std::string with(const char* label, const std::string& value) {
+    std::string text = ui::label(label);
+    size_t at = text.find("%s");
+    return at == std::string::npos ? text + " " + value : text.replace(at, 2, value);
+}
+
+std::string players_text() {
+    std::string names;
+    uint32_t character = 0;
+    uint32_t zone = 0;
+    online::own_state(names, character, zone);
+    std::vector<presence::Peer> peers = online::peers();
+    for (const presence::Peer& peer : peers) {
+        names += ", " + peer.name;
+    }
+    return with("coop.players", std::to_string(peers.size() + 1) + "/4 : " + names);
+}
+
+std::array<std::string, 3> wanted_labels() {
+    online::State state = online::state();
+    bool hosting = state == online::State::Hosting;
+    bool room = hosting || state == online::State::Joined;
+    std::string name = settings::text("online.name", nullptr);
+    std::array<std::string, 3> labels;
+    if (room) {
+        labels[0] = g_frame < g_flash_until ? g_flash : with("coop.room", online::room_code().empty() ? online::local_address() : online::room_code());
+        labels[1] = players_text();
+        labels[2] = ui::label(hosting ? "coop.choose" : "coop.wait_host");
+        return labels;
+    }
+    labels[0] = ui::label("home.create");
+    labels[1] = ui::label("home.join");
+    labels[2] = with("coop.name", name);
+    if (g_step == Step::Typing && g_typing_row == 1) {
+        labels[1] = with("coop.code", entry::shown());
+    } else if (g_step == Step::Typing && g_typing_row == 2) {
+        labels[2] = with("coop.name", entry::shown());
+    }
+    if (state == online::State::Connecting) {
+        labels[g_typing_row == 1 ? 1 : 0] = options::online_status_line();
+    } else if (g_frame < g_flash_until) {
+        labels[g_typing_row == 1 ? 1 : 0] = g_flash;
+    }
+    return labels;
+}
+
+void flash(const std::string& text) {
+    g_flash = text;
+    g_flash_until = g_frame + 180;
+}
+
+void finish() {
+    if (g_step == Step::Off) {
+        return;
+    }
+    log::write("coop", "left the synced co-op menu");
+    if (menu_on()) {
+        coop_menu_restore_labels();
+    } else {
+        g_labels.clear();
+    }
+    coop_menu_clear_texts();
+    entry::cancel();
+    input::set_injected_buttons(0);
+    g_step = Step::Off;
+    g_page = 0;
+    g_typing_row = -1;
+    g_drawn = {};
+}
+
+void go(Step step) {
+    g_step = step;
+    g_step_from = g_frame;
+}
+
+void take_seats() {
+    g_seat_ids.clear();
+    std::vector<presence::Peer> peers = online::peers();
+    uint32_t own = online::own_id();
+    bool hosting = online::state() == online::State::Hosting;
+    uint32_t host = own;
+    std::vector<uint32_t> guests;
+    for (const presence::Peer& peer : peers) {
+        if (peer.hosting) {
+            host = peer.id;
+        } else {
+            guests.push_back(peer.id);
+        }
+    }
+    if (!hosting) {
+        guests.push_back(own);
+    }
+    std::sort(guests.begin(), guests.end());
+    g_seat_ids.push_back(host);
+    for (uint32_t id : guests) {
+        if (g_seat_ids.size() < 4) {
+            g_seat_ids.push_back(id);
+        }
+    }
+    g_own_seat = static_cast<uint32_t>(std::find(g_seat_ids.begin(), g_seat_ids.end(), own) - g_seat_ids.begin());
+    g_lobby_started = false;
+    input::set_seats(0, static_cast<uint32_t>(g_seat_ids.size()));
+    log::write("coop", "seat %u of %u in the Pokémon choice", g_own_seat + 1, static_cast<unsigned>(g_seat_ids.size()));
+}
+
+void confirm(int row) {
+    online::State state = online::state();
+    bool hosting = state == online::State::Hosting;
+    bool room = hosting || state == online::State::Joined;
+    if (room) {
+        if (row == 2 && hosting) {
+            online::set_lobby(true, true);
+            log::write("coop", "the host starts the adventure");
+            take_seats();
+            go(Step::Launching);
+        }
+        return;
+    }
+    if (state == online::State::Connecting) {
+        return;
+    }
+    if (row == 0) {
+        g_typing_row = 0;
+        online::set_synced(true);
+        online::host(settings::text("online.name", nullptr));
+        log::write("coop", "creating a room");
+    } else if (row == 1) {
+        g_typing_row = 1;
+        entry::begin(std::getenv("WP_COOP_JOIN") ? std::getenv("WP_COOP_JOIN") : "", kCodeLimit, true);
+        go(Step::Typing);
+        if (std::getenv("WP_COOP_JOIN")) {
+            entry::finish();
+        }
+    } else {
+        g_typing_row = 2;
+        entry::begin(settings::text("online.name", nullptr), kNameLimit, false);
+        go(Step::Typing);
+    }
+}
+
+void typing(uint32_t pressed) {
+    if (gamepad::pad_last()) {
+        if (pressed & kPickLeft) {
+            entry::pick(-1);
+        } else if (pressed & kPickRight) {
+            entry::pick(1);
+        } else if (pressed & kConfirm) {
+            entry::add_picked();
+        } else if (pressed & kBack) {
+            entry::erase();
+        } else if (pressed & kPlus) {
+            entry::finish();
+        }
+    }
+    std::string text;
+    entry::Result result = entry::take(text);
+    if (result == entry::Result::Cancelled) {
+        go(Step::Menu);
+    } else if (result == entry::Result::Done) {
+        go(Step::Menu);
+        if (g_typing_row == 2) {
+            if (!text.empty()) {
+                settings::store("online.name", text);
+            }
+        } else if (!text.empty()) {
+            settings::store("online.address", text);
+            online::set_synced(true);
+            online::join(text, settings::text("online.name", nullptr));
+            log::write("coop", "joining a room");
+        }
+    }
+}
+
+}
+
+bool coop_menu_active() {
+    return g_step != Step::Off;
+}
+
+uint32_t coop_menu_mask() {
+    if (g_step == Step::Off) {
+        return coop_lobby_waiting() ? 0xFFFFFFFFu : 0;
+    }
+    if (g_step == Step::Opening || g_step == Step::Launching) {
+        return 0xFFFFFFFFu;
+    }
+    online::State state = online::state();
+    bool busy = g_step == Step::Typing || state == online::State::Hosting || state == online::State::Joined || state == online::State::Connecting;
+    return kConfirm | (busy ? kBack : 0) | (g_step == Step::Typing ? 0xFFFFFFFFu : 0);
+}
+
+uint32_t coop_lobby_players() {
+    return static_cast<uint32_t>(g_seat_ids.size());
+}
+
+uint32_t coop_lobby_seat() {
+    return g_own_seat;
+}
+
+void coop_lobby_done() {
+    if (!g_seat_ids.empty()) {
+        log::write("coop", "Pokémon chosen, the adventure starts");
+    }
+    g_seat_ids.clear();
+    coop_menu_clear_texts();
+    input::set_seats(0, 0);
+    online::set_buttons(0);
+    online::set_lobby(false, false);
+}
+
+bool coop_lobby_waiting() {
+    if (g_seat_ids.empty()) {
+        return false;
+    }
+    std::vector<presence::Peer> peers = online::peers();
+    size_t ready = 0;
+    for (const presence::Peer& peer : peers) {
+        ready += peer.pose.ready && !peer.pose.launch ? 1 : 0;
+    }
+    return ready + 1 < g_seat_ids.size();
+}
+
+void coop_lobby_frame() {
+    if (g_seat_ids.empty()) {
+        return;
+    }
+    online::set_lobby(true, false);
+    coop_menu_set_text("AT_50_020", ui::label("coop.start_question"));
+    std::vector<presence::Peer> peers = online::peers();
+    bool waiting = coop_lobby_waiting();
+    if (!waiting && !g_lobby_started) {
+        g_lobby_started = true;
+        log::write("coop", "every player is at the Pokémon choice");
+    }
+    online::set_buttons(waiting ? 0 : input::held(0));
+    for (uint32_t seat = 0; seat < g_seat_ids.size(); seat++) {
+        if (seat == g_own_seat) {
+            continue;
+        }
+        uint32_t buttons = 0;
+        for (const presence::Peer& peer : peers) {
+            if (peer.id == g_seat_ids[seat] && peer.pose.ready && !peer.pose.launch) {
+                buttons = peer.pose.buttons;
+            }
+        }
+        input::set_seat_buttons(seat, waiting ? 0 : buttons);
+    }
+}
+
+void coop_menu_frame(bool title) {
+    g_frame++;
+    if (!title) {
+        if (g_step != Step::Off) {
+            g_labels.clear();
+            coop_menu_clear_texts();
+            input::set_injected_buttons(0);
+            entry::cancel();
+            g_step = Step::Off;
+            g_page = 0;
+        }
+        return;
+    }
+    if (options::take_coop_asked() && g_step == Step::Off && list_on()) {
+        log::write("coop", "opening the synced co-op menu");
+        coop_menu_set_text("TITLE_00_040", ui::label("title.coop"));
+        coop_menu_set_text("TITLE_00_041", ui::label("title.coop"));
+        go(Step::Opening);
+    }
+    if (g_step == Step::Off) {
+        return;
+    }
+    uint32_t held = input::held(0);
+    uint32_t pressed = held & ~g_previous;
+    g_previous = held;
+    if (g_step == Step::Opening) {
+        uint64_t since = g_frame - g_step_from;
+        input::set_injected_buttons(list_on() && since % 60 < 6 ? kUp : list_on() && since % 60 >= 25 && since % 60 < 31 ? kTwo : 0);
+        if (menu_on() && (g_menu_state & 0xff) != 2) {
+            input::set_injected_buttons(0);
+            go(Step::Menu);
+        } else if (since > 600) {
+            log::write("coop", "the co-op file menu did not open");
+            finish();
+        }
+        return;
+    }
+    if (g_step == Step::Launching) {
+        if (!g_page) {
+            g_page = find_page(g_menu_layout);
+        }
+        uint32_t cursor = g_page ? rd32(g_page + kPageCursor) : 0;
+        uint64_t since = g_frame - g_step_from;
+        input::set_injected_buttons(menu_on() && cursor != 0 && since % 30 < 4 ? kUp : menu_on() && cursor == 0 && since % 30 >= 15 && since % 30 < 19 ? kTwo : 0);
+        return;
+    }
+    if (!menu_on()) {
+        if (g_frame - g_step_from > 30 && list_on()) {
+            finish();
+        }
+        return;
+    }
+    if (!g_page) {
+        g_page = find_page(g_menu_layout);
+        log::write("coop", "file menu page %08x", g_page);
+    }
+    std::array<std::string, 3> labels = wanted_labels();
+    if (labels != g_drawn && coop_menu_relabel(labels)) {
+        g_drawn = labels;
+    }
+    online::State state = online::state();
+    if (state == online::State::Failed && g_typing_row >= 0 && g_typing_row != 2) {
+        flash(options::online_status_line());
+        online::leave();
+        g_typing_row = -1;
+    }
+    if (state == online::State::Joined) {
+        for (const presence::Peer& peer : online::peers()) {
+            if (peer.hosting && peer.pose.launch) {
+                log::write("coop", "the host started the adventure");
+                take_seats();
+                go(Step::Launching);
+                return;
+            }
+        }
+    }
+    if (g_step == Step::Typing) {
+        typing(pressed);
+        return;
+    }
+    if ((g_menu_state & 0xff) != 4 && (g_menu_state & 0xff) != 6) {
+        return;
+    }
+    bool room = state == online::State::Hosting || state == online::State::Joined || state == online::State::Connecting;
+    if ((pressed & kBack) && room) {
+        online::leave();
+        g_typing_row = -1;
+        return;
+    }
+    if ((pressed & kConfirm) && g_page) {
+        confirm(static_cast<int>(rd32(g_page + kPageCursor)));
+    }
+}
+
+void coop_menu_layout(Cpu& c) {
+    uint32_t layout = c.r[3];
+    uint32_t state = rd8(layout + 0x2C) << 8 | rd8(layout + 0x35D);
+    std::string name;
+    for (uint32_t i = 0; i < 32 && rd8(layout + 0xC + i) != 0; i++) {
+        name += static_cast<char>(rd8(layout + 0xC + i));
+    }
+    if ((state >> 8) == 0) {
+        return;
+    }
+    if (name == "MnStStartSave" && (state & 0x04) != 0) {
+        g_list_step = g_frame;
+    } else if (name == "MnStStartPlay" && (state & 0xff) != 8 && (state & 0xff) != 0) {
+        if (g_menu_layout != layout) {
+            g_page = 0;
+        }
+        g_menu_layout = layout;
+        g_menu_state = state;
+        g_menu_step = g_frame;
+    }
+}
+
+}

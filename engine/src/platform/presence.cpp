@@ -48,7 +48,8 @@ constexpr size_t kClockAt = kFlagsAt + 4;
 constexpr size_t kEchoIdAt = kClockAt + 4;
 constexpr size_t kEchoTimeAt = kEchoIdAt + 4;
 constexpr size_t kEchoHoldAt = kEchoTimeAt + 4;
-constexpr size_t kPacketBytes = kEchoHoldAt + 4;
+constexpr size_t kButtonsAt = kEchoHoldAt + 4;
+constexpr size_t kPacketBytes = kButtonsAt + 4;
 constexpr uint32_t kFlagHosting = 1;
 constexpr uint32_t kFlagWaiting = 2;
 constexpr uint32_t kFlagProgress = 4;
@@ -143,6 +144,7 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.echo_id = get32(data + kEchoIdAt);
     peer.echo_time = get32(data + kEchoTimeAt);
     peer.echo_hold = get32(data + kEchoHoldAt);
+    peer.pose.buttons = get32(data + kButtonsAt);
     uint32_t count = get32(data + kEventCountAt);
     if (count > kMostEvents || size < kPacketBytes + count * kEventBytes) {
         return false;
@@ -731,6 +733,7 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     std::memcpy(packet + kVersionAt, m_impl->version, kVersionBytes);
     put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting != kNotWaiting ? kFlagWaiting | (static_cast<uint32_t>(pose.waiting - 1) & 3) << kWaitingShift : 0) | (progress ? kFlagProgress : 0) | (pose.skip ? kFlagSkip : 0) | (pose.ready ? kFlagReady : 0) | (pose.launch ? kFlagLaunch : 0) | ((pose.color & 0xFF) << kColorShift));
     put32(packet + kClockAt, static_cast<uint32_t>(m_impl->now * 1000.0));
+    put32(packet + kButtonsAt, pose.buttons);
     if (!m_peers.empty()) {
         const Peer& echoed = m_peers[m_impl->echo_next++ % m_peers.size()];
         put32(packet + kEchoIdAt, echoed.id);

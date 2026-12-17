@@ -467,17 +467,18 @@ bool take_launch() {
     return g_launch.exchange(false);
 }
 
-bool open_online_from_title(void* window) {
+std::atomic<bool> g_coop_asked{false};
+
+bool open_online_from_title(void*) {
     if (!g_title_screen || g_menu.open() || !menu_enabled()) {
         return false;
     }
-    g_menu.set_open(true);
-    set_sync_page(true);
-    g_home_item = 0;
-    g_join_page = false;
-    g_menu.select_tab(tab_of("tab.online"));
-    sync(window);
+    g_coop_asked = true;
     return true;
+}
+
+bool take_coop_asked() {
+    return g_coop_asked.exchange(false);
 }
 
 std::string menu_key(void* window, unsigned key, bool repeat) {

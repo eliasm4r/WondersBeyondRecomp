@@ -1,6 +1,7 @@
 #include "attractions.h"
 #include "achievements.h"
 #include "coop.h"
+#include "coop_menu.h"
 #include "modifiers.h"
 #include "prompts.h"
 #include "puppets.h"
@@ -297,6 +298,7 @@ uint64_t g_file_list_step = ~0ull >> 1;
 uint64_t g_file_list_from = 0;
 
 bool g_launching = false;
+bool g_lobby_to_park = false;
 bool g_lobby_hero = false;
 
 void launch_from_lobby() {
@@ -338,7 +340,7 @@ void launch_from_lobby() {
 
 void title_sign() {
     static bool shown = false;
-    bool sign = g_scene == kSceneTitle && g_hud_step - g_file_list_step <= 4 && g_hud_step - g_file_list_from >= 8;
+    bool sign = g_scene == kSceneTitle && !coop_menu_active() && g_hud_step - g_file_list_step <= 4 && g_hud_step - g_file_list_from >= 8;
     options::set_title_screen(sign);
     if (sign) {
         hint::sign(ui::label("title.coop"), ui::label("title.coop_play"), gamepad::pad_last());
@@ -454,6 +456,16 @@ bool coop_waiting() {
 
 void pick_scene(Cpu& c, HleFunction original) {
     int scene = static_cast<int>(c.r[3]);
+    if (g_lobby_to_park && scene == kSceneAttraction) {
+        g_lobby_to_park = false;
+        scene = kScenePark;
+        c.r[3] = kScenePark;
+        g_lobby_hero = true;
+        coop_lobby_done();
+        for (uint32_t i = 1; i < 4; i++) {
+            wr8(c.r[13] - 0x36b4 + i, 0);
+        }
+    }
     if (g_choosing_hero && scene == kSceneAttraction) {
         g_choosing_hero = false;
         scene = kScenePark;
@@ -518,11 +530,43 @@ void field_data_load(Cpu& c, HleFunction original) {
 }
 
 void add_scene_parameter(Cpu& c, HleFunction original) {
+    uint32_t lobby_players = coop_lobby_players();
+    if (lobby_players > 0 && g_scene == kSceneTitle && guest_text_is(c.r[4], "Single")) {
+        uint32_t r3 = c.r[3];
+        uint32_t r5 = c.r[5];
+        input::set_seats(coop_lobby_seat(), lobby_players);
+        for (uint32_t i = 0; i < lobby_players; i++) {
+            wr8(c.r[13] - 0x36b4 + i, 1);
+        }
+        call(c, 0x800725b0);
+        call(c, 0x802d3180);
+        for (uint32_t i = 0; i < lobby_players; i++) {
+            call(c, 0x800768d0);
+            c.r[4] = i;
+            call(c, 0x80065f10);
+        }
+        c.r[3] = r3;
+        c.r[4] = 0x804b03e0;
+        c.r[5] = r5;
+        log::write("game", "the title goes to the Pokémon choice for %u players", lobby_players);
+        original(c);
+        c.r[3] = r3;
+        c.r[4] = 0x8045395c;
+        c.r[5] = lobby_players;
+    }
     if (guest_text_is(c.r[4], "ChangeField")) {
         g_exit_asked = true;
     }
-    if (g_choosing_hero && guest_text_is(c.r[4], "ExplanationSkip")) {
+    if ((g_choosing_hero || coop_lobby_players() > 0) && guest_text_is(c.r[4], "ExplanationSkip")) {
         c.r[5] = 1;
+    }
+    if (coop_lobby_players() > 0 && g_scene == kSceneLobby && guest_text_is(c.r[4], "PlayerId")) {
+        uint32_t hero = (c.r[5] >> (8 * coop_lobby_seat())) & 0xff;
+        if (hero < std::size(kHeroSettings)) {
+            settings::store("online.hero", kHeroSettings[hero]);
+            log::write("online", "chose %s in the Pokémon choice", kHeroSettings[hero]);
+        }
+        g_lobby_to_park = true;
     }
     if (g_choosing_hero && g_scene == kSceneLobby && guest_text_is(c.r[4], "PlayerId") && c.r[5] < std::size(kHeroSettings)) {
         settings::store("online.hero", kHeroSettings[c.r[5]]);
@@ -560,6 +604,9 @@ void layout_draw(Cpu& c, HleFunction original) {
             g_file_list_from = g_hud_step;
         }
         g_file_list_step = g_hud_step;
+    }
+    if (g_scene == kSceneTitle || g_scene == kSceneLobby) {
+        coop_menu_layout(c);
     }
     bool minimap = hud && guest_text_is(c.r[3] + kLayoutName, "MnFdMap");
     if (hud) {
@@ -715,7 +762,11 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
     if (g_scene == kSceneTitle) {
-        nand::set_coop_saves(online::synced());
+        nand::set_coop_saves(online::synced() || coop_menu_active());
+    }
+    coop_menu_frame(g_scene == kSceneTitle);
+    if (g_scene == kSceneLobby) {
+        coop_lobby_frame();
     }
     launch_from_lobby();
     title_sign();

@@ -265,7 +265,14 @@ uint32_t mouse_motion(MouseMotionState& state, bool active, long x, long y, int6
     return now < state.until ? state.held : 0;
 }
 
+std::atomic<uint32_t> g_seats{0};
+std::atomic<uint32_t> g_own_seat{0};
+std::atomic<uint32_t> g_seat_buttons[4];
+
 bool wakes_remote(uint32_t channel) {
+    if (channel != 0 && channel < g_seats.load()) {
+        return true;
+    }
     Sample current = sample(channel);
     if ((current.buttons & ~kMotionSideways) != 0) {
         return true;
@@ -284,7 +291,22 @@ bool wakes_remote(uint32_t channel) {
     return moved;
 }
 
+
+void set_seats(uint32_t own, uint32_t count) {
+    g_own_seat = own;
+    g_seats = count;
+}
+
+void set_seat_buttons(uint32_t seat, uint32_t buttons) {
+    if (seat < 4) {
+        g_seat_buttons[seat] = buttons;
+    }
+}
+
 bool connected(uint32_t channel) {
+    if (channel < g_seats.load()) {
+        return true;
+    }
     return channel == 0 || gamepad::connected(channel);
 }
 
@@ -483,6 +505,15 @@ void set_masked_buttons(uint32_t buttons) {
 }
 
 Sample sample(uint32_t channel) {
+    uint32_t seats = g_seats.load();
+    if (seats > 0 && channel < seats && channel != g_own_seat.load()) {
+        Sample remote;
+        remote.buttons = g_seat_buttons[channel].load() | kMotionSideways;
+        return remote;
+    }
+    if (seats > 0 && channel < seats) {
+        channel = 0;
+    }
     Sample result = device_sample(channel);
     if (attraction::mode() == attraction::Mode::None) {
         result.buttons &= ~g_masked_buttons.load();

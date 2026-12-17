@@ -1661,4 +1661,8 @@ bool take_overlay(uint64_t& version, Image& image, bool& visible) {
     return true;
 }
 
+std::string online_status_line() {
+    return online_status_text();
+}
+
 }

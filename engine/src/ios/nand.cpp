@@ -13,6 +13,7 @@
 #include <ctime>
 #include <cwctype>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <vector>
 
@@ -453,6 +454,31 @@ bool widescreen() {
     return false;
 }
 
+static std::vector<uint8_t> fresh_save() {
+    std::vector<uint8_t> save(0x14E0);
+    auto put = [&save](size_t at, uint32_t value) {
+        for (int i = 0; i < 4; i++) {
+            save[at + static_cast<size_t>(i)] = static_cast<uint8_t>(value >> (24 - 8 * i));
+        }
+    };
+    put(0x0, 0x005A0000);
+    for (size_t at = 0x2C; at <= 0x106C; at += 8) {
+        put(at, 0xFFFFFFFF);
+    }
+    put(0x1184, 0xFFFFFFFF);
+    put(0x1188, 0xFFFFFFFF);
+    constexpr uint32_t kRecords[] = {0xE290, 0xCF08, 0xC350, 0xBB80, 0xAFC8, 0xFDE8, 0xEA60, 0xC350, 0x9C40, 0x88B8,
+                                     0xD6D8, 0xCF08, 0xC350, 0x9C40, 0x88B8, 0x9C40, 0x9470, 0x88B8, 0x7530, 0x61A8};
+    for (size_t i = 0; i < std::size(kRecords); i++) {
+        put(0x10E0 + 8 * i, 4);
+        put(0x10E4 + 8 * i, kRecords[i]);
+    }
+    put(0x1488, 0x00050003);
+    put(0x14A4, 0x00000701);
+    put(0x14A8, 0x01000000);
+    return save;
+}
+
 void set_coop_saves(bool on) {
     if (g_coop_saves.exchange(on) == on) {
         return;
@@ -463,18 +489,32 @@ void set_coop_saves(bool on) {
     }
     constexpr size_t kSlotData = 0x14C0;
     constexpr size_t kSlotFile = 0x14E0;
-    constexpr uint8_t kEmptySlotCrc[] = {0x20, 0xA5, 0x5B, 0xF1};
     fs::path folder = g_root / g_save / "coop";
     std::error_code error;
     fs::create_directories(folder, error);
-    for (const char* name : {"GD0", "GD0M", "GD1", "GD1M"}) {
-        if (fs::exists(folder / name, error)) {
-            continue;
+    std::vector<uint8_t> fresh = fresh_save();
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < kSlotData; i++) {
+        crc ^= fresh[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
         }
-        std::vector<uint8_t> empty(kSlotFile);
-        std::memcpy(empty.data() + kSlotData, kEmptySlotCrc, sizeof kEmptySlotCrc);
+    }
+    crc = ~crc;
+    for (int i = 0; i < 4; i++) {
+        fresh[kSlotData + static_cast<size_t>(i)] = static_cast<uint8_t>(crc >> (24 - 8 * i));
+    }
+    for (const char* name : {"GD0", "GD0M", "GD1", "GD1M"}) {
+        std::vector<uint8_t> old(kSlotFile);
+        if (std::FILE* file = std::fopen((folder / name).string().c_str(), "rb")) {
+            old.resize(std::fread(old.data(), 1, old.size(), file));
+            std::fclose(file);
+            if (std::any_of(old.begin(), old.begin() + static_cast<std::ptrdiff_t>(std::min(old.size(), kSlotData)), [](uint8_t b) { return b != 0; })) {
+                continue;
+            }
+        }
         if (std::FILE* file = std::fopen((folder / name).string().c_str(), "wb")) {
-            std::fwrite(empty.data(), 1, empty.size(), file);
+            std::fwrite(fresh.data(), 1, fresh.size(), file);
             std::fclose(file);
         }
     }

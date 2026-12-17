@@ -52,6 +52,7 @@ struct Pose {
     bool skip = false;
     bool ready = false;
     bool launch = false;
+    uint32_t buttons = 0;
     uint16_t progress_index = 0;
     uint16_t progress_total = 0;
     uint32_t progress_hash = 0;

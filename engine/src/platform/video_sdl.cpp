@@ -28,6 +28,7 @@
 #include <vector>
 
 #include "wp/chat.h"
+#include "wp/text_entry.h"
 #include "wp/dsp.h"
 #include "wp/free_camera.h"
 #include "wp/game.h"
@@ -405,6 +406,9 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         return;
     }
     case SDL_EVENT_TEXT_INPUT:
+        if (entry::text(event.text.text)) {
+            return;
+        }
         if (!options::menu_open() && chat::text(event.text.text)) {
             return;
         }
@@ -444,6 +448,14 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         if (vk == kF1) {
             if (!repeat) {
                 options::toggle_menu(window);
+            }
+            return;
+        }
+        if (entry::active()) {
+            if (vk == 'V' && (event.key.mod & SDL_KMOD_CTRL) != 0) {
+                entry::paste(clipboard());
+            } else {
+                entry::key(vk, repeat);
             }
             return;
         }
@@ -711,7 +723,7 @@ void window_thread(bool visible) {
         chat::poll();
         {
             static int typing = 0;
-            int wanted = options::menu_open() && options::code_entry_open() ? 1 : chat::wants_text() ? 2 : 0;
+            int wanted = entry::active() || (options::menu_open() && options::code_entry_open()) ? 1 : chat::wants_text() ? 2 : 0;
             bool asked = options::take_keyboard_request();
             if (wanted != 0 && ((asked && wanted == 1) || typing != wanted)) {
                 SDL_StopTextInput(window);

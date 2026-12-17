@@ -20,6 +20,7 @@
 #include <vector>
 
 #include "wp/chat.h"
+#include "wp/text_entry.h"
 #include "wp/dsp.h"
 #include "wp/free_camera.h"
 #include "wp/game.h"
@@ -233,6 +234,14 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             }
             return 0;
         }
+        if (entry::active()) {
+            if (wparam == 'V' && GetKeyState(VK_CONTROL) < 0) {
+                entry::paste(clipboard());
+            } else {
+                entry::key(static_cast<int>(wparam), repeat);
+            }
+            return 0;
+        }
         if (wparam == 'M' && !repeat && options::open_online_from_title(window)) {
             return 0;
         }
@@ -262,6 +271,20 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return DefWindowProc(window, message, wparam, lparam);
     }
     case WM_CHAR:
+        if (entry::active()) {
+            if (wparam >= 0x20 && GetKeyState(VK_CONTROL) >= 0) {
+                char ansi = static_cast<char>(wparam);
+                wchar_t wide = 0;
+                char utf8[8] = {};
+                if (MultiByteToWideChar(CP_ACP, 0, &ansi, 1, &wide, 1) == 1) {
+                    int size = WideCharToMultiByte(CP_UTF8, 0, &wide, 1, utf8, sizeof utf8 - 1, nullptr, nullptr);
+                    if (size > 0) {
+                        entry::text(std::string(utf8, static_cast<size_t>(size)));
+                    }
+                }
+            }
+            return 0;
+        }
         if (!options::menu_open() && chat::open()) {
             if (wparam >= 0x20 && GetKeyState(VK_CONTROL) >= 0) {
                 char ansi = static_cast<char>(wparam);

@@ -59,6 +59,8 @@ bool code_entry_key(unsigned key);
 bool type_code(const char* text);
 bool code_entry_open();
 bool text_field_open();
+std::string online_status_line();
+bool take_coop_asked();
 bool name_field_open();
 bool take_keyboard_request();
 void paste_text(const std::string& text);

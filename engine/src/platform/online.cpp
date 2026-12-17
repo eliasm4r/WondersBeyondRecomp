@@ -24,6 +24,8 @@ using Clock = std::chrono::steady_clock;
 
 constexpr auto kPumpEvery = std::chrono::milliseconds(16);
 constexpr auto kSendEvery = std::chrono::milliseconds(33);
+std::atomic<uint32_t> g_buttons_held{0};
+std::atomic<uint32_t> g_buttons_pressed{0};
 constexpr auto kQuietAfter = std::chrono::minutes(10);
 constexpr auto kStunEvery = std::chrono::milliseconds(300);
 constexpr auto kStunPatience = std::chrono::seconds(4);
@@ -265,6 +267,7 @@ void pump_loop(std::shared_ptr<Session> session) {
             current_chat(pose, Clock::now());
             if (Clock::now() >= next_send) {
                 next_progress_chunk(pose);
+                pose.buttons = g_buttons_held | g_buttons_pressed.exchange(0);
             }
         }
         std::vector<presence::Peer> seen;
@@ -775,6 +778,11 @@ void set_skip(bool skip) {
 
 std::atomic<bool> g_ready{false};
 std::atomic<bool> g_launch{false};
+
+void set_buttons(uint32_t held) {
+    g_buttons_held = held;
+    g_buttons_pressed |= held;
+}
 
 void set_lobby(bool ready, bool launch) {
     std::lock_guard<std::mutex> lock(g_mutex);
