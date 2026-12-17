@@ -319,6 +319,11 @@ bool host_seen() {
     return std::any_of(peers.begin(), peers.end(), [](const presence::Peer& peer) { return peer.hosting; });
 }
 
+bool host_playing() {
+    std::vector<presence::Peer> peers = online::peers();
+    return std::any_of(peers.begin(), peers.end(), [](const presence::Peer& peer) { return peer.hosting && peer.zone != 0 && !peer.pose.ready; });
+}
+
 std::array<std::string, 3> wanted_labels() {
     online::State state = online::state();
     bool hosting = state == online::State::Hosting;
@@ -335,7 +340,7 @@ std::array<std::string, 3> wanted_labels() {
         std::string code = hosting ? online::room_code() : settings::text("online.address", nullptr);
         labels[0] = g_frame < g_flash_until ? g_flash : with("coop.room", code.empty() ? online::local_address() : code);
         labels[1] = players_text();
-        labels[2] = game_label(hosting ? "coop.choose" : "coop.wait_host");
+        labels[2] = game_label(hosting ? "coop.choose" : host_playing() ? "coop.join_game" : "coop.wait_host");
         return labels;
     }
     labels[0] = game_label("home.create");
@@ -422,6 +427,10 @@ void confirm(int row) {
             online::set_lobby(true, true);
             log::write("coop", "the host starts the adventure");
             take_seats();
+            go(Step::Launching);
+        } else if (row == 2 && host_playing()) {
+            log::write("coop", "joining the adventure under way");
+            g_seat_ids.clear();
             go(Step::Launching);
         }
         return;
