@@ -19,6 +19,7 @@ enum Waiting : uint8_t {
     kWaitingScene = 2,
     kWaitingAttraction = 3,
     kWaitingChallenge = 4,
+    kAloneAtAttraction = 5,
 };
 
 std::string clean_chat(const std::string& text);

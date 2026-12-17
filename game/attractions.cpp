@@ -202,6 +202,7 @@ bool g_attraction_asked = false;
 bool g_exit_to_attraction = false;
 bool g_exit_held = false;
 bool g_exit_taken = false;
+bool g_attraction_alone = false;
 bool g_exit_loaded = false;
 bool g_exit_arrived = false;
 std::string g_waiting_names;
@@ -221,7 +222,7 @@ constexpr uint64_t kChallengeSteadySteps = 30;
 uint64_t g_story_end_step = 0;
 
 uint8_t exit_kind() {
-    return g_exit_to_attraction ? presence::kWaitingAttraction : presence::kWaitingExit;
+    return g_attraction_alone ? presence::kAloneAtAttraction : g_exit_to_attraction ? presence::kWaitingAttraction : presence::kWaitingExit;
 }
 
 bool in_challenge() {
@@ -230,6 +231,11 @@ bool in_challenge() {
 
 void publish_waiting() {
     online::set_waiting(g_exit_taken ? exit_kind() : g_in_story ? presence::kWaitingScene : in_challenge() ? presence::kWaitingChallenge : presence::kNotWaiting);
+}
+
+void go_in_alone() {
+    g_attraction_alone = true;
+    publish_waiting();
 }
 
 void show_waiting(const char* label, int missing, const std::string& names) {
@@ -568,6 +574,8 @@ void end_scene(Cpu& c, HleFunction original) {
             Cpu kept = c;
             send_together(c);
             c = kept;
+        } else {
+            go_in_alone();
         }
     }
     if (exit && coop_on() && exit_waiting_for(keep_publishing(), exit_kind()) > 0) {
@@ -982,6 +990,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     if (g_exit_taken && g_exit_arrived && park && map_shown && !loading) {
         g_exit_taken = false;
+        g_attraction_alone = false;
         g_exit_loaded = false;
         g_exit_arrived = false;
         publish_waiting();
@@ -1018,6 +1027,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
             if (together && coop_attraction_seats(players_at_attraction()) > 1) {
                 send_together(c);
             } else if (g_exit_to_attraction && g_attraction >= 0) {
+                go_in_alone();
                 add_scene_parameter_to(c, kLobbyParameters, kLobbyAttractionName, static_cast<uint32_t>(g_attraction));
                 add_scene_parameter_to(c, kLobbyParameters, kLobbySkipName, 0);
                 add_scene_parameter_to(c, kLobbyParameters, kLobbyHeroName, 0);
