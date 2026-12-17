@@ -448,7 +448,7 @@ void modifiers_frame(Cpu& c, bool park) {
     }
     uint8_t offered = static_cast<uint8_t>(((1u << std::size(kHeroNames)) - 1) & ~taken);
     bool hosting = std::none_of(others.begin(), others.end(), [](const presence::Peer& peer) { return peer.hosting; });
-    bool may_switch = playing && hosting && (offered & ~(1u << hero)) != 0;
+    bool may_switch = playing && (hosting || others.size() == 1) && (offered & ~(1u << hero)) != 0;
     input::set_masked_buttons((playing && !may_switch ? input::kButtonA : 0) | (coop_waiting() || coop_in_scene() ? input::kButtonPlus : 0));
     static int switch_frames = -1;
     static uint8_t unlocked = 0;
