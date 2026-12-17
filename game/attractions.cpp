@@ -836,8 +836,10 @@ presence::Input lockstep_input(uint32_t seat, int64_t poll) {
     presence::Input input;
     auto start = std::chrono::steady_clock::now();
     while (!online::peer_input(coop_lobby_seat_id(seat), static_cast<uint32_t>(poll), input)) {
-        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(10)) {
-            log::write("coop", "player %u sent nothing for 10 s, playing on without", seat + 1);
+        const std::vector<presence::Peer>& peers = online::peers();
+        bool left = std::none_of(peers.begin(), peers.end(), [&](const presence::Peer& peer) { return peer.id == coop_lobby_seat_id(seat); });
+        if (left || std::chrono::steady_clock::now() - start > std::chrono::seconds(10)) {
+            log::write("coop", left ? "player %u left, playing on without" : "player %u sent nothing for 10 s, playing on without", seat + 1);
             g_lock_gone[seat] = true;
             return {};
         }
