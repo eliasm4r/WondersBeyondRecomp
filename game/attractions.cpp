@@ -297,45 +297,20 @@ uint64_t g_frame_step = 0;
 uint64_t g_file_list_step = ~0ull >> 1;
 uint64_t g_file_list_from = 0;
 
-bool g_launching = false;
 bool g_lobby_to_park = false;
+uint8_t g_heroes_before_lobby = 1;
 bool g_lobby_hero = false;
 
-void launch_from_lobby() {
-    constexpr uint32_t kUp = 0x2;
-    constexpr uint32_t kTwo = 0x100;
-    constexpr int64_t kCycle = 1500;
-    if (const char* test = std::getenv("WP_LOBBY_TEST"); test && g_scene == kSceneTitle) {
-        static const auto start = std::chrono::steady_clock::now();
-        static int step = 0;
-        int open_at = std::atoi(test);
-        const char* comma = std::strchr(test, ',');
-        int accept_at = comma ? std::atoi(comma + 1) : 0;
-        int64_t ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
-        if (step == 0 && ms >= open_at && options::open_online_from_title(nullptr)) {
-            step = 1;
-        } else if (step == 1 && accept_at > 0 && ms >= accept_at) {
-            options::menu_key(nullptr, 0x0D, false);
-            step = 2;
-        }
-    }
-    if (options::take_launch()) {
-        g_launching = true;
-        g_lobby_hero = true;
-        log::write("online", "loading the co-op file for the adventure");
-    }
-    if (!g_launching) {
+void open_sign_for_test() {
+    const char* test = std::getenv("WP_LOBBY_TEST");
+    static bool opened = false;
+    if (!test || opened || g_scene != kSceneTitle) {
         return;
     }
-    if (g_scene != kSceneTitle) {
-        g_launching = false;
-        input::set_injected_buttons(0);
-        online::set_lobby(false, false);
-        return;
+    static const auto start = std::chrono::steady_clock::now();
+    if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(std::atoi(test)) && options::open_online_from_title(nullptr)) {
+        opened = true;
     }
-    int64_t at = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count() % kCycle;
-    bool on_list = g_hud_step - g_file_list_step <= 4;
-    input::set_injected_buttons(on_list && at < 150 ? kUp : at >= 700 && at < 850 ? kTwo : 0);
 }
 
 void title_sign() {
@@ -462,6 +437,9 @@ void pick_scene(Cpu& c, HleFunction original) {
         c.r[3] = kScenePark;
         g_lobby_hero = true;
         coop_lobby_done();
+        if (uint32_t data = save_data(c)) {
+            wr8(data + kSaveHeroes, g_heroes_before_lobby);
+        }
         for (uint32_t i = 1; i < 4; i++) {
             wr8(c.r[13] - 0x36b4 + i, 0);
         }
@@ -535,6 +513,10 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
         uint32_t r3 = c.r[3];
         uint32_t r5 = c.r[5];
         input::set_seats(coop_lobby_seat(), lobby_players);
+        if (uint32_t data = save_data(c)) {
+            g_heroes_before_lobby = rd8(data + kSaveHeroes);
+            wr8(data + kSaveHeroes, kAllHeroes);
+        }
         for (uint32_t i = 0; i < lobby_players; i++) {
             wr8(c.r[13] - 0x36b4 + i, 1);
         }
@@ -768,7 +750,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     if (g_scene == kSceneLobby) {
         coop_lobby_frame();
     }
-    launch_from_lobby();
+    open_sign_for_test();
     title_sign();
     send_result(park);
     live_scores();

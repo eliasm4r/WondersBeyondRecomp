@@ -8,7 +8,6 @@
 #include <vector>
 
 #include "wp/cloud_sync.h"
-#include "wp/coop_sign.h"
 #include "wp/online.h"
 #include "wp/game.h"
 #include "wp/gamepad.h"
@@ -68,296 +67,8 @@ int client_height() {
     return video::client_size(width, height) ? height : 0;
 }
 
-constexpr const char* kLobbyHeroes[] = {"pikachu", "oshawott", "snivy", "tepig"};
-constexpr int kLobbyHeroCount = 4;
-bool g_ready = false;
-std::atomic<bool> g_launch{false};
-
-bool lobby_active() {
-    online::State state = online::state();
-    return g_menu.open() && sync_page() && (state == online::State::Hosting || state == online::State::Joined);
-}
-
-bool lobby_hosting() {
-    return online::state() == online::State::Hosting;
-}
-
-int own_hero() {
-    std::string chosen = settings::text("online.hero", nullptr);
-    for (int i = 0; i < kLobbyHeroCount; i++) {
-        if (chosen == kLobbyHeroes[i]) {
-            return i;
-        }
-    }
-    return -1;
-}
-
-uint32_t heroes_before_me() {
-    uint32_t taken = 0;
-    bool hosting = lobby_hosting();
-    for (const presence::Peer& peer : online::peers()) {
-        if (peer.pose.character < kLobbyHeroCount && !hosting && (peer.hosting || peer.id < online::own_id())) {
-            taken |= 1u << peer.pose.character;
-        }
-    }
-    return taken;
-}
-
-uint32_t heroes_of_others() {
-    uint32_t taken = 0;
-    for (const presence::Peer& peer : online::peers()) {
-        if (peer.pose.character < kLobbyHeroCount) {
-            taken |= 1u << peer.pose.character;
-        }
-    }
-    return taken;
-}
-
-void pick_hero(int step) {
-    uint32_t taken = step == 0 ? heroes_before_me() : heroes_of_others();
-    int hero = own_hero();
-    if (step == 0 && hero >= 0 && (taken & 1u << hero) == 0) {
-        return;
-    }
-    int from = hero < 0 ? -1 : hero;
-    int direction = step < 0 ? -1 : 1;
-    for (int k = 1; k <= kLobbyHeroCount; k++) {
-        int next = ((from + direction * k) % kLobbyHeroCount + kLobbyHeroCount) % kLobbyHeroCount;
-        if ((taken & 1u << next) == 0) {
-            settings::store("online.hero", kLobbyHeroes[next]);
-            return;
-        }
-    }
-}
-
-std::string replace_number(std::string text, int value) {
-    size_t at = text.find("%d");
-    if (at != std::string::npos) {
-        text.replace(at, 2, std::to_string(value));
-    }
-    return text;
-}
-
-Image lobby_image() {
-    int width = 0;
-    int height = 0;
-    if (!video::client_size(width, height)) {
-        return {};
-    }
-    coop_sign::Lobby lobby;
-    std::string code = online::room_code();
-    lobby.title = std::string(ui::label("lobby.room")) + (code.empty() ? "" : "  " + code);
-    for (const char* hero : kLobbyHeroes) {
-        lobby.heroes.push_back(ui::label(("menu.hero." + std::string(hero)).c_str()));
-    }
-    bool hosting = lobby_hosting();
-    std::string name;
-    uint32_t character = 0;
-    uint32_t zone = 0;
-    online::own_state(name, character, zone);
-    coop_sign::Card own{name.empty() ? settings::text("online.name", nullptr) : name, own_hero(), hosting || g_ready, hosting, true};
-    if (hosting) {
-        lobby.cards.push_back(own);
-    }
-    std::vector<presence::Peer> peers = online::peers();
-    std::stable_sort(peers.begin(), peers.end(), [](const presence::Peer& a, const presence::Peer& b) { return a.hosting && !b.hosting; });
-    for (const presence::Peer& peer : peers) {
-        if (!hosting && !peer.hosting && lobby.cards.size() == 1 && lobby.cards[0].host) {
-            lobby.cards.push_back(own);
-        }
-        int hero = peer.pose.character < kLobbyHeroCount ? static_cast<int>(peer.pose.character) : -1;
-        lobby.cards.push_back({peer.name, hero, peer.hosting || peer.pose.ready, peer.hosting, false});
-    }
-    if (std::none_of(lobby.cards.begin(), lobby.cards.end(), [](const coop_sign::Card& card) { return card.own; })) {
-        lobby.cards.push_back(own);
-    }
-    int ready = static_cast<int>(std::count_if(lobby.cards.begin(), lobby.cards.end(), [](const coop_sign::Card& card) { return card.ready; }));
-    lobby.host_tag = ui::label("lobby.host");
-    lobby.waiting = ui::label("lobby.waiting");
-    lobby.status = replace_number(replace_number(ui::label("lobby.ready_count"), ready), static_cast<int>(lobby.cards.size()));
-    if (hosting) {
-        lobby.button = ui::label("lobby.launch");
-        lobby.button_on = ready == static_cast<int>(lobby.cards.size());
-    } else {
-        lobby.status = ui::label("lobby.wait_host");
-    }
-    bool pad = gamepad::pad_last();
-    lobby.keys = {{"< >", ui::label("lobby.change")},
-                  {pad ? "A" : "Enter", ui::label(hosting ? "lobby.launch" : "lobby.ready")},
-                  {pad ? "B" : "Esc", ui::label("lobby.leave")}};
-    return coop_sign::render_lobby(width, height, lobby);
-}
-
-int g_home_item = 0;
-bool g_join_page = false;
-
-bool home_active() {
-    return g_menu.open() && sync_page() && !lobby_active();
-}
-
-bool select_key(const char* key) {
-    std::vector<Row> rows = g_menu.rows();
-    auto found = std::find_if(rows.begin(), rows.end(), [&](const Row& row) { return row.key == key; });
-    if (found == rows.end()) {
-        return false;
-    }
-    g_menu.select(static_cast<size_t>(found - rows.begin()));
-    return true;
-}
-
-std::string row_value(const char* key) {
-    for (const Row& row : g_menu.rows()) {
-        if (row.key == key) {
-            return row.value;
-        }
-    }
-    return "";
-}
-
-std::string without_cursor(std::string text) {
-    if (!text.empty() && text.back() == '_') {
-        text.pop_back();
-    }
-    return text;
-}
-
-Image home_image() {
-    int width = 0;
-    int height = 0;
-    if (!video::client_size(width, height)) {
-        return {};
-    }
-    coop_sign::Home home;
-    home.title = ui::label(g_join_page ? "home.join" : "title.coop");
-    home.join = g_join_page;
-    home.selected = g_home_item;
-    home.items[0][0] = ui::label("home.create");
-    home.items[0][1] = ui::label("home.create_sub");
-    home.items[1][0] = ui::label("home.join");
-    home.items[1][1] = ui::label("home.join_sub");
-    home.name_label = ui::label("home.name");
-    home.editing_name = name_field_open();
-    home.name = home.editing_name ? row_value("online.name") : settings::text("online.name", nullptr);
-    home.modify = ui::label("home.modify");
-    home.code_label = ui::label("home.code");
-    std::string typed = text_field_open() && !name_field_open() ? without_cursor(row_value("online.address")) : settings::text("online.address", nullptr);
-    home.code = online::clean_code(typed).size() == online::kCodeLength || typed.find('.') == std::string::npos ? online::clean_code(typed) : typed;
-    home.join_button = ui::label("home.join_button");
-    home.hint = ui::label("home.paste");
-    online::State state = online::state();
-    home.status = state == online::State::Connecting || state == online::State::Failed ? row_value("online.status") : "";
-    bool pad = gamepad::pad_last();
-    home.keys = {{pad ? "A" : "Enter", ui::label(g_join_page ? "home.join_button" : "home.ok")}, {pad ? "B" : "Esc", ui::label("home.back")}};
-    return coop_sign::render_home(width, height, home);
-}
-
-void home_action(Action action) {
-    if (text_field_open()) {
-        bool confirm = (action == Action::Accept && !gamepad::pad_last()) || action == Action::Up || action == Action::Down;
-        if (!confirm) {
-            g_menu.handle(action);
-        } else if (name_field_open()) {
-            g_menu.handle(Action::Down);
-        } else {
-            g_menu.handle(Action::Down);
-            if (!settings::text("online.address", nullptr).empty() && select_key("online.join")) {
-                g_menu.handle(Action::Accept);
-            }
-        }
-        if (!text_field_open() && action == Action::Close) {
-            g_join_page = false;
-        }
-        return;
-    }
-    switch (action) {
-    case Action::Up:
-        g_home_item = g_join_page ? g_home_item : (g_home_item + 2) % 3;
-        break;
-    case Action::Down:
-        g_home_item = g_join_page ? g_home_item : (g_home_item + 1) % 3;
-        break;
-    case Action::Accept:
-        if (g_join_page) {
-            if (select_key("online.join")) {
-                g_menu.handle(Action::Accept);
-            }
-        } else if (g_home_item == 0) {
-            if (select_key("online.host")) {
-                g_menu.handle(Action::Accept);
-            }
-        } else if (g_home_item == 1) {
-            g_join_page = true;
-            settings::store("online.address", "");
-            if (select_key("online.address")) {
-                g_menu.handle(Action::Accept);
-            }
-        } else if (select_key("online.name")) {
-            g_menu.handle(Action::Accept);
-        }
-        break;
-    case Action::Close:
-        if (online::running()) {
-            online::leave();
-        } else if (g_join_page) {
-            g_join_page = false;
-        } else {
-            g_menu.set_open(false);
-        }
-        break;
-    default:
-        break;
-    }
-}
-
-bool all_ready() {
-    std::vector<presence::Peer> peers = online::peers();
-    return std::all_of(peers.begin(), peers.end(), [](const presence::Peer& peer) { return peer.pose.ready || peer.hosting; });
-}
-
-void lobby_action(Action action) {
-    bool hosting = lobby_hosting();
-    switch (action) {
-    case Action::Previous:
-    case Action::Next:
-        if (hosting || !g_ready) {
-            pick_hero(action == Action::Previous ? -1 : 1);
-        }
-        break;
-    case Action::Accept:
-        if (!hosting) {
-            g_ready = !g_ready;
-            online::set_lobby(g_ready, false);
-        } else if (all_ready()) {
-            log::write("online", "the host starts the synced co-op adventure");
-            online::set_lobby(true, true);
-            g_launch = true;
-            g_menu.set_open(false);
-        }
-        break;
-    case Action::Close:
-        online::leave();
-        g_ready = false;
-        online::set_lobby(false, false);
-        break;
-    default:
-        break;
-    }
-}
-
 void sync(void*) {
-    if (lobby_active()) {
-        show_overlay(lobby_image());
-        if (!g_shown) {
-            g_shown = true;
-            input::set_blocked(true);
-        }
-    } else if (home_active()) {
-        show_overlay(home_image());
-        if (!g_shown) {
-            g_shown = true;
-            input::set_blocked(true);
-        }
-    } else if (g_menu.open()) {
+    if (g_menu.open()) {
         show_overlay(render(g_menu, client_height()));
         if (!g_shown) {
             g_shown = true;
@@ -371,16 +82,6 @@ void sync(void*) {
 }
 
 std::string act(void* window, Action action) {
-    if (lobby_active()) {
-        lobby_action(action);
-        sync(window);
-        return "";
-    }
-    if (home_active()) {
-        home_action(action);
-        sync(window);
-        return "";
-    }
     std::string changed = g_menu.handle(action);
     g_pad_capture_armed = false;
     sync(window);
@@ -453,18 +154,6 @@ void set_title_screen(bool on) {
 
 bool title_screen() {
     return g_title_screen;
-}
-
-bool take_launch() {
-    std::vector<presence::Peer> peers = online::peers();
-    if (g_ready && online::state() == online::State::Joined && std::any_of(peers.begin(), peers.end(), [](const presence::Peer& peer) { return peer.hosting && peer.pose.launch; })) {
-        log::write("online", "the host started the synced co-op adventure");
-        g_ready = false;
-        g_launch = true;
-        g_menu.set_open(false);
-        sync(nullptr);
-    }
-    return g_launch.exchange(false);
 }
 
 std::atomic<bool> g_coop_asked{false};
@@ -542,10 +231,6 @@ std::string menu_wheel(void* window, int delta) {
 std::string menu_click(void* window, int x, int y, bool right) {
     if (!g_menu.open()) {
         return "";
-    }
-    if (lobby_active() || home_active()) {
-        // shortcut: the co-op screens take no mouse clicks besides right click to go back; add click targets later.
-        return right ? act(window, Action::Close) : "";
     }
     if (g_menu.capturing() && g_menu.capture_kind() == Kind::Key) {
         return capture(window, right ? "MouseRight" : "MouseLeft");
@@ -647,15 +332,6 @@ std::string poll_gamepads(void* window) {
     if (g_menu.open() && online::version() != online_shown) {
         online_shown = online::version();
         sync(window);
-    }
-    static int64_t lobby_drawn = 0;
-    int64_t clock = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
-    if (sync_page() && (online::state() == online::State::Hosting || online::state() == online::State::Joined)) {
-        pick_hero(0);
-        if (lobby_active() && clock - lobby_drawn > 250) {
-            lobby_drawn = clock;
-            sync(window);
-        }
     }
     hd_textures::Progress job = hd_textures::progress();
     if (g_menu.open() && (job.version != shown.version || job.seconds_left / 60 != shown.seconds_left / 60)) {

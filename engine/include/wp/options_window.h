@@ -12,7 +12,6 @@ void toggle_menu(void* window);
 void set_title_screen(bool on);
 bool title_screen();
 bool open_online_from_title(void* window);
-bool take_launch();
 std::string menu_key(void* window, unsigned key, bool repeat);
 std::string menu_wheel(void* window, int delta);
 std::string menu_click(void* window, int x, int y, bool right);

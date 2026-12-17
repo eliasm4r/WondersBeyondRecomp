@@ -585,10 +585,11 @@ void coop_menu_frame(bool title) {
         input::set_injected_buttons(menu_on() && cursor != 0 && since % 30 < 4 ? kUp : menu_on() && cursor == 0 && since % 30 >= 15 && since % 30 < 19 ? kTwo : 0);
         return;
     }
+    if (list_on() && g_frame - g_step_from > 30) {
+        finish();
+        return;
+    }
     if (!menu_on()) {
-        if (g_frame - g_step_from > 30 && list_on()) {
-            finish();
-        }
         return;
     }
     if (!g_page) {
@@ -645,7 +646,8 @@ void coop_menu_layout(Cpu& c) {
     }
     if (name == "MnStStartSave" && (state & 0x04) != 0) {
         g_list_step = g_frame;
-    } else if (name == "MnStStartPlay" && (state & 0xff) != 8 && (state & 0xff) != 0) {
+    }
+    if (name == "MnStStartPlay" && (state & 0xff) != 8 && (state & 0xff) != 0) {
         if (g_menu_layout != layout) {
             g_page = 0;
         }
