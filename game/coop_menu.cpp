@@ -260,6 +260,7 @@ constexpr size_t kCodeLimit = 21;
 Step g_step = Step::Off;
 uint64_t g_frame = 0;
 uint64_t g_list_step = 0;
+bool g_host_found = false;
 uint64_t g_step_from = 0;
 uint32_t g_menu_layout = 0;
 uint32_t g_menu_state = 0;
@@ -313,14 +314,26 @@ std::string players_text() {
     return with("coop.players", std::to_string(peers.size() + 1) + "/4 : " + names);
 }
 
+bool host_seen() {
+    std::vector<presence::Peer> peers = online::peers();
+    return std::any_of(peers.begin(), peers.end(), [](const presence::Peer& peer) { return peer.hosting; });
+}
+
 std::array<std::string, 3> wanted_labels() {
     online::State state = online::state();
     bool hosting = state == online::State::Hosting;
     bool room = hosting || state == online::State::Joined;
     std::string name = settings::text("online.name", nullptr);
     std::array<std::string, 3> labels;
+    if (room && !hosting && !host_seen()) {
+        labels[0] = with("coop.code", settings::text("online.address", nullptr));
+        labels[1] = game_label("coop.searching");
+        labels[2] = with("coop.name", name);
+        return labels;
+    }
     if (room) {
-        labels[0] = g_frame < g_flash_until ? g_flash : with("coop.room", online::room_code().empty() ? online::local_address() : online::room_code());
+        std::string code = hosting ? online::room_code() : settings::text("online.address", nullptr);
+        labels[0] = g_frame < g_flash_until ? g_flash : with("coop.room", code.empty() ? online::local_address() : code);
         labels[1] = players_text();
         labels[2] = game_label(hosting ? "coop.choose" : "coop.wait_host");
         return labels;
@@ -464,6 +477,7 @@ void typing(uint32_t pressed) {
             online::set_synced(true);
             online::join(text, settings::text("online.name", nullptr));
             log::write("coop", "joining a room");
+            g_host_found = false;
         }
     }
 }
@@ -607,9 +621,11 @@ void coop_menu_frame(bool title) {
     }
     online::State state = online::state();
     if (state == online::State::Failed && g_typing_row >= 0 && g_typing_row != 2) {
-        flash(options::online_status_line());
+        flash(g_typing_row == 1 && !g_host_found ? game_label("coop.no_host") : options::online_status_line());
         online::leave();
-        g_typing_row = -1;
+    }
+    if (state == online::State::Joined && host_seen()) {
+        g_host_found = true;
     }
     if (state == online::State::Joined) {
         for (const presence::Peer& peer : online::peers()) {
