@@ -659,6 +659,12 @@ void coop_menu_frame(bool title) {
         g_typing_row = -1;
         return;
     }
+    static bool auto_joined = false;
+    if (std::getenv("WP_COOP_JOIN") && !auto_joined && !room) {
+        auto_joined = true;
+        confirm(1);
+        return;
+    }
     if ((pressed & kConfirm) && g_page) {
         confirm(static_cast<int>(rd32(g_page + kPageCursor)));
     }
