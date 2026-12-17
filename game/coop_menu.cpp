@@ -476,7 +476,7 @@ bool coop_menu_active() {
 
 uint32_t coop_menu_mask() {
     if (g_step == Step::Off) {
-        return coop_lobby_waiting() ? 0xFFFFFFFFu : 0;
+        return coop_lobby_waiting() ? 0xFFFFFFFFu : g_seat_ids.empty() ? 0 : kBack;
     }
     if (g_step == Step::Opening || g_step == Step::Launching) {
         return 0xFFFFFFFFu;
@@ -529,7 +529,7 @@ void coop_lobby_frame() {
         g_lobby_started = true;
         log::write("coop", "every player is at the Pokémon choice");
     }
-    online::set_buttons(waiting ? 0 : input::held(0));
+    online::set_buttons(waiting ? 0 : input::held(0) & ~kBack);
     for (uint32_t seat = 0; seat < g_seat_ids.size(); seat++) {
         if (seat == g_own_seat) {
             continue;
@@ -540,7 +540,7 @@ void coop_lobby_frame() {
                 buttons = peer.pose.buttons;
             }
         }
-        input::set_seat_buttons(seat, waiting ? 0 : buttons);
+        input::set_seat_buttons(seat, waiting ? 0 : buttons & ~kBack);
     }
 }
 
