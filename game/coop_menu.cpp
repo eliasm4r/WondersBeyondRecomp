@@ -272,6 +272,8 @@ std::array<std::string, 3> g_drawn;
 std::vector<uint32_t> g_seat_ids;
 uint32_t g_own_seat = 0;
 bool g_lobby_started = false;
+std::array<uint64_t, 4> g_absent_frames{};
+constexpr uint64_t kAbsentFrames = 180;
 std::string g_flash;
 uint64_t g_flash_until = 0;
 
@@ -432,6 +434,7 @@ void take_seats() {
     }
     g_own_seat = static_cast<uint32_t>(std::find(g_seat_ids.begin(), g_seat_ids.end(), own) - g_seat_ids.begin());
     g_lobby_started = false;
+    g_absent_frames = {};
     input::set_seats(0, static_cast<uint32_t>(g_seat_ids.size()));
     log::write("coop", "seat %u of %u in the Pokémon choice", g_own_seat + 1, static_cast<unsigned>(g_seat_ids.size()));
 }
@@ -547,7 +550,7 @@ void coop_lobby_done() {
 }
 
 bool coop_lobby_waiting() {
-    if (g_seat_ids.empty()) {
+    if (g_seat_ids.empty() || g_lobby_started) {
         return false;
     }
     std::vector<presence::Peer> peers = online::peers();
@@ -576,10 +579,20 @@ void coop_lobby_frame() {
             continue;
         }
         uint32_t buttons = 0;
+        bool present = false;
         for (const presence::Peer& peer : peers) {
-            if (peer.id == g_seat_ids[seat] && peer.pose.ready && !peer.pose.launch) {
-                buttons = peer.pose.buttons;
+            if (peer.id == g_seat_ids[seat]) {
+                present = true;
+                buttons = peer.pose.ready && !peer.pose.launch ? peer.pose.buttons : 0;
             }
+        }
+        g_absent_frames[seat] = present || waiting ? 0 : g_absent_frames[seat] + 1;
+        if (g_absent_frames[seat] == kAbsentFrames) {
+            log::write("coop", "player %u left the Pokémon choice, the others choose for that seat", seat + 1);
+        }
+        if (g_absent_frames[seat] >= kAbsentFrames) {
+            uint32_t phase = static_cast<uint32_t>(g_absent_frames[seat] / 20 % 4);
+            buttons = phase == 0 ? kTwo : phase == 2 ? (seat == 0 ? kPickLeft : kPickRight) : 0;
         }
         input::set_seat_buttons(seat, waiting ? 0 : buttons & ~kBack);
     }
