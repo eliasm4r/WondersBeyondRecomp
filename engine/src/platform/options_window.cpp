@@ -188,6 +188,127 @@ Image lobby_image() {
     return coop_sign::render_lobby(width, height, lobby);
 }
 
+int g_home_item = 0;
+bool g_join_page = false;
+
+bool home_active() {
+    return g_menu.open() && sync_page() && !lobby_active();
+}
+
+bool select_key(const char* key) {
+    std::vector<Row> rows = g_menu.rows();
+    auto found = std::find_if(rows.begin(), rows.end(), [&](const Row& row) { return row.key == key; });
+    if (found == rows.end()) {
+        return false;
+    }
+    g_menu.select(static_cast<size_t>(found - rows.begin()));
+    return true;
+}
+
+std::string row_value(const char* key) {
+    for (const Row& row : g_menu.rows()) {
+        if (row.key == key) {
+            return row.value;
+        }
+    }
+    return "";
+}
+
+std::string without_cursor(std::string text) {
+    if (!text.empty() && text.back() == '_') {
+        text.pop_back();
+    }
+    return text;
+}
+
+Image home_image() {
+    int width = 0;
+    int height = 0;
+    if (!video::client_size(width, height)) {
+        return {};
+    }
+    coop_sign::Home home;
+    home.title = ui::label(g_join_page ? "home.join" : "title.coop");
+    home.join = g_join_page;
+    home.selected = g_home_item;
+    home.items[0][0] = ui::label("home.create");
+    home.items[0][1] = ui::label("home.create_sub");
+    home.items[1][0] = ui::label("home.join");
+    home.items[1][1] = ui::label("home.join_sub");
+    home.name_label = ui::label("home.name");
+    home.editing_name = name_field_open();
+    home.name = home.editing_name ? row_value("online.name") : settings::text("online.name", nullptr);
+    home.modify = ui::label("home.modify");
+    home.code_label = ui::label("home.code");
+    std::string typed = text_field_open() && !name_field_open() ? without_cursor(row_value("online.address")) : settings::text("online.address", nullptr);
+    home.code = online::clean_code(typed).size() == online::kCodeLength || typed.find('.') == std::string::npos ? online::clean_code(typed) : typed;
+    home.join_button = ui::label("home.join_button");
+    home.hint = ui::label("home.paste");
+    online::State state = online::state();
+    home.status = state == online::State::Connecting || state == online::State::Failed ? row_value("online.status") : "";
+    bool pad = gamepad::pad_last();
+    home.keys = {{pad ? "A" : "Enter", ui::label(g_join_page ? "home.join_button" : "home.ok")}, {pad ? "B" : "Esc", ui::label("home.back")}};
+    return coop_sign::render_home(width, height, home);
+}
+
+void home_action(Action action) {
+    if (text_field_open()) {
+        bool confirm = (action == Action::Accept && !gamepad::pad_last()) || action == Action::Up || action == Action::Down;
+        if (!confirm) {
+            g_menu.handle(action);
+        } else if (name_field_open()) {
+            g_menu.handle(Action::Down);
+        } else {
+            g_menu.handle(Action::Down);
+            if (!settings::text("online.address", nullptr).empty() && select_key("online.join")) {
+                g_menu.handle(Action::Accept);
+            }
+        }
+        if (!text_field_open() && action == Action::Close) {
+            g_join_page = false;
+        }
+        return;
+    }
+    switch (action) {
+    case Action::Up:
+        g_home_item = g_join_page ? g_home_item : (g_home_item + 2) % 3;
+        break;
+    case Action::Down:
+        g_home_item = g_join_page ? g_home_item : (g_home_item + 1) % 3;
+        break;
+    case Action::Accept:
+        if (g_join_page) {
+            if (select_key("online.join")) {
+                g_menu.handle(Action::Accept);
+            }
+        } else if (g_home_item == 0) {
+            if (select_key("online.host")) {
+                g_menu.handle(Action::Accept);
+            }
+        } else if (g_home_item == 1) {
+            g_join_page = true;
+            settings::store("online.address", "");
+            if (select_key("online.address")) {
+                g_menu.handle(Action::Accept);
+            }
+        } else if (select_key("online.name")) {
+            g_menu.handle(Action::Accept);
+        }
+        break;
+    case Action::Close:
+        if (online::running()) {
+            online::leave();
+        } else if (g_join_page) {
+            g_join_page = false;
+        } else {
+            g_menu.set_open(false);
+        }
+        break;
+    default:
+        break;
+    }
+}
+
 bool all_ready() {
     std::vector<presence::Peer> peers = online::peers();
     return std::all_of(peers.begin(), peers.end(), [](const presence::Peer& peer) { return peer.pose.ready || peer.hosting; });
@@ -230,6 +351,12 @@ void sync(void*) {
             g_shown = true;
             input::set_blocked(true);
         }
+    } else if (home_active()) {
+        show_overlay(home_image());
+        if (!g_shown) {
+            g_shown = true;
+            input::set_blocked(true);
+        }
     } else if (g_menu.open()) {
         show_overlay(render(g_menu, client_height()));
         if (!g_shown) {
@@ -246,6 +373,11 @@ void sync(void*) {
 std::string act(void* window, Action action) {
     if (lobby_active()) {
         lobby_action(action);
+        sync(window);
+        return "";
+    }
+    if (home_active()) {
+        home_action(action);
         sync(window);
         return "";
     }
@@ -341,6 +473,8 @@ bool open_online_from_title(void* window) {
     }
     g_menu.set_open(true);
     set_sync_page(true);
+    g_home_item = 0;
+    g_join_page = false;
     g_menu.select_tab(tab_of("tab.online"));
     sync(window);
     return true;
@@ -408,8 +542,8 @@ std::string menu_click(void* window, int x, int y, bool right) {
     if (!g_menu.open()) {
         return "";
     }
-    if (lobby_active()) {
-        // shortcut: the lobby takes no mouse clicks besides right click to leave; add click targets on the cards and button later.
+    if (lobby_active() || home_active()) {
+        // shortcut: the co-op screens take no mouse clicks besides right click to go back; add click targets later.
         return right ? act(window, Action::Close) : "";
     }
     if (g_menu.capturing() && g_menu.capture_kind() == Kind::Key) {

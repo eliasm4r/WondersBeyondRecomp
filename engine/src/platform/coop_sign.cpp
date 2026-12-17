@@ -447,4 +447,128 @@ options::Image render_lobby(int width, int height, const Lobby& lobby) {
     return image;
 }
 
+namespace {
+
+void legend(canvas::Canvas& canvas, float u, float by, const std::vector<std::pair<std::string, std::string>>& keys) {
+    canvas::Face key = canvas::make_face(canvas::FontId::Heavy, static_cast<int>(22 * u));
+    float kx = 60 * u;
+    for (const auto& [glyph, text] : keys) {
+        float gw = std::max(34 * u, canvas::text_width(key, glyph) + 16 * u);
+        rounded(canvas, kx, by - 17 * u, kx + gw, by + 17 * u, 17 * u, kOutline);
+        rounded(canvas, kx + 2 * u, by - 15 * u, kx + gw - 2 * u, by + 15 * u, 15 * u, 0xFF3C4048);
+        canvas.text(key, kWhite, glyph, static_cast<int>(kx), static_cast<int>(by - 17 * u), static_cast<int>(kx + gw), static_cast<int>(by + 17 * u), canvas::Align::Center, false);
+        kx += gw + 8 * u;
+        float tw = canvas::text_width(key, text);
+        outlined(canvas, canvas::FontId::Heavy, 22 * u, text, kx, by - 17 * u, kx + tw + 4 * u, by + 17 * u, kWhite, kOutline, 1.5f * u);
+        kx += tw + 34 * u;
+    }
+}
+
+void plate(canvas::Canvas& canvas, float u, float x, float y, float w, float h, bool on, const std::string& number, const std::string& line, const std::string& sub) {
+    if (on) {
+        float spread = 10 * u;
+        fill_cover(canvas, x - spread, y - spread, x + w + spread, y + h + spread, 0xFFFFE63C, [=](float qx, float qy) {
+            return std::clamp(1.0f - rounded_distance(qx, qy, x, y, x + w, y + h, 12 * u) / spread, 0.0f, 1.0f);
+        });
+    }
+    if (const Picture* back = find(on ? kOrange : kGreen)) {
+        draw(canvas, back, 0, 0, static_cast<float>(back->width), static_cast<float>(back->height), x, y, w, h);
+    } else {
+        rounded(canvas, x, y, x + w, y + h, 12 * u, on ? 0xFFF08214 : 0xFF46A046);
+    }
+    rounded(canvas, x + 70 * u, y + 10 * u, x + w - 14 * u, y + h - 10 * u, 8 * u, 0xF0FFFFFF);
+    outlined(canvas, canvas::FontId::Heavy, 54 * u, number, x + 8 * u, y, x + 66 * u, y + h, on ? 0xFFF06414 : 0xFF3CA03C, kWhite, 3 * u);
+    if (sub.empty()) {
+        outlined(canvas, canvas::FontId::Heavy, 30 * u, line, x + 76 * u, y + 10 * u, x + w - 20 * u, y + h - 10 * u, 0xFF4A3420, 0x00000000, 0.0f);
+    } else {
+        outlined(canvas, canvas::FontId::Heavy, 30 * u, line, x + 76 * u, y + 12 * u, x + w - 20 * u, y + h * 0.6f, 0xFF4A3420, 0x00000000, 0.0f);
+        outlined(canvas, canvas::FontId::Heavy, 17 * u, sub, x + 76 * u, y + h * 0.58f, x + w - 20 * u, y + h - 12 * u, 0xFF8C6E50, 0x00000000, 0.0f);
+    }
+}
+
+}
+
+options::Image render_home(int width, int height, const Home& home) {
+    std::call_once(g_loaded, load);
+    options::Image image;
+    if (width <= 0 || height <= 0 || !canvas::font_ok(canvas::FontId::Heavy)) {
+        return image;
+    }
+    canvas::Canvas canvas;
+    canvas.width = width;
+    canvas.height = height;
+    canvas.pixels.assign(static_cast<size_t>(width) * height, 0);
+    float u = std::min(static_cast<float>(height) / 720.0f, static_cast<float>(width) / 1280.0f);
+    float cx = static_cast<float>(width) / 2;
+    canvas.fill(0, 0, width, height, 0xC80D1B3E);
+    float bw = 1000 * u;
+    float bh = 623 * u;
+    float bx = cx - bw / 2;
+    float by = 30 * u;
+    if (const Picture* board = find(kBoard)) {
+        draw(canvas, board, 0, 0, static_cast<float>(board->width), static_cast<float>(board->height), bx, by, bw, bh);
+    } else {
+        rounded(canvas, bx + 150 * u, by + 100 * u, bx + bw - 150 * u, by + bh - 60 * u, 30 * u, 0xFFF2E3C4);
+    }
+    float rx = cx - 280 * u;
+    if (const Picture* ribbon = find(kRibbon)) {
+        draw(canvas, ribbon, 0, 0, static_cast<float>(ribbon->width), static_cast<float>(ribbon->height), rx, 112 * u, 560 * u, 80 * u);
+    }
+    outlined(canvas, canvas::FontId::Heavy, 36 * u, home.title, rx + 60 * u, 118 * u, rx + 500 * u, 182 * u, kWhite, 0xFF0A328C, 2.5f * u);
+    float pw = 450 * u;
+    float px = cx - pw / 2;
+    if (!home.join) {
+        for (int i = 0; i < 2; i++) {
+            plate(canvas, u, px, (215 + i * 128) * u, pw, 96 * u, home.selected == i, std::to_string(i + 1), home.items[i][0], home.items[i][1]);
+        }
+        float nx = cx - 170 * u;
+        float ny = 470 * u;
+        bool on = home.selected == 2;
+        rounded(canvas, nx - 3 * u, ny - 3 * u, nx + 343 * u, ny + 63 * u, 14 * u, on ? 0xFFFFC814 : 0xFF96602C);
+        rounded(canvas, nx, ny, nx + 340 * u, ny + 60 * u, 12 * u, 0xFFFFF8EA);
+        canvas::Face small = canvas::make_face(canvas::FontId::Heavy, static_cast<int>(22 * u));
+        canvas::Face big = canvas::make_face(canvas::FontId::Heavy, static_cast<int>(30 * u));
+        canvas.text(small, 0xFF8C6E50, home.name_label, static_cast<int>(nx + 18 * u), static_cast<int>(ny), static_cast<int>(nx + 120 * u), static_cast<int>(ny + 60 * u), canvas::Align::Left, false);
+        float lw = canvas::text_width(small, home.name_label);
+        canvas.text(big, 0xFF4A3420, home.name, static_cast<int>(nx + 30 * u + lw), static_cast<int>(ny), static_cast<int>(nx + 250 * u), static_cast<int>(ny + 60 * u), canvas::Align::Left, true);
+        if (!home.editing_name) {
+            canvas.text(small, 0xFFF06414, home.modify, static_cast<int>(nx + 230 * u), static_cast<int>(ny), static_cast<int>(nx + 328 * u), static_cast<int>(ny + 60 * u), canvas::Align::Right, false);
+        }
+        outlined(canvas, canvas::FontId::Heavy, 20 * u, home.status, cx - 300 * u, 545 * u, cx + 300 * u, 575 * u, 0xFF4A3420, 0x00000000, 0.0f);
+    } else {
+        outlined(canvas, canvas::FontId::Heavy, 26 * u, home.code_label, cx - 300 * u, 205 * u, cx + 300 * u, 250 * u, 0xFF6E4A28, 0x00000000, 0.0f);
+        bool boxes = home.code.size() <= 6 && home.code.find('.') == std::string::npos;
+        if (boxes) {
+            float s = 62 * u;
+            float g = 14 * u;
+            float total = 6 * s + 5 * g + 30 * u;
+            float x = cx - total / 2;
+            for (size_t i = 0; i < 6; i++) {
+                float qx = x + static_cast<float>(i) * (s + g) + (i >= 3 ? 30 * u : 0);
+                bool next = i == home.code.size();
+                rounded(canvas, qx - 3 * u, 262 * u - 3 * u, qx + s + 3 * u, 262 * u + 82 * u + 3 * u, 12 * u, next ? 0xFFF06414 : 0xFFC88C46);
+                rounded(canvas, qx, 262 * u, qx + s, 262 * u + 82 * u, 10 * u, 0xFFFFFCF2);
+                if (i < home.code.size()) {
+                    outlined(canvas, canvas::FontId::Heavy, 52 * u, std::string(1, home.code[i]), qx, 262 * u, qx + s, 344 * u, 0xFF4A3420, 0x00000000, 0.0f);
+                }
+            }
+            canvas.fill(static_cast<int>(x + 3 * (s + g) + 4 * u), static_cast<int>(300 * u), static_cast<int>(x + 3 * (s + g) + 18 * u), static_cast<int>(305 * u), 0xFFC88C46);
+        } else {
+            rounded(canvas, cx - 250 * u, 262 * u, cx + 250 * u, 344 * u, 12 * u, 0xFFFFFCF2);
+            outlined(canvas, canvas::FontId::Heavy, 40 * u, home.code, cx - 240 * u, 262 * u, cx + 240 * u, 344 * u, 0xFF4A3420, 0x00000000, 0.0f);
+        }
+        float jw = 290 * u;
+        if (const Picture* button = find(kOrange)) {
+            draw(canvas, button, 0, 0, static_cast<float>(button->width), static_cast<float>(button->height), cx - jw / 2, 385 * u, jw, 70 * u);
+        }
+        outlined(canvas, canvas::FontId::Heavy, 32 * u, home.join_button, cx - jw / 2 + 20 * u, 385 * u, cx + jw / 2 - 20 * u, 455 * u, kWhite, 0xFF964600, 2 * u);
+        outlined(canvas, canvas::FontId::Heavy, 20 * u, home.status.empty() ? home.hint : home.status, cx - 300 * u, 468 * u, cx + 300 * u, 500 * u, 0xFF6E4A28, 0x00000000, 0.0f);
+    }
+    legend(canvas, u, static_cast<float>(height) - 34 * u, home.keys);
+    image.width = static_cast<uint32_t>(width);
+    image.height = static_cast<uint32_t>(height);
+    image.pixels = std::move(canvas.pixels);
+    return image;
+}
+
 }
