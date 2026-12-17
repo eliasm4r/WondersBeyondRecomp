@@ -538,6 +538,10 @@ uint32_t coop_lobby_seat() {
     return g_own_seat;
 }
 
+uint32_t coop_lobby_seat_id(uint32_t seat) {
+    return seat < g_seat_ids.size() ? g_seat_ids[seat] : 0;
+}
+
 void coop_lobby_done() {
     if (!g_seat_ids.empty()) {
         log::write("coop", "Pokémon chosen, the adventure starts");

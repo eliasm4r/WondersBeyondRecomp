@@ -15,6 +15,7 @@ bool coop_menu_active();
 uint32_t coop_menu_mask();
 uint32_t coop_lobby_players();
 uint32_t coop_lobby_seat();
+uint32_t coop_lobby_seat_id(uint32_t seat);
 void coop_lobby_frame();
 void coop_lobby_done();
 bool coop_lobby_waiting();

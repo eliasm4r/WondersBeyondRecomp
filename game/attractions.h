@@ -18,6 +18,8 @@ void dance_judge(Cpu& c, HleFunction original);
 void bash_step(Cpu& c, HleFunction original);
 void flight_score(Cpu& c, HleFunction original);
 void cake_score(Cpu& c, HleFunction original);
+void kpad_read(Cpu& c, HleFunction original);
+void rand_hook(Cpu& c, HleFunction original);
 bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 void layout_draw(Cpu& c, HleFunction original);
 bool coop_waiting();

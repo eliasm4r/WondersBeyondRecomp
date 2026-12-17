@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -17,6 +18,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -548,7 +550,7 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
             settings::store("online.hero", kHeroSettings[hero]);
             log::write("online", "chose %s in the Pokémon choice", kHeroSettings[hero]);
         }
-        g_lobby_to_park = true;
+        g_lobby_to_park = !std::getenv("WP_ONLINE_ATTRACTION");
     }
     if (g_choosing_hero && g_scene == kSceneLobby && guest_text_is(c.r[4], "PlayerId") && c.r[5] < std::size(kHeroSettings)) {
         settings::store("online.hero", kHeroSettings[c.r[5]]);
@@ -627,7 +629,204 @@ void layout_draw(Cpu& c, HleFunction original) {
     }
 }
 
+namespace {
+
+constexpr uint32_t kInputDelay = 6;
+constexpr uint32_t kRandState = 0x804b0d40;
+constexpr uint32_t kCakeReadyRand = 0x8018fd58;
+constexpr uint32_t kInputManager = 0x800725b0;
+constexpr uint32_t kQueuedPolls = 0x26fc;
+constexpr uint8_t kIdleSample[0xf0] = {
+    0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xbf, 0x80, 0, 0, 0, 0, 0, 0, 0x3f, 0x80, 0, 0, 0, 0, 0, 0,
+    0x3e, 0x9d, 0xf4, 0x5d, 0xbe, 0x4c, 0x17, 0x46, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0xbd, 0xb2, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02};
+constexpr uint16_t kPointerValid = 0x8000;
+constexpr float kPointerScale = 16384.0f;
+constexpr uint32_t kSampleBytes = 0xf0;
+constexpr uint32_t kSamplePointer = 0x20;
+constexpr uint32_t kSampleVector = 0x28;
+constexpr uint32_t kSampleSpeed = 0x30;
+constexpr uint32_t kSampleValid = 0x5e;
+bool g_lockstep = false;
+bool g_lock_armed = false;
+int64_t g_lock_frame = 0;
+int64_t g_lock_poll = 0;
+std::map<int64_t, presence::Input> g_own_inputs;
+presence::Input g_own_last;
+std::array<uint32_t, 4> g_lock_previous{};
+std::array<std::pair<float, float>, 4> g_lock_pointer{};
+std::array<bool, 4> g_lock_gone{};
+
+float guest_float(uint32_t address) {
+    return std::bit_cast<float>(rd32(address));
+}
+
+void put_float(uint32_t address, float value) {
+    wr32(address, std::bit_cast<uint32_t>(value));
+}
+
+bool lockstep_wanted() {
+    return g_scene == kSceneAttraction && coop_lobby_players() > 1 && std::getenv("WP_ONLINE_ATTRACTION");
+}
+
+bool lockstep_on() {
+    return g_lockstep && lockstep_wanted();
+}
+
+uint32_t queued_polls(Cpu& c) {
+    uint32_t saved = c.r[3];
+    call(c, kInputManager);
+    uint32_t manager = c.r[3];
+    c.r[3] = saved;
+    uint32_t count = 0;
+    for (uint32_t node = manager ? rd32(manager + kQueuedPolls) : 0; node != 0 && count < 64; node = rd32(node)) {
+        count++;
+    }
+    return count;
+}
+
+void lockstep_frame(Cpu& c) {
+    if (g_scene != kSceneAttraction) {
+        g_lock_armed = false;
+    }
+    bool on = lockstep_wanted() && g_lock_armed;
+    if (on && !g_lockstep) {
+        g_lockstep = true;
+        g_lock_frame = 0;
+        g_lock_poll = queued_polls(c);
+        g_own_inputs.clear();
+        g_own_last = {};
+        g_lock_previous = {};
+        g_lock_pointer = {};
+        g_lock_gone = {};
+        online::set_input(0, {});
+        log::write("coop", "attraction in lockstep for %u players, input delay %u frames", coop_lobby_players(), kInputDelay);
+    } else if (!on && g_lockstep) {
+        g_lockstep = false;
+        g_lock_previous = {};
+        g_lock_pointer = {};
+        log::write("coop", "attraction lockstep over after %lld frames", static_cast<long long>(g_lock_frame));
+    }
+    if (!g_lockstep) {
+        return;
+    }
+    g_lock_frame++;
+    if (g_lock_frame % 600 == 0) {
+        log::write("coop", "lockstep frame %lld rand %08x", static_cast<long long>(g_lock_frame), rd32(kRandState));
+    }
+}
+
+void note_own_input(uint32_t buffer, uint32_t count) {
+    if (count > 0) {
+        presence::Input input;
+        input.buttons = static_cast<uint16_t>(rd32(buffer) & ~kPointerValid);
+        if (static_cast<int8_t>(rd8(buffer + kSampleValid)) > 0) {
+            input.buttons |= kPointerValid;
+            input.x = static_cast<int16_t>(std::clamp(guest_float(buffer + kSamplePointer) * kPointerScale, -32767.0f, 32767.0f));
+            input.y = static_cast<int16_t>(std::clamp(guest_float(buffer + kSamplePointer + 4) * kPointerScale, -32767.0f, 32767.0f));
+        }
+        g_own_last = input;
+    }
+    int64_t target = g_lock_poll + kInputDelay;
+    if (g_own_inputs.count(target) == 0) {
+        g_own_inputs[target] = g_own_last;
+        g_own_inputs.erase(g_own_inputs.begin(), g_own_inputs.lower_bound(g_lock_poll - 2));
+        online::set_input(static_cast<uint32_t>(target), g_own_last);
+    }
+}
+
+presence::Input lockstep_input(uint32_t seat, int64_t poll) {
+    if (poll <= static_cast<int64_t>(kInputDelay)) {
+        return {};
+    }
+    if (seat == coop_lobby_seat()) {
+        auto found = g_own_inputs.find(poll);
+        return found == g_own_inputs.end() ? presence::Input{} : found->second;
+    }
+    if (g_lock_gone[seat]) {
+        return {};
+    }
+    presence::Input input;
+    auto start = std::chrono::steady_clock::now();
+    while (!online::peer_input(coop_lobby_seat_id(seat), static_cast<uint32_t>(poll), input)) {
+        if (std::chrono::steady_clock::now() - start > std::chrono::seconds(10)) {
+            log::write("coop", "player %u sent nothing for 10 s, playing on without", seat + 1);
+            g_lock_gone[seat] = true;
+            return {};
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count();
+    if (waited > 50) {
+        log::write("coop", "waited %lld ms for player %u at read %lld", static_cast<long long>(waited), seat + 1, static_cast<long long>(poll));
+    }
+    return input;
+}
+
+void write_sample(uint32_t buffer, uint32_t seat, const presence::Input& input) {
+    uint32_t held = input.buttons & ~kPointerValid;
+    uint32_t previous = g_lock_previous[seat];
+    g_lock_previous[seat] = held;
+    for (uint32_t i = 0; i < kSampleBytes; i++) {
+        wr8(buffer + i, kIdleSample[i]);
+    }
+    wr32(buffer, held);
+    wr32(buffer + 4, held & ~previous);
+    wr32(buffer + 8, previous & ~held);
+    auto& [px, py] = g_lock_pointer[seat];
+    float x = px;
+    float y = py;
+    if (input.buttons & kPointerValid) {
+        x = static_cast<float>(input.x) / kPointerScale;
+        y = static_cast<float>(input.y) / kPointerScale;
+    }
+    float vx = x - px;
+    float vy = y - py;
+    put_float(buffer + kSamplePointer, x);
+    put_float(buffer + kSamplePointer + 4, y);
+    put_float(buffer + kSampleVector, vx);
+    put_float(buffer + kSampleVector + 4, vy);
+    put_float(buffer + kSampleSpeed, std::sqrt(vx * vx + vy * vy));
+    wr8(buffer + kSampleValid, (input.buttons & kPointerValid) ? 2 : 0);
+    px = x;
+    py = y;
+}
+
+}
+
+void rand_hook(Cpu& c, HleFunction original) {
+    if (c.lr == kCakeReadyRand && !g_lock_armed && lockstep_wanted()) {
+        g_lock_armed = true;
+        wr32(kRandState, coop_lobby_seat_id(0) | 1);
+    }
+    original(c);
+}
+
+void kpad_read(Cpu& c, HleFunction original) {
+    if (!lockstep_wanted() || c.r[3] >= coop_lobby_players()) {
+        original(c);
+        return;
+    }
+    uint32_t channel = c.r[3];
+    uint32_t buffer = c.r[4];
+    original(c);
+    if (!g_lockstep) {
+        write_sample(buffer, channel, {});
+        c.r[3] = 1;
+        return;
+    }
+    if (channel == 0) {
+        g_lock_poll++;
+    }
+    if (channel == coop_lobby_seat()) {
+        note_own_input(buffer, c.r[3]);
+    }
+    write_sample(buffer, channel, lockstep_input(channel, g_lock_poll));
+    c.r[3] = 1;
+}
+
 void scene_manager_run_begin(Cpu& c, HleFunction original) {
+    lockstep_frame(c);
     puppets_scene_change(c);
     if (g_held_for != presence::kNotWaiting) {
         std::string names;

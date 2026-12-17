@@ -72,3 +72,5 @@ address,name
 0x801d37c0,FlightScore
 0x801b1b30,CakeScore
 0x803d7f90,MessageTextByIndex
+0x802eb490,KPADRead
+0x8040645c,Rand

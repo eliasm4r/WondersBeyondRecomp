@@ -1,6 +1,7 @@
 #include "wp/online.h"
 
 #include <algorithm>
+#include <map>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -23,9 +24,29 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr auto kPumpEvery = std::chrono::milliseconds(16);
+constexpr auto kLockstepPumpEvery = std::chrono::milliseconds(1);
 constexpr auto kSendEvery = std::chrono::milliseconds(33);
 std::atomic<uint32_t> g_buttons_held{0};
 std::atomic<uint32_t> g_buttons_pressed{0};
+std::atomic<bool> g_input_sent{true};
+uint32_t g_input_frame = 0;
+std::array<presence::Input, presence::kInputFrames> g_inputs{};
+std::map<uint32_t, std::map<uint32_t, presence::Input>> g_peer_inputs;
+
+void note_inputs(const std::vector<presence::Peer>& seen) {
+    for (const presence::Peer& peer : seen) {
+        if (peer.pose.input_frame == 0) {
+            continue;
+        }
+        std::map<uint32_t, presence::Input>& known = g_peer_inputs[peer.id];
+        for (uint32_t i = 0; i < presence::kInputFrames && i < peer.pose.input_frame; i++) {
+            known[peer.pose.input_frame - i] = peer.pose.inputs[i];
+        }
+        while (!known.empty() && known.begin()->first + 600 < peer.pose.input_frame) {
+            known.erase(known.begin());
+        }
+    }
+}
 constexpr auto kQuietAfter = std::chrono::minutes(10);
 constexpr auto kStunEvery = std::chrono::milliseconds(300);
 constexpr auto kStunPatience = std::chrono::seconds(4);
@@ -269,6 +290,8 @@ void pump_loop(std::shared_ptr<Session> session) {
                 next_progress_chunk(pose);
                 pose.buttons = g_buttons_held | g_buttons_pressed.exchange(0);
             }
+            pose.input_frame = g_input_frame;
+            pose.inputs = g_inputs;
         }
         std::vector<presence::Peer> seen;
         std::string other;
@@ -281,7 +304,7 @@ void pump_loop(std::shared_ptr<Session> session) {
                     session->link.relay_packet(packet.data(), packet.size());
                 }
             }
-            if (now >= next_send) {
+            if (now >= next_send || g_input_sent.exchange(true) == false) {
                 session->link.send(position, now - updated < kQuietAfter ? zone : 0, pose);
                 next_send = now + kSendEvery;
             }
@@ -313,9 +336,10 @@ void pump_loop(std::shared_ptr<Session> session) {
                 log::write("online", "%zu other player(s) connected", seen.size());
                 g_version++;
             }
+            note_inputs(seen);
             g_peers = std::move(seen);
         }
-        std::this_thread::sleep_for(kPumpEvery);
+        std::this_thread::sleep_for(g_input_frame != 0 ? kLockstepPumpEvery : kPumpEvery);
     }
 }
 
@@ -778,6 +802,39 @@ void set_skip(bool skip) {
 
 std::atomic<bool> g_ready{false};
 std::atomic<bool> g_launch{false};
+
+void set_input(uint32_t frame, const presence::Input& input) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (frame == 0) {
+        g_input_frame = 0;
+        g_inputs = {};
+        g_peer_inputs.clear();
+        return;
+    }
+    if (frame <= g_input_frame) {
+        return;
+    }
+    for (uint32_t step = g_input_frame + 1; step <= frame; step++) {
+        std::copy_backward(g_inputs.begin(), g_inputs.end() - 1, g_inputs.end());
+        g_inputs[0] = step == frame ? input : g_inputs[1];
+    }
+    g_input_frame = frame;
+    g_input_sent = false;
+}
+
+bool peer_input(uint32_t id, uint32_t frame, presence::Input& input) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto peer = g_peer_inputs.find(id);
+    if (peer == g_peer_inputs.end()) {
+        return false;
+    }
+    auto found = peer->second.find(frame);
+    if (found == peer->second.end()) {
+        return false;
+    }
+    input = found->second;
+    return true;
+}
 
 void set_buttons(uint32_t held) {
     g_buttons_held = held;

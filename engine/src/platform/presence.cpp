@@ -49,7 +49,9 @@ constexpr size_t kEchoIdAt = kClockAt + 4;
 constexpr size_t kEchoTimeAt = kEchoIdAt + 4;
 constexpr size_t kEchoHoldAt = kEchoTimeAt + 4;
 constexpr size_t kButtonsAt = kEchoHoldAt + 4;
-constexpr size_t kPacketBytes = kButtonsAt + 4;
+constexpr size_t kInputFrameAt = kButtonsAt + 4;
+constexpr size_t kInputsAt = kInputFrameAt + 4;
+constexpr size_t kPacketBytes = kInputsAt + 6 * kInputFrames;
 constexpr uint32_t kFlagHosting = 1;
 constexpr uint32_t kFlagWaiting = 2;
 constexpr uint32_t kFlagProgress = 4;
@@ -145,6 +147,11 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.echo_time = get32(data + kEchoTimeAt);
     peer.echo_hold = get32(data + kEchoHoldAt);
     peer.pose.buttons = get32(data + kButtonsAt);
+    peer.pose.input_frame = get32(data + kInputFrameAt);
+    for (size_t i = 0; i < kInputFrames; i++) {
+        const uint8_t* at = data + kInputsAt + 6 * i;
+        peer.pose.inputs[i] = {static_cast<uint16_t>(at[0] << 8 | at[1]), static_cast<int16_t>(at[2] << 8 | at[3]), static_cast<int16_t>(at[4] << 8 | at[5])};
+    }
     uint32_t count = get32(data + kEventCountAt);
     if (count > kMostEvents || size < kPacketBytes + count * kEventBytes) {
         return false;
@@ -734,6 +741,16 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting != kNotWaiting ? kFlagWaiting | (static_cast<uint32_t>(pose.waiting - 1) & 3) << kWaitingShift : 0) | (progress ? kFlagProgress : 0) | (pose.skip ? kFlagSkip : 0) | (pose.ready ? kFlagReady : 0) | (pose.launch ? kFlagLaunch : 0) | ((pose.color & 0xFF) << kColorShift));
     put32(packet + kClockAt, static_cast<uint32_t>(m_impl->now * 1000.0));
     put32(packet + kButtonsAt, pose.buttons);
+    put32(packet + kInputFrameAt, pose.input_frame);
+    for (size_t i = 0; i < kInputFrames; i++) {
+        uint8_t* at = packet + kInputsAt + 6 * i;
+        const Input& input = pose.inputs[i];
+        for (int k = 0; k < 3; k++) {
+            uint16_t value = static_cast<uint16_t>(k == 0 ? input.buttons : k == 1 ? input.x : input.y);
+            at[2 * k] = static_cast<uint8_t>(value >> 8);
+            at[2 * k + 1] = static_cast<uint8_t>(value);
+        }
+    }
     if (!m_peers.empty()) {
         const Peer& echoed = m_peers[m_impl->echo_next++ % m_peers.size()];
         put32(packet + kEchoIdAt, echoed.id);
