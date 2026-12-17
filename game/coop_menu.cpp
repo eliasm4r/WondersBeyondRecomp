@@ -314,6 +314,21 @@ std::string players_text() {
     return with("coop.players", std::to_string(peers.size() + 1) + "/4 : " + names);
 }
 
+std::string failure_text() {
+    switch (online::problem()) {
+    case online::Problem::NoInternet:
+        return game_label("online.state.no_internet");
+    case online::Problem::Full:
+        return game_label("online.state.full");
+    case online::Problem::Version:
+        return game_label("online.state.version");
+    case online::Problem::Server:
+        return game_label("online.state.failed");
+    default:
+        return game_label(g_typing_row == 1 && !g_host_found ? "coop.no_host" : "online.state.failed");
+    }
+}
+
 bool host_seen() {
     std::vector<presence::Peer> peers = online::peers();
     return std::any_of(peers.begin(), peers.end(), [](const presence::Peer& peer) { return peer.hosting; });
@@ -355,7 +370,7 @@ std::array<std::string, 3> wanted_labels() {
         labels[0] = game_label("coop.pad_keys");
     }
     if (state == online::State::Connecting) {
-        labels[g_typing_row == 1 ? 1 : 0] = options::online_status_line();
+        labels[g_typing_row == 1 ? 1 : 0] = game_label("online.state.connecting");
     } else if (g_frame < g_flash_until) {
         labels[g_typing_row == 1 ? 1 : 0] = g_flash;
     }
@@ -364,7 +379,7 @@ std::array<std::string, 3> wanted_labels() {
 
 void flash(const std::string& text) {
     g_flash = text;
-    g_flash_until = g_frame + 180;
+    g_flash_until = g_frame + 300;
 }
 
 void finish() {
@@ -633,7 +648,7 @@ void coop_menu_frame(bool title) {
     }
     online::State state = online::state();
     if (state == online::State::Failed && g_typing_row >= 0 && g_typing_row != 2) {
-        flash(g_typing_row == 1 && !g_host_found ? game_label("coop.no_host") : options::online_status_line());
+        flash(failure_text());
         online::leave();
     }
     if (state == online::State::Joined && host_seen()) {
