@@ -556,6 +556,9 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
         settings::store("online.hero", kHeroSettings[c.r[5]]);
         log::write("online", "chose %s in the lobby", kHeroSettings[c.r[5]]);
     }
+    if (const char* online = std::getenv("WP_ONLINE_ATTRACTION"); online && std::atoi(online) > 0 && guest_text_is(c.r[4], "AttractionId")) {
+        c.r[5] = static_cast<uint32_t>(std::min(std::atoi(online), 4) - 1);
+    }
     if (guest_text_is(c.r[4], "AttractionId")) {
         int attraction = static_cast<int>(c.r[5]);
         g_attraction = attraction;
@@ -633,7 +636,7 @@ namespace {
 
 constexpr uint32_t kInputDelay = 6;
 constexpr uint32_t kRandState = 0x804b0d40;
-constexpr uint32_t kCakeReadyRand = 0x8018fd58;
+constexpr uint32_t kSceneSetupRand = 0x80133860;
 constexpr uint32_t kInputManager = 0x800725b0;
 constexpr uint32_t kQueuedPolls = 0x26fc;
 constexpr uint8_t kIdleSample[0xf0] = {
@@ -795,7 +798,7 @@ void write_sample(uint32_t buffer, uint32_t seat, const presence::Input& input) 
 }
 
 void rand_hook(Cpu& c, HleFunction original) {
-    if (c.lr == kCakeReadyRand && !g_lock_armed && lockstep_wanted()) {
+    if (c.lr != kSceneSetupRand && !g_lock_armed && lockstep_wanted()) {
         g_lock_armed = true;
         wr32(kRandState, coop_lobby_seat_id(0) | 1);
     }
