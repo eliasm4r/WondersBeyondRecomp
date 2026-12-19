@@ -10,6 +10,14 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.8.1-alpha · 2026-12-19
+
+### Improved
+- **Lighter on the CPU**: the game's sound is now mixed natively on Windows and Linux too, as on Android and macOS, which frees about a tenth of the game thread. Slower PCs keep a steadier frame rate.
+
+### Fixed
+- **Shaking the Wii Remote when the game lags** (Power Bash and the other attractions where you shake): shakes now follow the game's own input reads instead of the real clock, so a slow PC no longer loses shakes and gets lower scores.
+
 ## v0.8.0-alpha · 2026-12-13
 
 ### Added
