@@ -29,6 +29,7 @@
 #include "wp/settings.h"
 #include "wp/touch.h"
 #include "wp/video.h"
+#include "wp/wiimote.h"
 #include "lookup.h"
 
 namespace wp::game {
@@ -431,6 +432,12 @@ void fly(Cpu& c, uint32_t camera, bool start, float mouse_x, float mouse_y, floa
     for (int i = 0; i < 3; i++) {
         target[i] = eye[i] + forward[i];
     }
+}
+
+void kpad_read_counted(Cpu& c, HleFunction original) {
+    uint32_t channel = c.r[3];
+    kpad_read(c, original);
+    wiimote::game_read(channel);
 }
 
 void field_camera(Cpu& c, HleFunction original) {
@@ -1077,7 +1084,7 @@ HookFunction hook(const char* name) {
                    {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"SceneManagerRunBegin", scene_manager_run_begin},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
-                   {"DanceJudge", dance_judge}, {"BashStep", bash_step}, {"FlightScore", flight_score}, {"CakeScore", cake_score}, {"KPADRead", kpad_read}, {"Rand", rand_hook}, {"MessageTextByIndex", message_text_by_index}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
+                   {"DanceJudge", dance_judge}, {"BashStep", bash_step}, {"FlightScore", flight_score}, {"CakeScore", cake_score}, {"KPADRead", kpad_read_counted}, {"Rand", rand_hook}, {"MessageTextByIndex", message_text_by_index}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage}, {"BattleStep", battle_step},

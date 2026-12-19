@@ -80,11 +80,13 @@ constexpr double kTiltSpeed = 2.0 * kPi;
 constexpr double kShakeFrequency = 6.0;
 constexpr double kShakeTravel = 0.10;
 constexpr double kSwingSeconds = 0.2;
+constexpr double kStepSeconds = 1.0 / 60.0;
+constexpr double kLongestRead = 0.25;
 constexpr double kSwingAcceleration = 2.5;
 constexpr int kAccelMax = 1023;
 constexpr double kAttractionSwing = 2.5;
-constexpr uint32_t kAttractionSwingReports = 6;
-constexpr uint32_t kPressShakeBursts = 4;
+constexpr double kPressShakeBurst = 0.03;
+constexpr double kPressShakeSeconds = kPressShakeBurst * 4;
 constexpr double kFlySteer = kPi / 2.0;
 constexpr double kFlyClimb = 50.0 * kPi / 180.0;
 constexpr double kFlyEase = 0.15;
@@ -121,8 +123,10 @@ struct State {
     FastClock::time_point next_report{};
     double roll = 0.0;
     double pitch = 0.0;
-    double shake_phase = 0.0;
-    double swing_time = kSwingSeconds;
+    double motion_time = 0.0;
+    double shake_start = 0.0;
+    bool shake_held = false;
+    double swing_start = -kSwingSeconds;
     double swing_direction = 0.0;
     uint32_t motion_held = 0;
     uint32_t reports = 0;
@@ -131,12 +135,21 @@ struct State {
     double climb = 0.0;
     KeyPair steer_keys;
     KeyPair climb_keys;
-    uint32_t shake_end = 0;
+    double press_shake_start = 0.0;
+    double press_shake_end = 0.0;
     std::array<uint16_t, 3> accel{};
     std::array<uint16_t, 3> reported_accel{};
 };
 
 std::array<State, kMaxWiimotes> g_state;
+
+struct GameReads {
+    uint32_t count = 0;
+    FastClock::time_point at{};
+    double interval = kStepSeconds;
+};
+
+std::array<GameReads, kMaxWiimotes> g_reads;
 bool g_log = std::getenv("WP_LOG_WIIMOTE") != nullptr;
 
 template <size_t N>
@@ -412,16 +425,27 @@ void dance_motion(State& state, const input::Sample& sample, double accel[3]) {
     }
 }
 
-void shake_on_press(State& state, uint32_t held, uint32_t pressed, double accel[3]) {
-    uint32_t length = kAttractionSwingReports * kPressShakeBursts;
-    bool started = (pressed & (input::kMotionShakeLeft | input::kMotionShakeRight | input::kMotionShake)) != 0;
-    bool shaking = (held & input::kMotionShake) != 0 && static_cast<int32_t>(state.shake_end - state.reports) <= 0;
-    if (started || shaking) {
-        state.shake_end = state.reports + length;
+double game_time(State& state, uint32_t index, FastClock::time_point now) {
+    const GameReads& reads = g_reads[index];
+    if (reads.count == 0) {
+        state.motion_time += kReportSeconds;
+        return state.motion_time;
     }
-    int32_t left = static_cast<int32_t>(state.shake_end - state.reports);
-    if (left > 0) {
-        uint32_t burst = (length - static_cast<uint32_t>(left)) / kAttractionSwingReports;
+    double since = std::chrono::duration<double>(now - reads.at).count();
+    double time = (reads.count + std::clamp(since / reads.interval, 0.0, 1.0)) * kStepSeconds;
+    state.motion_time = std::max(state.motion_time, time);
+    return state.motion_time;
+}
+
+void shake_on_press(State& state, uint32_t held, uint32_t pressed, double time, double accel[3]) {
+    bool started = (pressed & (input::kMotionShakeLeft | input::kMotionShakeRight | input::kMotionShake)) != 0;
+    bool shaking = (held & input::kMotionShake) != 0 && time >= state.press_shake_end;
+    if (started || shaking) {
+        state.press_shake_start = time;
+        state.press_shake_end = time + kPressShakeSeconds;
+    }
+    if (time < state.press_shake_end) {
+        int burst = static_cast<int>((time - state.press_shake_start) / kPressShakeBurst);
         double sign = burst % 2 == 0 ? 1.0 : -1.0;
         for (int i = 0; i < 3; i++) {
             accel[i] += sign * kAttractionSwing;
@@ -429,7 +453,8 @@ void shake_on_press(State& state, uint32_t held, uint32_t pressed, double accel[
     }
 }
 
-void update_motion(State& state, const input::Sample& sample) {
+void update_motion(State& state, uint32_t index, const input::Sample& sample, FastClock::time_point now) {
+    double time = game_time(state, index, now);
     uint32_t held = sample.buttons;
     uint32_t pressed = held & ~state.motion_held;
     state.motion_held = held;
@@ -472,28 +497,30 @@ void update_motion(State& state, const input::Sample& sample) {
             }
         }
         if (mode == attraction::Mode::Shake) {
-            shake_on_press(state, held, pressed, accel);
+            shake_on_press(state, held, pressed, time, accel);
         }
     }
     if (pressed & (input::kMotionSwingUp | input::kMotionSwingDown)) {
-        state.swing_time = 0.0;
+        state.swing_start = time;
         state.swing_direction = (pressed & input::kMotionSwingUp) ? 1.0 : -1.0;
     }
-    if (state.swing_time < kSwingSeconds) {
-        double sign = state.swing_time < kSwingSeconds / 2.0 ? 1.0 : -1.0;
+    double swung = time - state.swing_start;
+    if (swung < kSwingSeconds) {
+        double sign = swung < kSwingSeconds / 2.0 ? 1.0 : -1.0;
         accel[2] += sign * state.swing_direction * kSwingAcceleration;
-        state.swing_time += kReportSeconds;
     }
-    if ((held & input::kMotionShake) && mode != attraction::Mode::Shake) {
+    bool shaking = (held & input::kMotionShake) && mode != attraction::Mode::Shake;
+    if (shaking && !state.shake_held) {
+        state.shake_start = time;
+    }
+    state.shake_held = shaking;
+    if (shaking) {
         double omega = 2.0 * kPi * kShakeFrequency;
         double amplitude = omega * omega * (kShakeTravel / 2.0) / kGravity;
-        double value = amplitude * std::sin(state.shake_phase);
+        double value = amplitude * std::sin(omega * (time - state.shake_start));
         accel[0] += value;
         accel[1] += value;
         accel[2] += value;
-        state.shake_phase += omega * kReportSeconds;
-    } else {
-        state.shake_phase = 0.0;
     }
     int zero = static_cast<int>(kAccelZeroG) << 2;
     int one = (static_cast<int>(kAccelOneG) << 2) - zero;
@@ -743,6 +770,20 @@ void output_report(uint32_t index, const uint8_t* data, uint32_t size, const Sen
     }
 }
 
+void game_read(uint32_t index) {
+    if (index >= kMaxWiimotes) {
+        return;
+    }
+    GameReads& reads = g_reads[index];
+    auto now = FastClock::now();
+    if (reads.count != 0) {
+        double since = std::chrono::duration<double>(now - reads.at).count();
+        reads.interval = std::clamp(reads.interval * 0.75 + since * 0.25, kStepSeconds, kLongestRead);
+    }
+    reads.count++;
+    reads.at = now;
+}
+
 void update(uint32_t index, const Sender& send) {
     if (index >= kMaxWiimotes) {
         return;
@@ -755,7 +796,7 @@ void update(uint32_t index, const Sender& send) {
     state.next_report = now + kReportInterval;
     input::Sample sample = input::sample(index);
     state.buttons = static_cast<uint16_t>(sample.buttons & 0x1F1F);
-    update_motion(state, sample);
+    update_motion(state, index, sample, now);
     if (process_read(state, send)) {
         return;
     }
