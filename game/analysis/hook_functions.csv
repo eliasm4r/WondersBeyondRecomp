@@ -75,3 +75,4 @@ address,name
 0x802eb490,KPADRead
 0x8040645c,Rand
 0x801318f0,SequencerMultiNext
+0x80180560,StoryStage

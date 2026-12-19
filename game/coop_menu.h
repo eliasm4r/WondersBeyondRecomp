@@ -13,6 +13,7 @@ void message_text_by_index(Cpu& c, HleFunction original);
 void coop_menu_layout(Cpu& c);
 void coop_menu_frame(bool title);
 bool coop_menu_active();
+void story_stage(Cpu& c, HleFunction original);
 uint32_t coop_menu_mask();
 uint32_t coop_lobby_players();
 uint32_t coop_lobby_seat();

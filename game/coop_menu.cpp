@@ -528,6 +528,15 @@ bool coop_menu_active() {
     return g_step != Step::Off;
 }
 
+void story_stage(Cpu& c, HleFunction original) {
+    constexpr uint32_t kFileMenuOpenReturn = 0x8015723c;
+    uint32_t from = c.lr;
+    original(c);
+    if (from == kFileMenuOpenReturn && g_step != Step::Off && c.r[3] == 0) {
+        c.r[3] = 1;
+    }
+}
+
 uint32_t coop_menu_mask() {
     if (g_step == Step::Off) {
         return coop_lobby_waiting() ? 0xFFFFFFFFu : g_seat_ids.empty() ? 0 : kBack;
