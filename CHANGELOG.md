@@ -10,7 +10,7 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
-## v0.8.1-alpha · 2026-12-19
+## v0.8.1-alpha Â· 2026-12-19
 
 ### Improved
 - **Lighter on the CPU**: the game's sound is now mixed natively on Windows and Linux too, as on Android and macOS, which frees about a tenth of the game thread. Slower PCs keep a steadier frame rate.
