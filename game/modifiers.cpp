@@ -42,6 +42,7 @@ constexpr uint32_t kPlayMode = 0x804bb280;
 constexpr uint32_t kPlayModeFree = 1;
 constexpr uint32_t kSaveChapter = 0;
 constexpr uint16_t kFirstChapter = 1000;
+constexpr uint16_t kNewGameChapter = 90;
 constexpr const char* kHeroNames[] = {"pikachu", "oshawott", "snivy", "tepig"};
 constexpr int32_t kMaxBerries = 99999;
 constexpr uint32_t kTopSpeed = 0x30;
@@ -399,7 +400,7 @@ void force_hero(Cpu& c) {
         return;
     }
     start_online_once();
-    if (rd16(data + kSaveChapter) < kFirstChapter) {
+    if (rd16(data + kSaveChapter) < kNewGameChapter) {
         return;
     }
     std::string chosen = settings::text("online.hero", "WP_ONLINE_HERO");

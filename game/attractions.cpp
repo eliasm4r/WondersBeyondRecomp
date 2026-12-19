@@ -48,7 +48,21 @@ constexpr uint32_t kAddSceneParameter = 0x80207730;
 constexpr uint32_t kAttractionIdName = 0x8045394c;
 constexpr uint32_t kPlayerNumName = 0x8045395c;
 constexpr uint32_t kLobbyParameters = 0x38;
+constexpr uint32_t kParameterCount = 0xC;
+constexpr uint32_t kOsGetTime = 0x802979c0;
+constexpr uint32_t kSaveData = 0x48;
+constexpr uint32_t kPreviousScene = 0x120;
+constexpr uint32_t kArrivalTime = 0x1e0;
+constexpr uint32_t kArrivalPoint = 0x1f6;
+constexpr uint32_t kArrivalFieldHigh = 0x1ff;
+constexpr uint32_t kArrivalFieldLow = 0x200;
+constexpr uint32_t kArrivalKind = 0x201;
+constexpr uint32_t kSavePoint = 0x148c;
+constexpr uint32_t kSaveArrivalKind = 0x14aa;
+constexpr uint32_t kSequencerSingle = 3;
+constexpr uint32_t kGlobalManagerGet = 0x80074c10;
 constexpr uint32_t kMultiName = 0x804b03e0;
+constexpr uint32_t kSingleName = 0x804b03d8;
 constexpr uint32_t kLobbyAttractionName = 0x80453a94;
 constexpr uint32_t kLobbySkipName = 0x80453ad0;
 constexpr uint32_t kLobbyHeroName = 0x80453ae0;
@@ -360,19 +374,30 @@ uint64_t g_file_list_step = ~0ull >> 1;
 uint64_t g_file_list_from = 0;
 
 bool g_lobby_to_park = false;
+bool g_park_after_lobby = false;
+bool g_in_multi_next = false;
+bool g_park_from_lobby = false;
 
 uint8_t g_heroes_before_lobby = 1;
 bool g_lobby_hero = false;
 
 void open_sign_for_test() {
     const char* test = std::getenv("WP_LOBBY_TEST");
-    static bool opened = false;
-    if (!test || opened || g_scene != kSceneTitle) {
+    static int opened = 0;
+    if (!test || g_scene != kSceneTitle) {
+        return;
+    }
+    const char* at = test;
+    for (int i = 0; i < opened && at; i++) {
+        at = std::strchr(at, ',');
+        at = at ? at + 1 : nullptr;
+    }
+    if (!at) {
         return;
     }
     static const auto start = std::chrono::steady_clock::now();
-    if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(std::atoi(test)) && options::open_online_from_title(nullptr)) {
-        opened = true;
+    if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(std::atoi(at)) && options::open_online_from_title(nullptr)) {
+        opened++;
     }
 }
 
@@ -504,15 +529,29 @@ void pick_scene(Cpu& c, HleFunction original) {
     }
     picked_scene = scene;
     picked_step = g_hud_step;
-    if (g_lobby_to_park && scene == kSceneAttraction) {
+    if (g_lobby_to_park && scene == kSceneAttraction && g_in_multi_next) {
         g_lobby_to_park = false;
+        g_park_after_lobby = true;
+        g_park_from_lobby = true;
         scene = kScenePark;
-        c.r[3] = kScenePark;
         g_lobby_hero = true;
         coop_lobby_done();
-        if (uint32_t data = save_data(c)) {
-            wr8(data + kSaveHeroes, g_heroes_before_lobby);
-        }
+        Cpu kept = c;
+        call(c, kSceneManagerGet);
+        wr32(c.r[3] + kLobbyParameters + kParameterCount, 0);
+        call(c, kGlobalManagerGet);
+        uint32_t global = c.r[3];
+        uint32_t data = rd32(global + kSaveData);
+        wr8(data + kSaveHeroes, g_heroes_before_lobby);
+        call(c, kOsGetTime);
+        wr32(global + kArrivalTime, c.r[3]);
+        wr32(global + kArrivalTime + 4, c.r[4]);
+        wr8(global + kArrivalFieldHigh, rd8(data + kSaveField));
+        wr8(global + kArrivalFieldLow, rd8(data + kSaveField + 1));
+        wr16(global + kArrivalPoint, rd16(data + kSavePoint));
+        wr8(global + kArrivalKind, rd8(data + kSaveArrivalKind));
+        c = kept;
+        c.r[3] = kScenePark;
         for (uint32_t i = 1; i < 4; i++) {
             wr8(c.r[13] - 0x36b4 + i, 0);
         }
@@ -556,6 +595,18 @@ void pick_scene(Cpu& c, HleFunction original) {
     original(c);
 }
 
+void sequencer_multi_next(Cpu& c, HleFunction original) {
+    g_park_after_lobby = false;
+    g_in_multi_next = true;
+    original(c);
+    g_in_multi_next = false;
+    if (g_park_after_lobby) {
+        g_park_after_lobby = false;
+        c.r[3] = kSequencerSingle;
+        log::write("coop", "the Pokémon choice goes on like the title's single player start");
+    }
+}
+
 void end_scene(Cpu& c, HleFunction original) {
     bool exit = (g_exit_asked && c.lr == kExitEndSceneReturn) || g_attraction_asked;
     if (exit) {
@@ -595,6 +646,13 @@ void field_data_load(Cpu& c, HleFunction original) {
         wr16(save_data(c) + kSaveField, static_cast<uint16_t>(g_field_before_choice));
     }
     g_exit_loaded = g_exit_taken;
+    if (g_park_from_lobby) {
+        g_park_from_lobby = false;
+        Cpu kept = c;
+        call(c, kSceneManagerGet);
+        wr32(c.r[3] + kPreviousScene, kSceneTitle);
+        c = kept;
+    }
     Cpu kept = c;
     coop_before_field_load(c);
     force_hero(c);
@@ -640,6 +698,20 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
         }
         g_lobby_to_park = !std::getenv("WP_ONLINE_ATTRACTION");
     }
+    if (coop_lobby_players() > 0 && !g_online_attraction && !std::getenv("WP_ONLINE_ATTRACTION") && g_scene == kSceneLobby) {
+        Cpu kept = c;
+        call(c, kSceneManagerGet);
+        uint32_t next = c.r[3] + kNextSceneParameters;
+        c = kept;
+        if (c.r[3] == next) {
+            if (guest_text_is(c.r[4], "AttractionId")) {
+                c.r[4] = kSingleName;
+                c.r[5] = 0;
+                original(c);
+            }
+            return;
+        }
+    }
     if (g_choosing_hero && g_scene == kSceneLobby && guest_text_is(c.r[4], "PlayerId") && c.r[5] < std::size(kHeroSettings)) {
         settings::store("online.hero", kHeroSettings[c.r[5]]);
         log::write("online", "chose %s in the lobby", kHeroSettings[c.r[5]]);
@@ -674,7 +746,10 @@ void layout_draw(Cpu& c, HleFunction original) {
     bool hud = c.lr == kHudLayoutReturn;
     constexpr uint32_t kLayoutState = 0x35D;
     constexpr uint8_t kLayoutOnScreen = 0x04;
-    if (g_scene == kSceneTitle && rd8(c.r[3] + kLayoutShown) != 0 && (rd8(c.r[3] + kLayoutState) & kLayoutOnScreen) != 0 && guest_text_is(c.r[3] + kLayoutName, "MnStStartSave")) {
+    constexpr uint8_t kLayoutMovingDown = 0x09;
+    uint8_t list_state = rd8(c.r[3] + kLayoutState);
+    bool list_open = (list_state & kLayoutOnScreen) != 0 || list_state == kLayoutMovingDown;
+    if (g_scene == kSceneTitle && rd8(c.r[3] + kLayoutShown) != 0 && list_open && guest_text_is(c.r[3] + kLayoutName, "MnStStartSave")) {
         if (g_hud_step - g_file_list_step > 4) {
             g_file_list_from = g_hud_step;
         }

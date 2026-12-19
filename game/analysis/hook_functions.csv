@@ -74,3 +74,4 @@ address,name
 0x803d7f90,MessageTextByIndex
 0x802eb490,KPADRead
 0x8040645c,Rand
+0x801318f0,SequencerMultiNext

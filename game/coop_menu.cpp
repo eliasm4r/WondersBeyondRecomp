@@ -245,6 +245,7 @@ constexpr uint32_t kPageVtable = 0x80458614;
 constexpr uint32_t kPageLayout = 0x1C;
 constexpr uint32_t kPageCursor = 0x40;
 constexpr uint32_t kUp = 0x2;
+constexpr uint32_t kMenuOpening = 1;
 constexpr uint32_t kTwo = 0x100;
 constexpr uint32_t kOne = 0x200;
 constexpr uint32_t kA = 0x800;
@@ -265,6 +266,7 @@ uint64_t g_step_from = 0;
 uint32_t g_menu_layout = 0;
 uint32_t g_menu_state = 0;
 uint64_t g_menu_step = 0;
+uint64_t g_menu_opened = 0;
 uint32_t g_page = 0;
 uint32_t g_previous = 0;
 int g_typing_row = -1;
@@ -653,8 +655,8 @@ void coop_menu_frame(bool title) {
     g_previous = held;
     if (g_step == Step::Opening) {
         uint64_t since = g_frame - g_step_from;
-        input::set_injected_buttons(list_on() && since % 60 < 6 ? kUp : list_on() && since % 60 >= 25 && since % 60 < 31 ? kTwo : 0);
-        if (menu_on() && (g_menu_state & 0xff) != 2) {
+        input::set_injected_buttons(list_on() && since % 60 >= 25 && since % 60 < 31 ? kTwo : 0);
+        if (menu_on() && g_menu_opened > g_step_from && (g_menu_state & 0xff) != 2) {
             input::set_injected_buttons(0);
             go(Step::Menu);
         } else if (since > 600) {
@@ -724,6 +726,18 @@ void coop_menu_frame(bool title) {
         confirm(1);
         return;
     }
+    if (const char* players = std::getenv("WP_COOP_HOST")) {
+        static bool auto_hosted = false;
+        if (!auto_hosted && !room) {
+            auto_hosted = true;
+            confirm(0);
+            return;
+        }
+        if (state == online::State::Hosting && online::peers().size() + 1 >= static_cast<size_t>(std::atoi(players)) && g_frame - g_step_from > 120) {
+            confirm(2);
+            return;
+        }
+    }
     if ((pressed & kConfirm) && g_page) {
         confirm(static_cast<int>(rd32(g_page + kPageCursor)));
     }
@@ -747,6 +761,9 @@ void coop_menu_layout(Cpu& c) {
             g_page = 0;
         }
         g_menu_layout = layout;
+        if ((state & 0xff) == kMenuOpening) {
+            g_menu_opened = g_frame;
+        }
         g_menu_state = state;
         g_menu_step = g_frame;
     }

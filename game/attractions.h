@@ -8,6 +8,7 @@
 namespace wp::game {
 
 void pick_scene(Cpu& c, HleFunction original);
+void sequencer_multi_next(Cpu& c, HleFunction original);
 void add_scene_parameter(Cpu& c, HleFunction original);
 void field_data_load(Cpu& c, HleFunction original);
 void end_scene(Cpu& c, HleFunction original);
