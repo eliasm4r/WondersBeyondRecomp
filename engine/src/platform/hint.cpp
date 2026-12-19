@@ -38,6 +38,8 @@ constexpr double kToastSeconds = 6.0;
 constexpr double kEnterSeconds = 0.55;
 constexpr double kLeaveSeconds = 0.35;
 constexpr double kOvershoot = 1.70158;
+constexpr double kSignEnterSeconds = 0.45;
+constexpr double kSignLeaveSeconds = 0.3;
 
 constexpr uint32_t rgba(uint32_t r, uint32_t g, uint32_t b, uint32_t a = 0xFF) {
     return a << 24 | r << 16 | g << 8 | b;
@@ -76,6 +78,8 @@ uint64_t g_version = 0;
 Entry g_hint;
 Entry g_note;
 Entry g_sign;
+bool g_sign_leaving = false;
+std::chrono::steady_clock::time_point g_sign_left{};
 Entry g_toast;
 std::deque<std::vector<std::string>> g_toasts;
 Entry g_drawn;
@@ -334,9 +338,13 @@ void sign(const std::string& title, const std::string& action, bool pad) {
     entry.lines = {title, action};
     entry.motion = Motion::Sign;
     entry.variant = (g_sign.variant & 1) | (pad ? 2 : 0);
-    if (entry == g_sign) {
+    bool back = g_sign_leaving;
+    g_sign_leaving = false;
+    if (entry == g_sign && !back) {
         return;
     }
+    auto now = std::chrono::steady_clock::now();
+    entry.started = !g_sign.on ? now : back ? now - std::chrono::duration_cast<std::chrono::steady_clock::duration>(std::chrono::duration<double>(kSignEnterSeconds * std::max(0.0, 1.0 - std::chrono::duration<double>(now - g_sign_left).count() / kSignLeaveSeconds))) : g_sign.started;
     g_sign = std::move(entry);
     refresh(lock);
 }
@@ -352,11 +360,11 @@ void hover_sign(bool over) {
 
 void clear_sign() {
     std::unique_lock<std::mutex> lock(g_mutex);
-    if (!g_sign.on) {
+    if (!g_sign.on || g_sign_leaving) {
         return;
     }
-    g_sign = Entry{};
-    refresh(lock);
+    g_sign_leaving = true;
+    g_sign_left = std::chrono::steady_clock::now();
 }
 
 void clear_note() {
@@ -397,6 +405,11 @@ void toast(const std::string& title, const std::string& text, int tier, int earn
 
 bool take(uint64_t& version, options::Image& image, bool& visible) {
     std::unique_lock<std::mutex> lock(g_mutex);
+    if (g_sign_leaving && std::chrono::duration<double>(std::chrono::steady_clock::now() - g_sign_left).count() >= kSignLeaveSeconds) {
+        g_sign_leaving = false;
+        g_sign = Entry{};
+        refresh(lock);
+    }
     if (advance(g_hint) || next_toast() || (!g_hint.on && !g_toast.on && !g_sign.on && advance(g_note))) {
         refresh(lock);
     }
@@ -415,7 +428,7 @@ bool hit(int x, int y, int client_width, int client_height) {
     int height = 0;
     {
         std::lock_guard<std::mutex> lock(g_mutex);
-        if (!g_visible) {
+        if (!g_visible || (g_drawn.motion == Motion::Sign && g_sign_leaving)) {
             return false;
         }
         width = g_shown_width;
@@ -439,6 +452,13 @@ options::Rect place(int client_width, int client_height, int width, int height) 
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_visible && g_drawn.motion == Motion::Sign) {
         result.y = client_height - result.height * 4 / 5;
+        double enter = std::clamp(age(g_sign) / kSignEnterSeconds, 0.0, 1.0) - 1.0;
+        double shown = 1.0 + (kOvershoot + 1.0) * enter * enter * enter + kOvershoot * enter * enter;
+        if (g_sign_leaving) {
+            double leave = std::clamp(std::chrono::duration<double>(std::chrono::steady_clock::now() - g_sign_left).count() / kSignLeaveSeconds, 0.0, 1.0);
+            shown = std::min(shown, 1.0 - leave * leave);
+        }
+        result.y += static_cast<int>(std::lround(result.height * (1.0 - shown)));
     }
     if (g_visible && g_drawn.motion == Motion::Toast) {
 #ifdef __ANDROID__
