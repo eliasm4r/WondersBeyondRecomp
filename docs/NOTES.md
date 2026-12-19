@@ -1822,7 +1822,7 @@ phone never did it.
 
 ## Native AX mixer
 
-- `hle_audio::wanted()` is on for Android and macOS: the interpreted DSP microcode could not keep up there and the sound stuttered. Windows and Linux keep the emulated DSP unless `WP_HLE_AUDIO` is set; `WP_DSP_EMULATED` forces the emulated DSP everywhere.
+- `hle_audio::wanted()` is on everywhere; `WP_DSP_EMULATED` brings back the emulated DSP. It was first on for Android and macOS only, where the interpreted DSP microcode could not keep up and the sound stuttered. On Windows the recompiled microcode still took 10 to 19 % of the game thread on a player's i5-1035G1 (30 fps, game thread 85 to 99 % busy). Park of the user's save at 30 fps, two runs each: game thread busy 65.7/62.4 % with the DSP, 54.8/54.7 % with the native mixer; guest idle 59/68 % -> 70/70 %. Recordings of the same stretch (`WP_DUMP_AUDIO`) have the same loudness and spectrum.
 - macOS OpenGL (Apple M5, 4.1 Metal) reports no program binary format, so `programs_gl.bin` keeps only the variant keys there (format 0, no binary). At launch each known key is compiled from source and drawn once with an empty scissor, since Apple builds the Metal pipeline at the first draw: a log from a Mac showed images of 65 ms, one per new variant, for 2-3 s at every scene start.
 
 ## Metal renderer (macOS)
