@@ -59,6 +59,8 @@ std::chrono::microseconds retrace_period() {
 }
 
 Clock::time_point g_next_retrace = Clock::now() + kPalPeriod;
+constexpr std::chrono::microseconds kDeviceInterval(500);
+Clock::time_point g_next_device_update{};
 bool g_in_interrupt = false;
 
 bool arm_video_interrupt() {
@@ -215,11 +217,9 @@ void poll_interrupts(Cpu& c) {
     audio::update();
     dsp::update();
     {
-        constexpr std::chrono::microseconds kDeviceInterval(500);
-        static Clock::time_point next_device_update{};
         Clock::time_point checked = Clock::now();
-        if (checked >= next_device_update) {
-            next_device_update = checked + kDeviceInterval;
+        if (checked >= g_next_device_update) {
+            g_next_device_update = checked + kDeviceInterval;
             log::watch_modules();
             ipc::update();
         }
@@ -288,7 +288,17 @@ void poll_interrupts(Cpu& c) {
         if (resting && kSleepsWhenIdle && sleeps()) {
             constexpr std::chrono::microseconds kSpin(250);
             constexpr std::chrono::microseconds kLongestSleep(1000);
-            auto wait = std::min({std::chrono::duration_cast<std::chrono::microseconds>(g_next_retrace - now), decrementer_wait(), dsp::idle_wait(), ipc::idle_wait(), kLongestSleep + kSpin}) - kSpin;
+            auto ipc_wait = ipc::idle_wait();
+            if (ipc_wait <= kSpin) {
+                ipc::update();
+                g_next_device_update = now + kDeviceInterval;
+                if (ipc::interrupt_pending()) {
+                    g_poll_counter = 1;
+                    return;
+                }
+                ipc_wait = ipc::idle_wait();
+            }
+            auto wait = std::min({std::chrono::duration_cast<std::chrono::microseconds>(g_next_retrace - now), decrementer_wait(), dsp::idle_wait(), ipc_wait, kLongestSleep + kSpin}) - kSpin;
             if (wait.count() > 0) {
                 gx::wait_for_interrupt(wait);
                 g_poll_counter = 1;
