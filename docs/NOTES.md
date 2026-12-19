@@ -305,6 +305,14 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
   (`keys.pointer`) and the right stick while L3 is held (`pad.pointer`), both remappable.
 - A sharp jolt of a gamepad with a motion sensor (more than 0.9 g away from rest) holds the Wii Remote shake for
   250 ms.
+- Shakes, swings and the Power Bash bursts follow the game's own input clock, not the real one: the hook on
+  `KPADRead` (`0x802EB490`, called once per input alarm tick and channel by the pad poll `0x800333B0`) counts the
+  game's reads, and the emulated remote's motion time is that count in 60ths of a second, eased forward over the
+  measured gap between reads (never past the next read). When the game lags, its 60 Hz input alarm loses ticks, so it
+  reads the remote fewer times a second and slows down. The motion used to keep the real clock, so each read saw a
+  bigger slice of the wave and shakes were lost. Measured with 40 ms of extra work per frame at 30 fps (shake held,
+  sign changes of the newest acceleration per 100 reads, empty reads counted): before 18.3 without lag and 10.6 with
+  it; now 20.0 and 19.8, the exact 6 Hz rate.
 - F1 opens the options menu (see "Options menu, play time and performance overlay"). F10 no longer does anything.
 - The title screen and cutscenes are pre-rendered 30 fps movies, so they stay at 30 fps (see "60 fps").
 - Discord shows the game when `system.discord` is on and `discord_application` in the game description holds an
