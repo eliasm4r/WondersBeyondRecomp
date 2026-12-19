@@ -195,7 +195,7 @@ std::vector<Achievement> achievement_states(const uint8_t* save, const uint8_t* 
 
     const char* portals[] = {"portal_cove", "portal_arbor", "portal_crag", "portal_tech"};
     for (int i = 0; i < 4; i++) {
-        count(static_cast<int32_t>(be32(save + kPortals + 4 * i)), 50000, portals[i]);
+        count(static_cast<int32_t>(be32(save + kPortals + 4 * i)), 40000, portals[i]);
     }
     return earned;
 }
