@@ -45,6 +45,7 @@ namespace {
 constexpr uint32_t kSceneManagerGet = 0x80074a90;
 constexpr uint32_t kEndScene = 0x802076a0;
 constexpr uint32_t kAddSceneParameter = 0x80207730;
+constexpr uint32_t kChallengeName = 0x80453940;
 constexpr uint32_t kAttractionIdName = 0x8045394c;
 constexpr uint32_t kPlayerNumName = 0x8045395c;
 constexpr uint32_t kLobbyParameters = 0x38;
@@ -374,6 +375,7 @@ uint64_t g_file_list_step = ~0ull >> 1;
 uint64_t g_file_list_from = 0;
 
 bool g_lobby_to_park = false;
+bool g_lobby_back_ended = false;
 bool g_park_after_lobby = false;
 bool g_in_multi_next = false;
 bool g_park_from_lobby = false;
@@ -556,6 +558,19 @@ void pick_scene(Cpu& c, HleFunction original) {
             wr8(c.r[13] - 0x36b4 + i, 0);
         }
     }
+    if (scene == kSceneTitle && g_scene == kSceneLobby && coop_lobby_players() > 0 && !g_online_attraction) {
+        g_lobby_to_park = false;
+        g_lobby_back_ended = false;
+        Cpu kept = c;
+        if (uint32_t data = save_data(c)) {
+            wr8(data + kSaveHeroes, g_heroes_before_lobby);
+        }
+        c = kept;
+        for (uint32_t i = 1; i < 4; i++) {
+            wr8(c.r[13] - 0x36b4 + i, 0);
+        }
+        coop_lobby_left();
+    }
     if (g_online_attraction && scene == kSceneTitle) {
         scene = kScenePark;
         c.r[3] = kScenePark;
@@ -662,6 +677,9 @@ void field_data_load(Cpu& c, HleFunction original) {
 
 void add_scene_parameter(Cpu& c, HleFunction original) {
     uint32_t lobby_players = coop_lobby_players();
+    if (lobby_players > 0 && !g_online_attraction && g_in_multi_next && (guest_text_is(c.r[4], "FromMulti") || guest_text_is(c.r[4], "AttractionId") || guest_text_is(c.r[4], "PlayerNum"))) {
+        return;
+    }
     if (g_online_attraction && g_scene == kScenePark && guest_text_is(c.r[4], "PokemonId")) {
         c.r[4] = kPlayerNumName;
         c.r[5] = lobby_players;
@@ -704,7 +722,9 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
         uint32_t next = c.r[3] + kNextSceneParameters;
         c = kept;
         if (c.r[3] == next) {
-            if (guest_text_is(c.r[4], "AttractionId")) {
+            if (guest_text_is(c.r[4], "Challenge")) {
+                original(c);
+            } else if (guest_text_is(c.r[4], "AttractionId")) {
                 c.r[4] = kSingleName;
                 c.r[5] = 0;
                 original(c);
@@ -1135,6 +1155,14 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     coop_menu_frame(g_scene == kSceneTitle);
     if (g_scene == kSceneLobby) {
         coop_lobby_frame(!g_online_attraction);
+        if (coop_lobby_back() && !g_lobby_back_ended && !g_online_attraction) {
+            g_lobby_back_ended = true;
+            Cpu kept = c;
+            add_scene_parameter_to(c, kNextSceneParameters, kChallengeName, 0);
+            call(c, kSceneManagerGet);
+            call(c, kEndScene);
+            c = kept;
+        }
     }
     open_sign_for_test();
     title_sign();

@@ -278,6 +278,11 @@ std::array<uint64_t, 4> g_absent_frames{};
 constexpr uint64_t kAbsentFrames = 180;
 std::string g_flash;
 uint64_t g_flash_until = 0;
+bool g_lobby_back = false;
+uint32_t g_lobby_previous = 0;
+uint64_t g_back_linger = 0;
+bool g_reopen = false;
+constexpr uint64_t kBackLinger = 90;
 
 bool list_on() {
     return g_frame - g_list_step <= 4;
@@ -561,6 +566,24 @@ uint32_t coop_lobby_seat_id(uint32_t seat) {
     return seat < g_seat_ids.size() ? g_seat_ids[seat] : 0;
 }
 
+bool coop_lobby_back() {
+    return g_lobby_back;
+}
+
+void coop_lobby_left() {
+    log::write("coop", "back from the Pokémon choice to the co-op menu");
+    g_seat_ids.clear();
+    g_lobby_back = false;
+    g_lobby_started = false;
+    coop_menu_clear_texts();
+    input::set_seats(0, online::running() ? kKeptRemotes : 0);
+    for (uint32_t seat = 0; seat < kKeptRemotes; seat++) {
+        input::set_seat_buttons(seat, 0);
+    }
+    g_back_linger = kBackLinger;
+    g_reopen = online::running();
+}
+
 void coop_lobby_done() {
     if (!g_seat_ids.empty()) {
         log::write("coop", "Pokémon chosen, the adventure starts");
@@ -609,7 +632,21 @@ void coop_lobby_frame(bool adventure) {
         g_lobby_started = true;
         log::write("coop", "every player is at the Pokémon choice");
     }
-    online::set_buttons(waiting ? 0 : input::held(0) & ~kBack);
+    uint32_t held = input::held(0);
+    uint32_t pressed = held & ~g_lobby_previous;
+    g_lobby_previous = held;
+    if (g_lobby_started && !g_lobby_back && (pressed & kBack)) {
+        g_lobby_back = true;
+        log::write("coop", "this player leaves the Pokémon choice");
+    }
+    for (const presence::Peer& peer : peers) {
+        bool seated = std::find(g_seat_ids.begin(), g_seat_ids.end(), peer.id) != g_seat_ids.end();
+        if (seated && g_lobby_started && !g_lobby_back && !peer.pose.launch && (peer.pose.buttons & kOne)) {
+            g_lobby_back = true;
+            log::write("coop", "%s leaves the Pokémon choice, everyone goes back", peer.name.c_str());
+        }
+    }
+    online::set_buttons(g_lobby_back ? kOne : waiting ? 0 : held & ~kBack);
     for (uint32_t seat = 0; seat < g_seat_ids.size(); seat++) {
         if (seat == g_own_seat) {
             continue;
@@ -639,6 +676,13 @@ void coop_menu_frame(bool title) {
         input::set_seats(0, 0);
     }
     g_frame++;
+    if (g_back_linger > 0 && --g_back_linger == 0) {
+        online::set_buttons(0);
+        online::set_lobby(false, false);
+    } else if (g_back_linger > 0) {
+        online::set_buttons(kOne);
+        online::set_lobby(true, false);
+    }
     if (!title) {
         if (g_step != Step::Off) {
             g_labels.clear();
@@ -650,7 +694,17 @@ void coop_menu_frame(bool title) {
         }
         return;
     }
-    if (options::take_coop_asked() && g_step == Step::Off && list_on()) {
+    if (g_reopen && !online::running()) {
+        g_reopen = false;
+    }
+    bool reopen = g_reopen && g_step == Step::Off && list_on();
+    if (reopen) {
+        g_reopen = false;
+        input::set_injected_buttons(0);
+    } else if (g_reopen && g_step == Step::Off) {
+        input::set_injected_buttons(g_frame % 40 < 4 ? kTwo : 0);
+    }
+    if ((options::take_coop_asked() || reopen) && g_step == Step::Off && list_on()) {
         log::write("coop", "opening the synced co-op menu");
         coop_menu_set_text("TITLE_00_040", game_label("title.coop"));
         coop_menu_set_text("TITLE_00_041", game_label("title.coop"));
