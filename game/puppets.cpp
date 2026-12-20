@@ -103,6 +103,9 @@ constexpr float kModelOff = 3.0f;
 constexpr float kSceneCrowd = 3.0f;
 constexpr float kSceneGap = 3.5f;
 constexpr float kSceneStepBack = 1.0f;
+constexpr float kOverlap = 3.0f;
+constexpr float kOverlapGap = 2.5f;
+constexpr float kOverlapLean = 0.5f;
 constexpr uint32_t kNameSpace = 0x200;
 constexpr uint32_t kHitSlot = 0x68;
 constexpr uint32_t kJostleSlot = 0x5c;
@@ -603,6 +606,20 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         for (int i : {0, 2}) {
             shown.position[i] = hero[i] + right[i] * side - back[i] * kSceneStepBack;
         }
+    } else if (coop_on() && hero_dx * hero_dx + hero_dz * hero_dz < kOverlap * kOverlap && ground_axes(right, back)) {
+        float apart = std::sqrt(hero_dx * hero_dx + hero_dz * hero_dz);
+        float sign = peer.id < online::own_id() ? -1.0f : 1.0f;
+        float x = hero_dx + right[0] * sign * kOverlapLean;
+        float z = hero_dz + right[2] * sign * kOverlapLean;
+        float length = std::sqrt(x * x + z * z);
+        if (length < 1e-3f) {
+            x = right[0] * sign;
+            z = right[2] * sign;
+            length = 1.0f;
+        }
+        float wanted = apart + kOverlapGap * (1.0f - apart / kOverlap);
+        shown.position[0] = hero[0] + x / length * wanted;
+        shown.position[2] = hero[2] + z / length * wanted;
     }
     float distance = 0.0f;
     for (int i = 0; i < 3; i++) {

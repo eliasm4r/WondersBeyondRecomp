@@ -398,8 +398,14 @@ void open_sign_for_test() {
         return;
     }
     static const auto start = std::chrono::steady_clock::now();
-    if (std::chrono::steady_clock::now() - start >= std::chrono::milliseconds(std::atoi(at)) && options::open_online_from_title(nullptr)) {
+    auto since = std::chrono::steady_clock::now() - start;
+    if (since >= std::chrono::milliseconds(std::atoi(at)) && options::open_online_from_title(nullptr)) {
         opened++;
+        input::set_injected_buttons(0);
+        return;
+    }
+    if (since >= std::chrono::milliseconds(std::atoi(at)) && !coop_menu_active() && g_hud_step - g_file_list_step > 60) {
+        input::set_injected_buttons(std::chrono::duration_cast<std::chrono::milliseconds>(since).count() % 2000 < 100 ? input::kButtonTwo : 0);
     }
 }
 
