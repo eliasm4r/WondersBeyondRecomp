@@ -282,6 +282,11 @@ bool g_lobby_back = false;
 uint32_t g_lobby_previous = 0;
 uint64_t g_back_linger = 0;
 bool g_reopen = false;
+enum class SavesPage { Usual, ToCoop, Coop };
+SavesPage g_saves_page = SavesPage::Usual;
+uint64_t g_saves_page_from = 0;
+uint64_t g_list_seen = 0;
+bool g_list_left = false;
 constexpr uint64_t kBackLinger = 90;
 
 bool list_on() {
@@ -290,6 +295,10 @@ bool list_on() {
 
 bool menu_on() {
     return g_frame - g_menu_step <= 4;
+}
+
+bool list_seen() {
+    return g_frame - g_list_seen <= 10;
 }
 
 uint32_t find_page(uint32_t layout) {
@@ -415,6 +424,64 @@ void go(Step step) {
     g_step_from = g_frame;
 }
 
+void coop_page_texts() {
+    coop_menu_set_text("TITLE_00_010", game_label("title.coop_files"));
+    coop_menu_set_text("TITLE_00_040", game_label("title.coop"));
+    coop_menu_set_text("TITLE_00_041", game_label("title.coop"));
+}
+
+void saves_page(SavesPage page) {
+    g_saves_page = page;
+    g_saves_page_from = g_frame;
+    g_list_left = false;
+    if (page == SavesPage::Usual) {
+        coop_menu_clear_texts();
+        input::set_injected_buttons(0);
+    } else {
+        coop_page_texts();
+    }
+}
+
+void saves_page_frame() {
+    uint64_t since = g_frame - g_saves_page_from;
+    if (g_saves_page == SavesPage::ToCoop) {
+        if (!g_list_left) {
+            g_list_left = !list_seen() && since > 4;
+            input::set_injected_buttons(!g_list_left && list_on() && since % 40 < 4 ? kOne : 0);
+        } else if (list_on()) {
+            input::set_injected_buttons(0);
+            saves_page(SavesPage::Coop);
+            log::write("coop", "the file list shows the co-op files");
+        } else {
+            input::set_injected_buttons(!list_seen() && since % 40 < 4 ? kTwo : 0);
+        }
+        if (since > 900) {
+            log::write("coop", "the co-op files did not show");
+            saves_page(SavesPage::Usual);
+        }
+        return;
+    }
+    if (g_saves_page != SavesPage::Coop || g_step != Step::Off) {
+        return;
+    }
+    if (std::getenv("WP_COOP_HOST") || std::getenv("WP_COOP_JOIN")) {
+        input::set_injected_buttons(list_on() && since % 60 >= 25 && since % 60 < 31 ? kTwo : 0);
+    }
+    if (menu_on() && g_menu_opened > g_saves_page_from && (g_menu_state & 0xff) != 2) {
+        log::write("coop", "a co-op file was picked, opening the synced co-op menu");
+        coop_page_texts();
+        go(Step::Menu);
+        return;
+    }
+    if (g_frame - g_list_seen > 60 && since > 60 && !g_reopen) {
+        log::write("coop", "left the co-op files");
+        if (online::running()) {
+            online::leave();
+        }
+        saves_page(SavesPage::Usual);
+    }
+}
+
 void take_seats(const std::vector<uint32_t>* only = nullptr) {
     g_seat_ids.clear();
     std::vector<presence::Peer> peers = online::peers();
@@ -530,7 +597,7 @@ void typing(uint32_t pressed) {
 }
 
 bool coop_menu_active() {
-    return g_step != Step::Off;
+    return g_step != Step::Off || g_saves_page != SavesPage::Usual;
 }
 
 void story_stage(Cpu& c, HleFunction original) {
@@ -692,6 +759,9 @@ void coop_menu_frame(bool title) {
             g_step = Step::Off;
             g_page = 0;
         }
+        if (g_saves_page != SavesPage::Usual) {
+            g_saves_page = SavesPage::Usual;
+        }
         return;
     }
     if (g_reopen && !online::running()) {
@@ -704,12 +774,16 @@ void coop_menu_frame(bool title) {
     } else if (g_reopen && g_step == Step::Off) {
         input::set_injected_buttons(g_frame % 40 < 4 ? kTwo : 0);
     }
-    if ((options::take_coop_asked() || reopen) && g_step == Step::Off && list_on()) {
+    bool asked = options::take_coop_asked();
+    if (reopen) {
         log::write("coop", "opening the synced co-op menu");
-        coop_menu_set_text("TITLE_00_040", game_label("title.coop"));
-        coop_menu_set_text("TITLE_00_041", game_label("title.coop"));
+        saves_page(SavesPage::Coop);
         go(Step::Opening);
+    } else if (asked && g_step == Step::Off && list_on() && g_saves_page == SavesPage::Usual) {
+        log::write("coop", "showing the co-op files");
+        saves_page(SavesPage::ToCoop);
     }
+    saves_page_frame();
     if (g_step == Step::Off) {
         return;
     }
@@ -739,6 +813,9 @@ void coop_menu_frame(bool title) {
     }
     if (list_on() && g_frame - g_step_from > 30) {
         finish();
+        if (g_saves_page == SavesPage::Coop) {
+            saves_page(SavesPage::Coop);
+        }
         return;
     }
     if (!menu_on()) {
@@ -818,6 +895,9 @@ void coop_menu_layout(Cpu& c) {
     }
     if (name == "MnStStartSave" && (state & 0x04) != 0) {
         g_list_step = g_frame;
+    }
+    if (name == "MnStStartSave" && (state & 0xff) != 0 && (state & 0xff) != 8) {
+        g_list_seen = g_frame;
     }
     if (name == "MnStStartPlay" && (state & 0xff) != 8 && (state & 0xff) != 0) {
         if (g_menu_layout != layout) {
