@@ -544,6 +544,9 @@ bool g_page_noted = false;
 std::array<uint32_t, 2> g_pages_done{};
 std::map<uint32_t, uint32_t> g_window_states;
 uint64_t g_dialogue_step = 0;
+uint64_t g_page_seen_step = 0;
+constexpr uint64_t kPageSeenSteps = 2;
+constexpr uint64_t kPageGoneSteps = 30;
 constexpr uint64_t kTalkSteps = 90;
 
 uint32_t text_hash(const std::string& text) {
@@ -595,6 +598,9 @@ uint64_t g_called_since = 0;
 constexpr uint64_t kCalledSteps = 45;
 
 void called_frame() {
+    if (g_page_key != 0 && g_hud_step - g_page_seen_step > kPageGoneSteps) {
+        page_done();
+    }
     std::string names;
     bool scene = false;
     bool other_note = g_held_for != presence::kNotWaiting || g_exit_taken || g_page_noted;
@@ -665,6 +671,12 @@ void coop_message_window(uint32_t window) {
     }
     bool entered = state == kWindowWaiting && previous != kWindowWaiting;
     previous = state;
+    if (window == g_page_window) {
+        g_page_seen_step = g_hud_step;
+    }
+    if (entered && g_page_key != 0 && window != g_page_window && g_window_states[g_page_window] == kWindowWaiting && g_hud_step - g_page_seen_step <= kPageSeenSteps) {
+        return;
+    }
     if (entered) {
         if (g_page_key != 0) {
             page_done();
@@ -673,6 +685,7 @@ void coop_message_window(uint32_t window) {
         g_page_key = (g_dialogue_label * 31u + index * 4u) & ~3u;
         g_page_key = g_page_key == 0 ? 4 : g_page_key;
         g_page_window = window;
+        g_page_seen_step = g_hud_step;
         g_page_story = g_dialogue_story;
         g_page_pressed = false;
         publish_page();
