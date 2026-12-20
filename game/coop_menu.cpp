@@ -66,6 +66,7 @@ struct Label {
 };
 
 std::vector<Label> g_labels;
+std::vector<Label> g_icons;
 
 uint32_t absolute(uint32_t value, uint32_t base) {
     return value != 0 && value < 0x80000000u ? value + base : value;
@@ -96,6 +97,184 @@ std::vector<Label> find_labels() {
         }
     }
     return {};
+}
+
+constexpr int kIconSize = 64;
+constexpr uint32_t kIconHashes[] = {0x5e6d0a76, 0x269d87d2, 0xcb5690fe};
+
+uint32_t icon_hash(uint32_t data) {
+    uint32_t hash = 2166136261u;
+    for (uint32_t i = 0; i < kIconSize * kIconSize; i++) {
+        hash = (hash ^ rd8(data + i)) * 16777619u;
+    }
+    return hash;
+}
+
+std::vector<Label> find_icons() {
+    std::array<Label, 3> found{};
+    size_t count = 0;
+    for (uint32_t a = 0x90000000u; a < 0x93600000u; a += 32) {
+        if (rd32(a) != kTplMagic || rd32(a + 4) != 1) {
+            continue;
+        }
+        uint32_t table = absolute(rd32(a + 8), a);
+        uint32_t header = absolute(rd32(table), a);
+        uint32_t palette = absolute(rd32(table + 4), a);
+        if (rd16(header) != kIconSize || rd16(header + 2) != kIconSize || rd32(header + 4) != kFormatCi8 || !palette) {
+            continue;
+        }
+        uint32_t data = absolute(rd32(header + 8), a);
+        uint32_t hash = icon_hash(data);
+        for (size_t i = 0; i < 3; i++) {
+            if (hash == kIconHashes[i] && found[i].data == 0) {
+                found[i].data = data;
+                found[i].entries = rd16(palette);
+                found[i].palette_format = rd32(palette + 4);
+                found[i].palette = absolute(rd32(palette + 8), a);
+                count++;
+            }
+        }
+    }
+    return count == 3 ? std::vector<Label>(found.begin(), found.end()) : std::vector<Label>{};
+}
+
+float segment_distance(float x, float y, float ax, float ay, float bx, float by) {
+    float dx = bx - ax;
+    float dy = by - ay;
+    float t = std::clamp(((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy), 0.0f, 1.0f);
+    return std::hypot(x - ax - t * dx, y - ay - t * dy);
+}
+
+float triangle_distance(float x, float y, const std::array<std::array<float, 2>, 3>& points) {
+    float distance = 1e9f;
+    bool inside = true;
+    for (size_t i = 0; i < 3; i++) {
+        const auto& a = points[i];
+        const auto& b = points[(i + 1) % 3];
+        distance = std::min(distance, segment_distance(x, y, a[0], a[1], b[0], b[1]));
+        inside = inside && (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]) <= 0.0f;
+    }
+    return inside ? -distance : distance;
+}
+
+float box_distance(float x, float y, float cx, float cy, float hx, float hy, float r) {
+    float qx = std::fabs(x - cx) - hx + r;
+    float qy = std::fabs(y - cy) - hy + r;
+    return std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - r;
+}
+
+struct PencilAxes {
+    float u;
+    float v;
+};
+
+PencilAxes pencil_axes(float x, float y) {
+    x = kIconSize - x;
+    return {((x - 32.0f) + (y - 32.0f)) * 0.70710678f, ((x - 32.0f) - (y - 32.0f)) * 0.70710678f};
+}
+
+float icon_shape(int icon, int part, float x, float y) {
+    if (icon == 0) {
+        return std::min(box_distance(x, y, 31.0f, 31.0f, 19.0f, 7.0f, 3.0f), box_distance(x, y, 31.0f, 31.0f, 7.0f, 19.0f, 3.0f));
+    }
+    if (icon == 1) {
+        if (part == 0) {
+            return box_distance(x, y, 44.0f, 31.0f, 11.0f, 20.0f, 3.0f);
+        }
+        return std::min(box_distance(x, y, 17.0f, 33.0f, 11.0f, 5.0f, 2.0f), triangle_distance(x, y, {{{41.0f, 33.0f}, {26.0f, 46.0f}, {26.0f, 20.0f}}}));
+    }
+    if (part == 1) {
+        return 1e9f;
+    }
+    PencilAxes p = pencil_axes(x, y);
+    return std::min(box_distance(p.u, p.v, -4.0f, 0.0f, 17.0f, 7.5f, 3.0f), triangle_distance(p.u, p.v, {{{26.0f, 0.0f}, {13.0f, 7.5f}, {13.0f, -7.5f}}}));
+}
+
+bool icon_dark(int icon, float x, float y) {
+    if (icon == 1) {
+        return box_distance(x, y, 45.0f, 34.0f, 6.0f, 15.0f, 1.5f) < 0.0f;
+    }
+    if (icon == 2) {
+        PencilAxes p = pencil_axes(x, y);
+        return box_distance(p.u, p.v, -14.0f, 0.0f, 1.6f, 7.5f, 0.0f) < 0.0f || triangle_distance(p.u, p.v, {{{26.0f, 0.0f}, {21.5f, 2.6f}, {21.5f, -2.6f}}}) < 0.0f;
+    }
+    return false;
+}
+
+std::array<int, 4> palette_colour(const Label& label, uint32_t index);
+
+void draw_icon(const Label& target, int icon) {
+    constexpr std::array<int, 3> kFill = {255, 230, 0};
+    constexpr std::array<int, 3> kLine = {16, 74, 205};
+    constexpr float kOutline = 1.3f;
+    constexpr float kShadow = 2.5f;
+    constexpr int kSamples = 4;
+    std::vector<std::array<int, 4>> colours;
+    for (uint32_t i = 0; i < target.entries; i++) {
+        colours.push_back(palette_colour(target, i));
+    }
+    for (int py = 0; py < kIconSize; py++) {
+        for (int px = 0; px < kIconSize; px++) {
+            int sum[3] = {};
+            int covered = 0;
+            for (int sy = 0; sy < kSamples; sy++) {
+                for (int sx = 0; sx < kSamples; sx++) {
+                    float x = static_cast<float>(px) + (static_cast<float>(sx) + 0.5f) / kSamples;
+                    float y = static_cast<float>(py) + (static_cast<float>(sy) + 0.5f) / kSamples;
+                    const std::array<int, 3>* colour = nullptr;
+                    for (int part = 0; part < 2; part++) {
+                        if (icon_shape(icon, part, x - kShadow, y - kShadow) < kOutline || icon_shape(icon, part, x, y) < kOutline) {
+                            colour = &kLine;
+                        }
+                        if (icon_shape(icon, part, x, y) < 0.0f) {
+                            colour = part == 0 && icon_dark(icon, x, y) ? &kLine : &kFill;
+                        }
+                    }
+                    if (colour) {
+                        for (int k = 0; k < 3; k++) {
+                            sum[k] += (*colour)[k];
+                        }
+                        covered++;
+                    }
+                }
+            }
+            int a = covered * 255 / (kSamples * kSamples);
+            int r = covered ? sum[0] / covered : 0;
+            int g = covered ? sum[1] / covered : 0;
+            int b = covered ? sum[2] / covered : 0;
+            int best = 0;
+            int best_distance = 1 << 30;
+            for (size_t i = 0; i < colours.size(); i++) {
+                const auto& c = colours[i];
+                int distance = (c[3] - a) * (c[3] - a) * 4 + (a > 0 ? (c[0] - r) * (c[0] - r) + (c[1] - g) * (c[1] - g) + (c[2] - b) * (c[2] - b) : 0);
+                if (distance < best_distance) {
+                    best_distance = distance;
+                    best = static_cast<int>(i);
+                }
+            }
+            uint32_t at = static_cast<uint32_t>(((py / 4) * (kIconSize / 8) + px / 8) * 32 + (py % 4) * 8 + px % 8);
+            wr8(target.data + at, static_cast<uint8_t>(best));
+        }
+    }
+}
+
+void draw_icons() {
+    if (!g_icons.empty()) {
+        return;
+    }
+    g_icons = find_icons();
+    if (g_icons.empty()) {
+        log::write("coop", "the file menu's icons were not found");
+        return;
+    }
+    for (size_t i = 0; i < g_icons.size(); i++) {
+        Label& icon = g_icons[i];
+        icon.original.resize(kIconSize * kIconSize);
+        for (size_t k = 0; k < icon.original.size(); k++) {
+            icon.original[k] = rd8(icon.data + static_cast<uint32_t>(k));
+        }
+        draw_icon(icon, static_cast<int>(i));
+    }
 }
 
 std::array<int, 4> palette_colour(const Label& label, uint32_t index) {
@@ -205,10 +384,17 @@ bool coop_menu_relabel(const std::array<std::string, 3>& texts) {
     for (size_t i = 0; i < 3; i++) {
         draw_label(g_labels[i], texts[i]);
     }
+    draw_icons();
     return true;
 }
 
 void coop_menu_restore_labels() {
+    for (const Label& icon : g_icons) {
+        for (size_t i = 0; i < icon.original.size(); i++) {
+            wr8(icon.data + static_cast<uint32_t>(i), icon.original[i]);
+        }
+    }
+    g_icons.clear();
     for (const Label& label : g_labels) {
         for (size_t i = 0; i < label.original.size(); i++) {
             wr8(label.data + static_cast<uint32_t>(i), label.original[i]);
@@ -413,6 +599,7 @@ void finish() {
         coop_menu_restore_labels();
     } else {
         g_labels.clear();
+        g_icons.clear();
     }
     coop_menu_clear_texts();
     entry::cancel();
@@ -757,6 +944,7 @@ void coop_menu_frame(bool title) {
     if (!title) {
         if (g_step != Step::Off) {
             g_labels.clear();
+            g_icons.clear();
             coop_menu_clear_texts();
             input::set_injected_buttons(0);
             entry::cancel();
