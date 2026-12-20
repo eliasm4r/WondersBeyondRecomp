@@ -378,6 +378,7 @@ bool g_lobby_to_park = false;
 bool g_lobby_back_ended = false;
 bool g_park_after_lobby = false;
 bool g_in_multi_next = false;
+bool g_multi_to_title = false;
 bool g_park_from_lobby = false;
 
 uint8_t g_heroes_before_lobby = 1;
@@ -596,7 +597,7 @@ void called_frame() {
     std::string names;
     bool scene = false;
     bool other_note = g_held_for != presence::kNotWaiting || g_exit_taken || g_page_noted;
-    if (coop_on() && !g_in_story && !coop_talking()) {
+    if (coop_on() && g_scene == kScenePark && !g_in_story && !coop_talking()) {
         for (const presence::Peer& peer : online::peers()) {
             if (peer.zone == 0 || peer.zone != disc::current_field()) {
                 continue;
@@ -687,7 +688,7 @@ void coop_message_window(uint32_t window) {
         g_alone_armed = false;
         publish_page();
     }
-    if (!g_page_pressed || !coop_on()) {
+    if (!g_page_pressed || !coop_on() || g_scene != kScenePark) {
         return;
     }
     uint32_t zone = disc::current_field();
@@ -806,8 +807,26 @@ void pick_scene(Cpu& c, HleFunction original) {
     original(c);
 }
 
+bool multi_goes_to_title(Cpu& c) {
+    constexpr uint32_t kFindSceneParameter = 0x80207970;
+    constexpr uint32_t kResultList = 0xac;
+    Cpu kept = c;
+    uint32_t out = c.r[1] - 0x40;
+    wr32(out, 1);
+    c.r[1] -= 0x80;
+    call(c, kSceneManagerGet);
+    c.r[4] = c.r[3] + kResultList;
+    c.r[3] = out;
+    c.r[5] = kChallengeName;
+    call(c, kFindSceneParameter);
+    bool title = c.r[3] != 0 && rd32(out) == 0;
+    c = kept;
+    return title;
+}
+
 void sequencer_multi_next(Cpu& c, HleFunction original) {
     g_park_after_lobby = false;
+    g_multi_to_title = multi_goes_to_title(c);
     g_in_multi_next = true;
     original(c);
     g_in_multi_next = false;
@@ -873,7 +892,7 @@ void field_data_load(Cpu& c, HleFunction original) {
 
 void add_scene_parameter(Cpu& c, HleFunction original) {
     uint32_t lobby_players = coop_lobby_players();
-    if (lobby_players > 0 && !g_online_attraction && g_in_multi_next && (guest_text_is(c.r[4], "FromMulti") || guest_text_is(c.r[4], "AttractionId") || guest_text_is(c.r[4], "PlayerNum"))) {
+    if (lobby_players > 0 && !g_online_attraction && g_in_multi_next && g_multi_to_title && (guest_text_is(c.r[4], "FromMulti") || guest_text_is(c.r[4], "AttractionId") || guest_text_is(c.r[4], "PlayerNum"))) {
         return;
     }
     if (g_online_attraction && g_scene == kScenePark && guest_text_is(c.r[4], "PokemonId")) {
