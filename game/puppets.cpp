@@ -596,7 +596,7 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
     std::array<float, 3> back{};
     float hero_dx = shown.position[0] - hero[0];
     float hero_dz = shown.position[2] - hero[2];
-    if (coop_in_scene() && peer.pose.waiting == presence::kWaitingScene && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
+    if (coop_in_scene() && coop_talking() && peer.pose.waiting == presence::kWaitingScene && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
         const auto& peers = online::peers();
         int slot = static_cast<int>(std::count_if(peers.begin(), peers.end(), [&](const presence::Peer& other) { return other.id < peer.id; }));
         float side = (slot % 2 == 0 ? 1.0f : -1.0f) * kSceneGap * static_cast<float>(1 + slot / 2);

@@ -28,6 +28,7 @@ bool coop_in_scene();
 bool coop_skip_ready(bool wanted, bool skipping);
 void coop_dialogue_label(const std::string& label);
 void coop_message_window(uint32_t window);
+bool coop_talking();
 void coop_challenge_step();
 void battle_step(Cpu& c, HleFunction original);
 void attraction_result(const std::string& name, uint32_t attraction, uint32_t score);

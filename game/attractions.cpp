@@ -536,6 +536,8 @@ bool g_page_story = false;
 bool g_page_noted = false;
 std::array<uint32_t, 2> g_pages_done{};
 std::map<uint32_t, uint32_t> g_window_states;
+uint64_t g_dialogue_step = 0;
+constexpr uint64_t kTalkSteps = 90;
 
 uint32_t text_hash(const std::string& text) {
     uint32_t hash = 2166136261u;
@@ -579,6 +581,10 @@ bool peer_read_page(const presence::Peer& peer, uint32_t key, bool story) {
 
 }
 
+bool coop_talking() {
+    return g_dialogue_step != 0 && g_hud_step - g_dialogue_step <= kTalkSteps;
+}
+
 void coop_dialogue_label(const std::string& label) {
     if (label.rfind("NAME_", 0) == 0 || label.rfind("TITLE_", 0) == 0) {
         return;
@@ -590,6 +596,9 @@ void coop_dialogue_label(const std::string& label) {
 void coop_message_window(uint32_t window) {
     uint32_t state = rd32(window + kWindowState);
     uint32_t& previous = g_window_states[window];
+    if (state == 2 || state == kWindowWaiting) {
+        g_dialogue_step = g_hud_step;
+    }
     bool entered = state == kWindowWaiting && previous != kWindowWaiting;
     previous = state;
     if (entered) {
