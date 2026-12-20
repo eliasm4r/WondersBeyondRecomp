@@ -548,7 +548,7 @@ uint32_t text_hash(const std::string& text) {
 }
 
 void publish_page() {
-    online::set_page(g_page_key == 0 ? 0 : g_page_key | (g_page_pressed ? 1u : 0u), g_pages_done);
+    online::set_page(g_page_key == 0 ? 0 : g_page_key | (g_page_pressed ? 1u : 0u) | (g_page_story ? 2u : 0u), g_pages_done);
 }
 
 void page_done() {
@@ -566,7 +566,7 @@ void page_done() {
 }
 
 bool peer_read_page(const presence::Peer& peer, uint32_t key, bool story) {
-    uint32_t at = peer.pose.page_ready & ~1u;
+    uint32_t at = peer.pose.page_ready & ~3u;
     if (peer.pose.pages_done[0] == key || peer.pose.pages_done[1] == key) {
         return true;
     }
@@ -579,6 +579,61 @@ bool peer_read_page(const presence::Peer& peer, uint32_t key, bool story) {
     return at != g_pages_done[0] && at != g_pages_done[1];
 }
 
+}
+
+bool g_called_noted = false;
+bool g_called = false;
+uint64_t g_called_since = 0;
+constexpr uint64_t kCalledSteps = 45;
+
+void called_frame() {
+    std::string names;
+    bool scene = false;
+    bool other_note = g_held_for != presence::kNotWaiting || g_exit_taken || g_page_noted;
+    if (coop_on() && !g_in_story && !coop_talking()) {
+        for (const presence::Peer& peer : online::peers()) {
+            if (peer.zone == 0 || peer.zone != disc::current_field()) {
+                continue;
+            }
+            uint32_t at = peer.pose.page_ready & ~3u;
+            bool reading = (peer.pose.page_ready & 2u) != 0 && at != g_pages_done[0] && at != g_pages_done[1];
+            bool in_scene = peer.pose.waiting == presence::kWaitingScene;
+            if (reading || in_scene) {
+                names += (names.empty() ? "" : ", ") + peer.name;
+                scene = scene || (in_scene && !reading);
+            }
+        }
+    }
+    if (g_called != !names.empty()) {
+        log::write("online", names.empty() ? "no player waits for us any more" : "%s waits for us in a story scene or dialogue", names.c_str());
+    }
+    g_called = !names.empty();
+    if (!g_called) {
+        g_called_since = 0;
+    } else if (g_called_since == 0) {
+        g_called_since = g_hud_step;
+    }
+    if (other_note || (g_called && !g_called_noted && g_hud_step - g_called_since < kCalledSteps)) {
+        names.clear();
+    }
+    if (names.empty()) {
+        if (g_called_noted) {
+            g_called_noted = false;
+            if (!other_note) {
+                g_waiting_names.clear();
+                hint::clear_note();
+            }
+        }
+        return;
+    }
+    if (g_called_noted && names == g_waiting_names) {
+        return;
+    }
+    g_called_noted = true;
+    g_waiting_names = names;
+    char line[200];
+    std::snprintf(line, sizeof line, ui::label(scene ? "hint.called_scene" : "hint.called_page"), names.c_str());
+    hint::note({line}, 0.0);
 }
 
 bool coop_talking() {
@@ -606,8 +661,8 @@ void coop_message_window(uint32_t window) {
             page_done();
         }
         uint32_t index = g_label_pages[g_dialogue_label]++;
-        g_page_key = (g_dialogue_label * 31u + index * 2u) & ~1u;
-        g_page_key = g_page_key == 0 ? 2 : g_page_key;
+        g_page_key = (g_dialogue_label * 31u + index * 4u) & ~3u;
+        g_page_key = g_page_key == 0 ? 4 : g_page_key;
         g_page_window = window;
         g_page_story = g_dialogue_story;
         g_page_pressed = false;
@@ -640,6 +695,9 @@ void coop_message_window(uint32_t window) {
     }
     if (missing > 0 && !go_alone()) {
         wr8(window + kWindowFlags, static_cast<uint8_t>(flags & ~kWindowConfirmed));
+        if (!g_page_noted) {
+            log::write("online", "waiting for the other players to read the page");
+        }
         g_page_noted = true;
         show_waiting("hint.waiting_page", missing, names);
         return;
@@ -1173,6 +1231,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     original(c);
     update_prompts();
+    called_frame();
     constexpr uint64_t kSceneHiddenSteps = 60;
     constexpr uint64_t kShownSteps = 4;
     constexpr uint64_t kFrameGoneSteps = 10;
@@ -1246,7 +1305,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         call(c, kEndScene);
     }
     static auto next_join = std::chrono::steady_clock::now();
-    if (park && !g_exit_held && !g_in_story && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
+    if (park && !g_exit_held && !g_in_story && !g_called && !coop_talking() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
         next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         if (uint32_t zone = coop_zone_to_join(c)) {
             log::write("online", "going to zone %04u where the other players are", zone);
