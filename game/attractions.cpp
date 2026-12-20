@@ -590,6 +590,7 @@ bool peer_read_page(const presence::Peer& peer, uint32_t key, bool story) {
 
 bool g_called_noted = false;
 bool g_called = false;
+std::string g_called_names;
 uint64_t g_called_since = 0;
 constexpr uint64_t kCalledSteps = 45;
 
@@ -626,18 +627,19 @@ void called_frame() {
     if (names.empty()) {
         if (g_called_noted) {
             g_called_noted = false;
+            g_called_names.clear();
             if (!other_note) {
-                g_waiting_names.clear();
                 hint::clear_note();
             }
         }
         return;
     }
-    if (g_called_noted && names == g_waiting_names) {
+    if (g_called_noted && names == g_called_names) {
         return;
     }
     g_called_noted = true;
-    g_waiting_names = names;
+    g_called_names = names;
+    g_waiting_names.clear();
     char line[200];
     std::snprintf(line, sizeof line, ui::label(scene ? "hint.called_scene" : "hint.called_page"), names.c_str());
     hint::note({line}, 0.0);
