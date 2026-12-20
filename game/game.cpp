@@ -873,6 +873,7 @@ void set_input_period(Cpu& c, uint64_t period) {
 
 void message_update(Cpu& c, HleFunction original) {
     uint32_t message = c.r[3];
+    coop_message_window(message);
     uint32_t state = rd32(message + kMessageState);
     if (g_scene_skip.active && state == kMessageWaiting) {
         wr8(message + kMessageFlags, static_cast<uint8_t>(rd8(message + kMessageFlags) | kMessageConfirmed));

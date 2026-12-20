@@ -1,4 +1,5 @@
 #include "coop_menu.h"
+#include "attractions.h"
 
 #include <cmath>
 #include <cstdlib>
@@ -220,6 +221,9 @@ void message_text_by_index(Cpu& c, HleFunction original) {
     uint32_t message = c.r[3];
     uint32_t index = c.r[4];
     original(c);
+    if (c.r[3] != 0) {
+        coop_dialogue_label(label_of(message, index));
+    }
     if (!g_texts.empty() && c.r[3] != 0 && host_block() != 0) {
         std::string label = label_of(message, index);
         auto text = g_texts.find(label);

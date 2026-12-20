@@ -519,6 +519,129 @@ bool coop_waiting() {
     return g_exit_held || g_held_for != presence::kNotWaiting;
 }
 
+namespace {
+
+constexpr uint32_t kWindowState = 0x0C;
+constexpr uint32_t kWindowWaiting = 3;
+constexpr uint32_t kWindowFlags = 0x3A;
+constexpr uint8_t kWindowConfirmed = 0x04;
+
+uint32_t g_dialogue_label = 0;
+bool g_dialogue_story = false;
+std::map<uint32_t, uint32_t> g_label_pages;
+uint32_t g_page_key = 0;
+uint32_t g_page_window = 0;
+bool g_page_pressed = false;
+bool g_page_story = false;
+bool g_page_noted = false;
+std::array<uint32_t, 2> g_pages_done{};
+std::map<uint32_t, uint32_t> g_window_states;
+
+uint32_t text_hash(const std::string& text) {
+    uint32_t hash = 2166136261u;
+    for (unsigned char letter : text) {
+        hash = (hash ^ letter) * 16777619u;
+    }
+    return hash;
+}
+
+void publish_page() {
+    online::set_page(g_page_key == 0 ? 0 : g_page_key | (g_page_pressed ? 1u : 0u), g_pages_done);
+}
+
+void page_done() {
+    if (g_page_key != 0) {
+        g_pages_done = {g_page_key, g_pages_done[0]};
+    }
+    g_page_key = 0;
+    g_page_pressed = false;
+    publish_page();
+    if (g_page_noted) {
+        g_page_noted = false;
+        g_waiting_names.clear();
+        hint::clear_note();
+    }
+}
+
+bool peer_read_page(const presence::Peer& peer, uint32_t key, bool story) {
+    uint32_t at = peer.pose.page_ready & ~1u;
+    if (peer.pose.pages_done[0] == key || peer.pose.pages_done[1] == key) {
+        return true;
+    }
+    if (at == key) {
+        return (peer.pose.page_ready & 1u) != 0;
+    }
+    if (at == 0) {
+        return !story;
+    }
+    return at != g_pages_done[0] && at != g_pages_done[1];
+}
+
+}
+
+void coop_dialogue_label(const std::string& label) {
+    if (label.rfind("NAME_", 0) == 0 || label.rfind("TITLE_", 0) == 0) {
+        return;
+    }
+    g_dialogue_label = text_hash(label);
+    g_dialogue_story = label.size() > 6 && label[0] == 'C' && std::isdigit(static_cast<unsigned char>(label[1])) && std::isdigit(static_cast<unsigned char>(label[4])) && label[5] == '_';
+}
+
+void coop_message_window(uint32_t window) {
+    uint32_t state = rd32(window + kWindowState);
+    uint32_t& previous = g_window_states[window];
+    bool entered = state == kWindowWaiting && previous != kWindowWaiting;
+    previous = state;
+    if (entered) {
+        if (g_page_key != 0) {
+            page_done();
+        }
+        uint32_t index = g_label_pages[g_dialogue_label]++;
+        g_page_key = (g_dialogue_label * 31u + index * 2u) & ~1u;
+        g_page_key = g_page_key == 0 ? 2 : g_page_key;
+        g_page_window = window;
+        g_page_story = g_dialogue_story;
+        g_page_pressed = false;
+        publish_page();
+    }
+    if (window != g_page_window || g_page_key == 0) {
+        return;
+    }
+    if (state != kWindowWaiting) {
+        page_done();
+        return;
+    }
+    uint8_t flags = rd8(window + kWindowFlags);
+    if ((flags & kWindowConfirmed) != 0 && !g_page_pressed) {
+        g_page_pressed = true;
+        g_alone_armed = false;
+        publish_page();
+    }
+    if (!g_page_pressed || !coop_on()) {
+        return;
+    }
+    uint32_t zone = disc::current_field();
+    int missing = 0;
+    std::string names;
+    for (const presence::Peer& peer : online::peers()) {
+        if (zone != 0 && peer.zone == zone && !peer_read_page(peer, g_page_key, g_page_story)) {
+            missing++;
+            names += (names.empty() ? "" : ", ") + peer.name;
+        }
+    }
+    if (missing > 0 && !go_alone()) {
+        wr8(window + kWindowFlags, static_cast<uint8_t>(flags & ~kWindowConfirmed));
+        g_page_noted = true;
+        show_waiting("hint.waiting_page", missing, names);
+        return;
+    }
+    wr8(window + kWindowFlags, static_cast<uint8_t>(flags | kWindowConfirmed));
+    if (g_page_noted) {
+        log::write("online", missing == 0 ? "everyone read the page" : "goes on with the page alone");
+    }
+    page_done();
+}
+
 void pick_scene(Cpu& c, HleFunction original) {
     int scene = static_cast<int>(c.r[3]);
     bool together = g_online_attraction;

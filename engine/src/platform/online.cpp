@@ -841,6 +841,17 @@ void set_buttons(uint32_t held) {
     g_buttons_pressed |= held;
 }
 
+uint32_t g_page_ready = 0;
+std::array<uint32_t, 2> g_pages_done{};
+
+void set_page(uint32_t ready, const std::array<uint32_t, 2>& done) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_page_ready = ready;
+    g_pages_done = done;
+    g_pose.page_ready = ready;
+    g_pose.pages_done = done;
+}
+
 void set_lobby(bool ready, bool launch) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_ready = ready;
@@ -857,6 +868,8 @@ void update(const std::array<float, 3>& position, uint32_t zone, const presence:
     g_pose.skip = g_skip;
     g_pose.ready = g_ready;
     g_pose.launch = g_launch;
+    g_pose.page_ready = g_page_ready;
+    g_pose.pages_done = g_pages_done;
     g_pose.color = own_color_index();
     if (g_pose.color != 0 && g_session) {
         for (const auto& player : given_colors(0)) {
