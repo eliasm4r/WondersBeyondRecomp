@@ -607,7 +607,11 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         }
     } else if (coop_on() && hero_dx * hero_dx + hero_dz * hero_dz < kOverlap * kOverlap && ground_axes(right, back)) {
         float apart = std::sqrt(hero_dx * hero_dx + hero_dz * hero_dz);
-        float sign = peer.id < online::own_id() ? -1.0f : 1.0f;
+        const auto& everyone = online::peers();
+        uint32_t self = online::own_id();
+        auto rank = [&](uint32_t id) { return static_cast<int>(std::count_if(everyone.begin(), everyone.end(), [&](const presence::Peer& other) { return other.id < id; })) + (self < id ? 1 : 0); };
+        int steps = rank(peer.id) - rank(self);
+        float sign = steps < 0 ? -1.0f : 1.0f;
         float x = hero_dx + right[0] * sign * kOverlapLean;
         float z = hero_dz + right[2] * sign * kOverlapLean;
         float length = std::sqrt(x * x + z * z);
@@ -616,7 +620,7 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
             z = right[2] * sign;
             length = 1.0f;
         }
-        float wanted = apart + kOverlapGap * (1.0f - apart / kOverlap);
+        float wanted = apart + kOverlapGap * static_cast<float>(std::max(1, std::abs(steps))) * (1.0f - apart / kOverlap);
         shown.position[0] = hero[0] + x / length * wanted;
         shown.position[2] = hero[2] + z / length * wanted;
     }
