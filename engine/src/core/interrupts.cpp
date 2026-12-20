@@ -286,7 +286,7 @@ void poll_interrupts(Cpu& c) {
         constexpr bool kSleepsWhenIdle = true;
 #endif
         if (resting && kSleepsWhenIdle && sleeps()) {
-            constexpr std::chrono::microseconds kSpin(250);
+            constexpr std::chrono::microseconds kSpin(100);
             constexpr std::chrono::microseconds kLongestSleep(1000);
             auto ipc_wait = ipc::idle_wait();
             if (ipc_wait <= kSpin) {
