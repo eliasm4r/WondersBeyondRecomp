@@ -667,6 +667,9 @@ void coop_message_window(uint32_t window) {
     uint32_t state = rd32(window + kWindowState);
     uint32_t& previous = g_window_states[window];
     if (state == 2 || state == kWindowWaiting) {
+        if (!coop_talking()) {
+            g_label_pages.clear();
+        }
         g_dialogue_step = g_hud_step;
     }
     bool entered = state == kWindowWaiting && previous != kWindowWaiting;

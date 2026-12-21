@@ -740,6 +740,13 @@ void test_coop_rules() {
     same = mine;
     same[1] = 0x01;
     CHECK(wp::game::won_beyond(mine.data(), same.data()));
+    std::vector<wp::presence::Event> events(3);
+    events[0].kind = wp::game::kSharedDamage;
+    events[1].kind = wp::game::kAttractionResult;
+    events[2].kind = 1;
+    CHECK(wp::game::event_to_drop(events) == 2);
+    events[2].kind = wp::game::kSharedDamage;
+    CHECK(wp::game::event_to_drop(events) == 0);
 }
 
 void test_achievement_rules() {

@@ -43,7 +43,7 @@ void apply_hits(Cpu& c) {
             if (static_cast<int32_t>(event.serial - newest) > 0) {
                 newest = event.serial;
             }
-            if (known != g_hits_heard.end() && event.kind == kSharedDamage && static_cast<int32_t>(event.serial - last) > 0) {
+            if (known != g_hits_heard.end() && event.kind == kSharedDamage && peer.zone != 0 && peer.zone == disc::current_field() && static_cast<int32_t>(event.serial - last) > 0) {
                 apply_shared_damage(c, event.id, event.f1, event.f2, event.offset[0]);
             }
             if (known != g_hits_heard.end() && event.kind == kAttractionResult && static_cast<int32_t>(event.serial - last) > 0) {

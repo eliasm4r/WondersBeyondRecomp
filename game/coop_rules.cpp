@@ -55,6 +55,15 @@ bool merge_items(uint8_t* mine, const uint8_t* theirs) {
 
 }
 
+size_t event_to_drop(const std::vector<presence::Event>& events) {
+    for (size_t i = 0; i < events.size(); i++) {
+        if (events[i].kind != kSharedDamage && events[i].kind != kAttractionResult) {
+            return i;
+        }
+    }
+    return 0;
+}
+
 uint16_t save_chapter(const uint8_t* save) {
     return be16(save);
 }

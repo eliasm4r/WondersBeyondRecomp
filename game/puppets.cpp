@@ -1,4 +1,5 @@
 #include "puppets.h"
+#include "coop_rules.h"
 #include "attractions.h"
 #include "modifiers.h"
 

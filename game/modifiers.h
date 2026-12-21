@@ -40,9 +40,7 @@ void effect_stop(Cpu& c, HleFunction original) {
     original(c);
 }
 void life_damage(Cpu& c, HleFunction original);
-constexpr uint32_t kSharedDamage = 11;
 void apply_shared_damage(Cpu& c, uint32_t life, float damage, float most, float after);
-constexpr uint32_t kAttractionResult = 12;
 void send_attraction_result(uint32_t attraction, uint32_t score);
 
 }

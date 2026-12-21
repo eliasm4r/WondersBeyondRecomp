@@ -4,6 +4,7 @@
 #include "attractions.h"
 #include "puppets.h"
 #include "coop.h"
+#include "coop_rules.h"
 #include "swim_animations.h"
 
 #include <algorithm>
@@ -266,12 +267,14 @@ std::array<float, 3> hero_position() {
 std::vector<presence::Event> fresh_events() {
     g_event_frame++;
     g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return g_event_frame - recent.frame > kEventFrames; }), g_recent.end());
-    if (g_recent.size() > presence::kMostEvents) {
-        g_recent.erase(g_recent.begin(), g_recent.end() - presence::kMostEvents);
-    }
     std::vector<presence::Event> events;
     for (const RecentEvent& recent : g_recent) {
         events.push_back(recent.event);
+    }
+    while (events.size() > presence::kMostEvents) {
+        auto dropped = static_cast<std::ptrdiff_t>(event_to_drop(events));
+        events.erase(events.begin() + dropped);
+        g_recent.erase(g_recent.begin() + dropped);
     }
     return events;
 }
