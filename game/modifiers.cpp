@@ -795,6 +795,10 @@ void swim_frame(Cpu& c, bool active) {
     if (!active) {
         return;
     }
+    if (rd32(s.accessor) < kFirstPointer || module_at(s.accessor, kEffectSlot) < kFirstPointer) {
+        s = {};
+        return;
+    }
     if (s.lasting && !in_water(s.player)) {
         uint32_t lasting = s.lasting;
         s.lasting = 0;
