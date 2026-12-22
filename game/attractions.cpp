@@ -1001,6 +1001,13 @@ void layout_draw(Cpu& c, HleFunction original) {
     if (g_scene == kSceneTitle || g_scene == kSceneLobby) {
         coop_menu_layout(c);
     }
+    static bool adventure_lobby = false;
+    if (g_scene == kSceneLobby) {
+        adventure_lobby = !g_online_attraction && coop_lobby_players() > 0;
+    }
+    if (adventure_lobby && (guest_text_is(c.r[3] + kLayoutName, "MnAmCharaEffect") || guest_text_is(c.r[3] + kLayoutName, "MnAmBg"))) {
+        return;
+    }
     bool minimap = hud && guest_text_is(c.r[3] + kLayoutName, "MnFdMap");
     if (hud) {
         g_hud_drawn = std::chrono::steady_clock::now();
@@ -1394,6 +1401,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         nand::set_coop_saves(online::synced() || coop_menu_active());
     }
     coop_menu_frame(g_scene == kSceneTitle);
+    rush_menus(c, coop_menu_rushing());
     if (g_scene == kSceneLobby) {
         coop_lobby_frame(!g_online_attraction);
         if (coop_lobby_back() && !g_lobby_back_ended && !g_online_attraction) {

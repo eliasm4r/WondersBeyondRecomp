@@ -753,6 +753,7 @@ constexpr int64_t kSkipHoldMs = 800;
 constexpr int64_t kSkipSharedMs = 1000;
 constexpr float kChargeVeil = 0.35f;
 constexpr double kVeilOut = 0.35;
+constexpr double kMenuVeilOut = 0.15;
 constexpr double kVeilIn = 0.6;
 constexpr double kVeilRelease = 0.2;
 constexpr int64_t kMovieVeilLongestMs = 4000;
@@ -917,6 +918,28 @@ void temp_pool_alloc(Cpu& c, HleFunction original) {
     without_interrupts(c, original);
 }
 
+}
+
+void rush_menus(Cpu& c, bool active) {
+    static bool rushing = false;
+    static uint64_t normal = 0;
+    if (active != rushing) {
+        rushing = active;
+        gx::set_veil(active ? 1.0f : 0.0f, active ? kMenuVeilOut : kVeilOut);
+        set_retrace_speed(active ? kSkipRetraceSpeed : 1);
+        audio::set_silenced(active);
+        log::write("coop", active ? "menus hidden while they change" : "menus shown again");
+    }
+    uint64_t period = read_u64(kInputAlarm + kAlarmPeriod);
+    if (active && normal == 0) {
+        normal = period;
+    }
+    if (normal != 0 && period != (active ? normal / kSkipSpeed : normal)) {
+        set_input_period(c, active ? normal / kSkipSpeed : normal);
+    }
+    if (!active) {
+        normal = 0;
+    }
 }
 
 bool scene_skipping() {
@@ -1101,7 +1124,7 @@ HookFunction hook(const char* name) {
                    {"FindResourceByName", find_resource_by_name},
                    {"FindResourceByNameOther", find_resource_by_name},
                    {"FindResourceByNumber", find_resource_by_number},
-                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"SceneManagerRunBegin", scene_manager_run_begin}, {"LoopPhaseRun", loop_phase_run},
+                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"FileMenuInput", file_menu_input}, {"SceneManagerRunBegin", scene_manager_run_begin}, {"LoopPhaseRun", loop_phase_run},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
                    {"DanceJudge", dance_judge}, {"BashStep", bash_step}, {"FlightScore", flight_score}, {"CakeScore", cake_score}, {"KPADRead", kpad_read_counted}, {"Rand", rand_hook}, {"MessageTextByIndex", message_text_by_index}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},

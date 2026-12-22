@@ -25,6 +25,7 @@ void rand_hook(Cpu& c, HleFunction original);
 bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 bool movie_playing();
 bool scene_skipping();
+void rush_menus(Cpu& c, bool active);
 bool coop_going_to_park();
 void layout_draw(Cpu& c, HleFunction original);
 bool coop_waiting();

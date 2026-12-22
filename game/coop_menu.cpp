@@ -434,7 +434,17 @@ enum class Step { Off, Opening, Menu, Typing, Launching };
 constexpr uint32_t kPageVtable = 0x80458614;
 constexpr uint32_t kPageLayout = 0x1C;
 constexpr uint32_t kPageCursor = 0x40;
-constexpr uint32_t kUp = 0x2;
+constexpr uint32_t kPageState = 0x04;
+constexpr uint32_t kPageFile = 0x10;
+constexpr uint32_t kPageStart = 0x44;
+constexpr uint32_t kPageJoinUsable = 0x64;
+constexpr uint32_t kFileIndex = 0x48;
+constexpr uint32_t kPageWaiting = 2;
+constexpr uint32_t kPagePicked = 3;
+constexpr uint32_t kPageStarting = 4;
+constexpr uint32_t kConfirmMaskOffset = 0x6ab0;
+constexpr uint32_t kStartFile = 0x801840e0;
+constexpr uint64_t kRushLongest = 1800;
 constexpr uint32_t kMenuOpening = 1;
 constexpr uint32_t kTwo = 0x100;
 constexpr uint32_t kOne = 0x200;
@@ -797,9 +807,40 @@ void story_stage(Cpu& c, HleFunction original) {
     constexpr uint32_t kFileMenuOpenReturn = 0x8015723c;
     uint32_t from = c.lr;
     original(c);
-    if (from == kFileMenuOpenReturn && g_step != Step::Off && c.r[3] == 0) {
+    if (from == kFileMenuOpenReturn && (g_step != Step::Off || g_saves_page == SavesPage::Coop) && c.r[3] == 0) {
         c.r[3] = 1;
     }
+}
+
+void file_menu_input(Cpu& c, HleFunction original) {
+    uint32_t page = c.r[3];
+    if (g_step != Step::Launching || rd16(page + kPageState) != kPageWaiting) {
+        original(c);
+        return;
+    }
+    wr8(page + kPageJoinUsable, 1);
+    c.r[4] = rd32(c.r[2] - kConfirmMaskOffset);
+    c.r[6] = 0;
+    original(c);
+    if (rd16(page + kPageState) != kPagePicked) {
+        return;
+    }
+    Cpu kept = c;
+    wr32(page + kPageCursor, 0);
+    c.r[3] = page + kPageStart;
+    c.r[4] = rd32(rd32(page + kPageFile) + kFileIndex);
+    call(c, kStartFile);
+    wr16(page + kPageState, kPageStarting);
+    c = kept;
+}
+
+bool coop_menu_rushing() {
+    bool wanted = g_saves_page == SavesPage::ToCoop || g_step == Step::Opening || g_reopen;
+    static uint64_t from = 0;
+    if (!wanted) {
+        from = g_frame;
+    }
+    return wanted && g_frame - from < kRushLongest;
 }
 
 uint32_t coop_menu_mask() {
@@ -967,6 +1008,7 @@ void coop_menu_frame(bool title) {
             entry::cancel();
             g_step = Step::Off;
             g_page = 0;
+            g_drawn = {};
         }
         if (g_saves_page != SavesPage::Usual) {
             g_saves_page = SavesPage::Usual;
@@ -1012,12 +1054,6 @@ void coop_menu_frame(bool title) {
         return;
     }
     if (g_step == Step::Launching) {
-        if (!g_page) {
-            g_page = find_page(g_menu_layout);
-        }
-        uint32_t cursor = g_page ? rd32(g_page + kPageCursor) : 0;
-        uint64_t since = g_frame - g_step_from;
-        input::set_injected_buttons(menu_on() && cursor != 0 && since % 30 < 4 ? kUp : menu_on() && cursor == 0 && since % 30 >= 15 && since % 30 < 19 ? kTwo : 0);
         return;
     }
     if (list_on() && g_frame - g_step_from > 30) {
