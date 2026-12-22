@@ -4,6 +4,7 @@
 
 #include "wp/cpu.h"
 #include "wp/hle.h"
+#include "wp/presence.h"
 
 namespace wp::game {
 
@@ -40,7 +41,9 @@ void effect_stop(Cpu& c, HleFunction original) {
     original(c);
 }
 void life_damage(Cpu& c, HleFunction original);
-void apply_shared_damage(Cpu& c, uint32_t life, float damage, float most, float after);
+void record(presence::Event event);
+uint32_t controlled_accessor();
+void show_player_at(const std::array<float, 3>& position);
 void send_attraction_result(uint32_t attraction, uint32_t score);
 
 }

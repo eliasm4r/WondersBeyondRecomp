@@ -83,3 +83,6 @@ address,name
 0x80156d00,FileMenuInput
 0x801578b0,FileListStep
 0x80383800,LoopPhaseRun
+0x8009c810,HitTaken
+0x800bfd20,ChallengeStatus
+0x8009c580,HitStep

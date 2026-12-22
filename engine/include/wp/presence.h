@@ -8,7 +8,8 @@
 
 namespace wp::presence {
 
-constexpr size_t kMostEvents = 14;
+constexpr size_t kMostEvents = 11;
+constexpr size_t kMostNpcs = 4;
 constexpr size_t kChatCharacters = 100;
 constexpr size_t kChatBytes = 160;
 constexpr size_t kProgressChunk = 64;
@@ -31,10 +32,17 @@ struct Event {
     uint32_t a = 0;
     uint32_t b = 0;
     uint32_t c = 0;
+    uint32_t d = 0;
     float f1 = 0.0f;
     float f2 = 0.0f;
     std::array<float, 3> offset{};
     std::array<float, 3> vector{};
+};
+
+struct Npc {
+    uint32_t number = 0;
+    std::array<float, 3> position{};
+    float heading = 0.0f;
 };
 
 constexpr size_t kInputFrames = 16;
@@ -64,6 +72,8 @@ struct Pose {
     bool launch = false;
     uint32_t talk = 0;
     uint32_t boxes_read = 0;
+    uint32_t story = 0;
+    std::vector<Npc> npcs;
     uint32_t buttons = 0;
     uint32_t input_frame = 0;
     std::array<Input, kInputFrames> inputs{};

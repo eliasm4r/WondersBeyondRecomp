@@ -28,7 +28,7 @@ namespace wp::presence {
 
 namespace {
 
-constexpr uint32_t kMagic = 0x57425233;
+constexpr uint32_t kMagic = 0x57425234;
 constexpr uint32_t kGoodbye = 0x57425258;
 constexpr size_t kGoodbyeBytes = 8;
 constexpr size_t kVersionAt = 28;
@@ -52,7 +52,10 @@ constexpr size_t kButtonsAt = kEchoHoldAt + 4;
 constexpr size_t kInputFrameAt = kButtonsAt + 4;
 constexpr size_t kInputsAt = kInputFrameAt + 4;
 constexpr size_t kTalkAt = kInputsAt + 6 * kInputFrames;
-constexpr size_t kPacketBytes = kTalkAt + 8;
+constexpr size_t kStoryAt = kTalkAt + 8;
+constexpr size_t kNpcsAt = kStoryAt + 4;
+constexpr size_t kNpcBytes = 20;
+constexpr size_t kPacketBytes = kNpcsAt + kMostNpcs * kNpcBytes;
 constexpr uint32_t kFlagHosting = 1;
 constexpr uint32_t kFlagWaiting = 2;
 constexpr uint32_t kFlagProgress = 4;
@@ -63,9 +66,9 @@ constexpr uint32_t kFlagLaunch = 0x80;
 constexpr size_t kProgressBytes = 8 + kProgressChunk;
 constexpr uint32_t kColorShift = 8;
 constexpr int kLongestPing = 10000;
-constexpr size_t kEventWords = 14;
+constexpr size_t kEventWords = 15;
 constexpr size_t kEventBytes = kEventWords * 4;
-constexpr uint32_t kEventKinds = 13;
+constexpr uint32_t kEventKinds = 14;
 constexpr size_t kMaxOthers = 3;
 constexpr size_t kKeptEvents = kMostEvents * 4;
 constexpr double kPeerTimeout = 5.0;
@@ -151,6 +154,20 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.pose.input_frame = get32(data + kInputFrameAt);
     peer.pose.talk = get32(data + kTalkAt);
     peer.pose.boxes_read = get32(data + kTalkAt + 4);
+    peer.pose.story = get32(data + kStoryAt) >> 16;
+    peer.pose.npcs.clear();
+    for (size_t i = 0; i < std::min<size_t>(get32(data + kStoryAt) & 0xFFFF, kMostNpcs); i++) {
+        const uint8_t* at = data + kNpcsAt + i * kNpcBytes;
+        std::array<float, 4> numbers;
+        for (size_t n = 0; n < numbers.size(); n++) {
+            uint32_t bits = get32(at + 4 + 4 * n);
+            std::memcpy(&numbers[n], &bits, sizeof bits);
+            if (!std::isfinite(numbers[n]) || std::fabs(numbers[n]) > kLargestCoordinate) {
+                return false;
+            }
+        }
+        peer.pose.npcs.push_back({get32(at), {numbers[0], numbers[1], numbers[2]}, numbers[3]});
+    }
     for (size_t i = 0; i < kInputFrames; i++) {
         const uint8_t* at = data + kInputsAt + 6 * i;
         peer.pose.inputs[i] = {static_cast<uint16_t>(at[0] << 8 | at[1]), static_cast<int16_t>(at[2] << 8 | at[3]), static_cast<int16_t>(at[4] << 8 | at[5])};
@@ -203,6 +220,7 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
         event.a = get32(at + 12);
         event.b = get32(at + 16);
         event.c = get32(at + 20);
+        event.d = get32(at + 56);
         std::array<float, 8> numbers;
         for (size_t n = 0; n < numbers.size(); n++) {
             uint32_t bits = get32(at + 24 + 4 * n);
@@ -747,6 +765,19 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     put32(packet + kInputFrameAt, pose.input_frame);
     put32(packet + kTalkAt, pose.talk);
     put32(packet + kTalkAt + 4, pose.boxes_read);
+    size_t npcs = std::min(pose.npcs.size(), kMostNpcs);
+    put32(packet + kStoryAt, pose.story << 16 | static_cast<uint32_t>(npcs));
+    for (size_t i = 0; i < npcs; i++) {
+        uint8_t* at = packet + kNpcsAt + i * kNpcBytes;
+        const Npc& npc = pose.npcs[i];
+        put32(at, npc.number);
+        const std::array<float, 4> numbers = {npc.position[0], npc.position[1], npc.position[2], npc.heading};
+        for (size_t n = 0; n < numbers.size(); n++) {
+            uint32_t bits;
+            std::memcpy(&bits, &numbers[n], sizeof bits);
+            put32(at + 4 + 4 * n, bits);
+        }
+    }
     for (size_t i = 0; i < kInputFrames; i++) {
         uint8_t* at = packet + kInputsAt + 6 * i;
         const Input& input = pose.inputs[i];
@@ -772,6 +803,7 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
         put32(at + 12, event.a);
         put32(at + 16, event.b);
         put32(at + 20, event.c);
+        put32(at + 56, event.d);
         const std::array<float, 8> numbers = {event.f1, event.f2, event.offset[0], event.offset[1], event.offset[2], event.vector[0], event.vector[1], event.vector[2]};
         for (size_t n = 0; n < numbers.size(); n++) {
             uint32_t bits;

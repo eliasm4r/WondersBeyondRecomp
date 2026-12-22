@@ -14,7 +14,7 @@ void busy(const char* label_key);
 void hide();
 void note(const std::vector<std::string>& lines, double progress);
 void clear_note();
-void sign(const std::string& title, const std::string& action, bool pad);
+void sign(const std::string& title, const std::string& action, const std::string& pad);
 void hover_sign(bool over);
 void clear_sign();
 void toast(const std::string& title, const std::string& text, int tier, int earned, int total);

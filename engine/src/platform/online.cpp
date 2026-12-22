@@ -856,6 +856,23 @@ void set_talk(uint32_t talk, uint32_t boxes_read) {
     g_pose.boxes_read = boxes_read;
 }
 
+uint32_t g_story = 0;
+std::vector<presence::Npc> g_npcs;
+
+void set_npcs(uint32_t story, const std::vector<presence::Npc>& npcs) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_story = story;
+    g_npcs = npcs;
+    g_pose.story = story;
+    g_pose.npcs = npcs;
+}
+
+void set_position(const std::array<float, 3>& position) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_position = position;
+    g_pose.sent_ms = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+}
+
 void set_lobby(bool ready, bool launch) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_ready = ready;
@@ -874,6 +891,8 @@ void update(const std::array<float, 3>& position, uint32_t zone, const presence:
     g_pose.launch = g_launch;
     g_pose.talk = g_talk;
     g_pose.boxes_read = g_boxes_read;
+    g_pose.story = g_story;
+    g_pose.npcs = g_npcs;
     g_pose.color = own_color_index();
     if (g_pose.color != 0 && g_session) {
         for (const auto& player : given_colors(0)) {

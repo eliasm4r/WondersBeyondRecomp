@@ -2,6 +2,7 @@
 #include "achievements.h"
 #include "coop.h"
 #include "coop_menu.h"
+#include "coop_world.h"
 #include "modifiers.h"
 #include "prompts.h"
 #include "puppets.h"
@@ -25,6 +26,7 @@
 #include "wp/attraction.h"
 #include <map>
 #include "wp/canvas.h"
+#include "wp/control_names.h"
 #include "wp/gx.h"
 #include "wp/log.h"
 #include "wp/disc.h"
@@ -389,7 +391,7 @@ void title_sign() {
     bool sign = g_scene == kSceneTitle && !coop_menu_active() && g_hud_step - g_file_list_step <= 4 && g_hud_step - g_file_list_from >= 8;
     options::set_title_screen(sign);
     if (sign) {
-        hint::sign(ui::label("title.coop"), ui::label("title.coop_play"), gamepad::pad_last());
+        hint::sign(ui::label("title.coop"), ui::label("title.coop_play"), gamepad::pad_last() ? control_names::pad_button(padmap::kBack, gamepad::shown_family()) : "");
     } else if (shown) {
         hint::clear_sign();
     }
@@ -520,8 +522,7 @@ uint32_t g_dialogue_label = 0;
 Talk g_talk_mode = kTalkNone;
 uint32_t g_talk_id = 0;
 uint32_t g_ask_target = 0;
-uint64_t g_ask_since = 0;
-uint64_t g_ask_step = 0;
+std::array<float, 3> g_ask_place{};
 uint64_t g_talk_since = 0;
 uint32_t g_boxes_read = 0;
 uint32_t g_box = 0;
@@ -531,8 +532,7 @@ bool g_talk_noted = false;
 uint64_t g_dialogue_step = 0;
 constexpr uint64_t kBoxSeenSteps = 2;
 constexpr uint64_t kBoxGoneSteps = 30;
-constexpr uint64_t kAskGoneSteps = 10;
-constexpr uint64_t kAskAgainSteps = 30;
+constexpr float kAskLeave = 6.0f;
 constexpr uint64_t kTalkStartSteps = 600;
 constexpr uint64_t kTalkGoneSteps = 240;
 constexpr float kAskReach = 8.0f;
@@ -591,6 +591,11 @@ bool asks_here(const presence::Peer& peer) {
     return (peer.pose.talk & kTalkMode) != kTalkNone && peer.pose.boxes_read == 0 && (near || same_talk(peer));
 }
 
+bool left_ask() {
+    std::array<float, 3> here = hero_position();
+    return std::hypot(here[0] - g_ask_place[0], here[2] - g_ask_place[2]) > kAskLeave;
+}
+
 void talk_frame() {
     if (g_alone) {
         if (coop_talking() || in_challenge() || scene_skipping()) {
@@ -603,7 +608,7 @@ void talk_frame() {
             publish_waiting();
         }
     }
-    if (g_talk_mode == kTalkAsking && (!coop_on() || g_hud_step - g_ask_step > kAskGoneSteps)) {
+    if (g_talk_mode == kTalkAsking && (!coop_on() || g_scene != kScenePark || g_exit_taken || left_ask())) {
         log::write("online", "no longer asks to talk");
         set_talk(kTalkNone, 0);
         clear_talk_note();
@@ -650,8 +655,7 @@ bool coop_talk_pressed(uint32_t target, uint32_t species, bool pressed) {
         g_alone = false;
         publish_waiting();
     }
-    g_ask_step = g_hud_step;
-    if (g_talk_mode == kTalkAsking && (target != g_ask_target || (pressed && g_hud_step - g_ask_since > kAskAgainSteps))) {
+    if (g_talk_mode == kTalkAsking && pressed && target != g_ask_target) {
         log::write("online", "no longer asks to talk");
         set_talk(kTalkNone, 0);
         clear_talk_note();
@@ -662,11 +666,11 @@ bool coop_talk_pressed(uint32_t target, uint32_t species, bool pressed) {
             return false;
         }
         g_ask_target = target;
-        g_ask_since = g_hud_step;
+        g_ask_place = hero_position();
         set_talk(kTalkAsking, target * 2654435761u);
         log::write("online", "asks to talk to %08x", target);
     }
-    if (!everyone_here("hint.waiting_talk", asks_here)) {
+    if (target != g_ask_target || !everyone_here("hint.waiting_talk", asks_here)) {
         return false;
     }
     log::write("online", "everyone talks to %08x", target);
@@ -1476,6 +1480,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         }
     }
     coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
+    coop_world_frame(c, park && !loading && !g_restoring_field && !g_exit_held);
     if (g_scene == kSceneTitle) {
         nand::set_coop_saves(online::synced() || coop_menu_active());
     }

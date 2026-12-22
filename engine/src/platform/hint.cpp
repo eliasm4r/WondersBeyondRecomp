@@ -146,7 +146,7 @@ options::Image render(const Entry& entry, int client_height) {
         return render_toast(entry, client_height);
     }
     if (entry.motion == Motion::Sign) {
-        return coop_sign::render(client_height, (entry.variant & 1) != 0, (entry.variant & 2) != 0, entry.lines[0], entry.lines[1]);
+        return coop_sign::render(client_height, (entry.variant & 1) != 0, entry.lines[2], entry.lines[0], entry.lines[1]);
     }
     options::Image image;
     if (!canvas::font_ok(canvas::FontId::Body) || entry.lines.empty()) {
@@ -331,13 +331,13 @@ void note(const std::vector<std::string>& lines, double progress) {
     refresh(lock);
 }
 
-void sign(const std::string& title, const std::string& action, bool pad) {
+void sign(const std::string& title, const std::string& action, const std::string& pad) {
     std::unique_lock<std::mutex> lock(g_mutex);
     Entry entry;
     entry.on = true;
-    entry.lines = {title, action};
+    entry.lines = {title, action, pad};
     entry.motion = Motion::Sign;
-    entry.variant = (g_sign.variant & 1) | (pad ? 2 : 0);
+    entry.variant = g_sign.variant & 1;
     bool back = g_sign_leaving;
     g_sign_leaving = false;
     if (entry == g_sign && !back) {

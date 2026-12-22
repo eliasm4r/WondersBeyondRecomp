@@ -1,6 +1,7 @@
 #include "puppets.h"
 #include "coop_rules.h"
 #include "attractions.h"
+#include "coop_world.h"
 #include "modifiers.h"
 
 #include <algorithm>
@@ -100,6 +101,7 @@ constexpr float kRunning = 0.06f;
 constexpr int kSettleFrames = 3;
 constexpr uint32_t kMotionKeepsCurrent = 8;
 constexpr float kGroundLift = 0.5f;
+constexpr float kBodyDrift = 4.0f;
 constexpr float kBaseAgree = 0.5f;
 constexpr float kBodyNear = 4.0f;
 constexpr float kFollowSlack = 0.25f;
@@ -417,7 +419,7 @@ void replay(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t accesso
         if (static_cast<int32_t>(event.serial - newest) > 0) {
             newest = event.serial;
         }
-        if (event.kind == kSharedDamage || event.kind == kAttractionResult) {
+        if (event.kind == kSharedHit || event.kind == kAttractionResult || event.kind == kSharedWin) {
             continue;
         }
         if (event.kind == 10) {
@@ -715,8 +717,8 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
     float hero_dx = shown.position[0] - hero[0];
     float hero_dz = shown.position[2] - hero[2];
     if (g_scene_shown) {
-        shown = beside_scene_hero(static_cast<size_t>(&puppet - g_puppets.data()));
-    } else if (coop_talking() && (coop_talks_with(peer) || (coop_in_scene() && peer.pose.waiting == presence::kWaitingScene)) && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
+        shown = beside_scene_hero(coop_place(puppet.peer));
+    } else if (coop_talking() && coop_in_scene() && peer.pose.waiting == presence::kWaitingScene && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
         const auto& peers = online::peers();
         int slot = static_cast<int>(std::count_if(peers.begin(), peers.end(), [&](const presence::Peer& other) { return other.id < peer.id; }));
         float side = (slot % 2 == 0 ? 1.0f : -1.0f) * kSceneGap * static_cast<float>(1 + slot / 2);
@@ -730,6 +732,9 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
         distance += i == 1 ? 0.0f : gap * gap;
     }
     distance = std::sqrt(distance);
+    if (puppet.base_known && std::fabs(puppet.base[1] - shown.position[1]) > kBodyDrift) {
+        puppet.base[1] = shown.position[1] + kGroundLift;
+    }
     puppet.body_height = puppet.base_known ? puppet.base[1] : shown.position[1] + kGroundLift;
     for (uint32_t i = 0; i < 3; i++) {
         puppet.position[i] = shown.position[i];
@@ -1040,6 +1045,10 @@ bool puppets_position(uint32_t peer, std::array<float, 3>& position) {
         }
     }
     return false;
+}
+
+bool puppets_number(uint32_t number) {
+    return std::any_of(g_puppets.begin(), g_puppets.end(), [&](const Puppet& puppet) { return puppet.handle == number; });
 }
 
 bool puppets_shot_starting(uint32_t accessor) {

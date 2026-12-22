@@ -185,7 +185,7 @@ uint32_t lighter(uint32_t color, int amount) {
 
 }
 
-options::Image render(int client_height, bool selected, bool pad, const std::string& title, const std::string& action) {
+options::Image render(int client_height, bool selected, const std::string& pad, const std::string& title, const std::string& action) {
     std::call_once(g_loaded, load);
     options::Image image;
     const Picture* board = find(kBoard);
@@ -277,14 +277,14 @@ options::Image render(int client_height, bool selected, bool pad, const std::str
     }
     outlined(canvas, canvas::FontId::Heavy, 14 * u, action, bx + 30 * u, by, bx + bw - 6 * u, by + bh, kWhite, selected ? 0xFF964600 : 0xFF286E14, 1.6f * u);
 
-    if (pad) {
+    if (!pad.empty()) {
         float kw = 40 * u;
         float kh = 22 * u;
         float kx = bx - 18 * u;
         float ky = by + 3 * u;
         rounded(canvas, kx, ky, kx + kw, ky + kh, kh / 2, kOutline);
         rounded(canvas, kx + 2 * u, ky + 2 * u, kx + kw - 2 * u, ky + kh - 2 * u, kh / 2 - 2 * u, 0xFF3C4048);
-        outlined(canvas, canvas::FontId::Heavy, 10 * u, "Select", kx + 3 * u, ky, kx + kw - 3 * u, ky + kh, kWhite, 0xFF3C4048, 0.5f * u);
+        outlined(canvas, canvas::FontId::Heavy, 10 * u, pad, kx + 3 * u, ky, kx + kw - 3 * u, ky + kh, kWhite, 0xFF3C4048, 0.5f * u);
     } else {
         float k = 26 * u;
         float kx = bx - 6 * u;

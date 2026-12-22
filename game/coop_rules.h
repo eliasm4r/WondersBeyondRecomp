@@ -8,8 +8,9 @@
 
 namespace wp::game {
 
-constexpr uint32_t kSharedDamage = 11;
+constexpr uint32_t kSharedHit = 11;
 constexpr uint32_t kAttractionResult = 12;
+constexpr uint32_t kSharedWin = 13;
 
 size_t event_to_drop(const std::vector<presence::Event>& events);
 uint16_t save_chapter(const uint8_t* save);

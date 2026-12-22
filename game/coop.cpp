@@ -2,6 +2,7 @@
 #include "attractions.h"
 #include "achievement_rules.h"
 #include "coop_rules.h"
+#include "coop_world.h"
 #include "modifiers.h"
 
 #include <algorithm>
@@ -43,8 +44,12 @@ void apply_hits(Cpu& c) {
             if (static_cast<int32_t>(event.serial - newest) > 0) {
                 newest = event.serial;
             }
-            if (known != g_hits_heard.end() && event.kind == kSharedDamage && peer.zone != 0 && peer.zone == disc::current_field() && static_cast<int32_t>(event.serial - last) > 0) {
-                apply_shared_damage(c, event.id, event.f1, event.f2, event.offset[0]);
+            if (known != g_hits_heard.end() && (event.kind == kSharedHit || event.kind == kSharedWin) && peer.zone != 0 && peer.zone == disc::current_field() && static_cast<int32_t>(event.serial - last) > 0) {
+                if (event.kind == kSharedHit) {
+                    apply_shared_hit(c, event);
+                } else {
+                    apply_shared_win(event);
+                }
             }
             if (known != g_hits_heard.end() && event.kind == kAttractionResult && static_cast<int32_t>(event.serial - last) > 0) {
                 attraction_result(peer.name, event.a, event.b);

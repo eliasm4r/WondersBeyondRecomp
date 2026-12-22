@@ -6,6 +6,6 @@
 
 namespace wp::coop_sign {
 
-options::Image render(int client_height, bool selected, bool pad, const std::string& title, const std::string& action);
+options::Image render(int client_height, bool selected, const std::string& pad, const std::string& title, const std::string& action);
 
 }

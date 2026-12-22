@@ -5,6 +5,7 @@
 #include "puppets.h"
 #include "coop.h"
 #include "coop_rules.h"
+#include "coop_world.h"
 #include "swim_animations.h"
 
 #include <algorithm>
@@ -58,7 +59,8 @@ constexpr uint32_t kOtherLife = 0x64;
 constexpr float kHardSpeed = 1.25f;
 constexpr float kHardDamage = 1.5f;
 constexpr float kHardLife = 1.5f;
-constexpr float kChasePerPlayer = 0.1f;
+constexpr float kChasePerPlayer = 0.2f;
+constexpr float kChaseMost = 1.4f;
 constexpr int kFighterFrames = 1800;
 constexpr uint32_t kPastPointers = 0x81800000;
 constexpr uint32_t kMoveFrame = 0x20;
@@ -163,10 +165,14 @@ std::array<float, 3> vector_at(uint32_t address) {
     return {rdf32(address), rdf32(address + 4), rdf32(address + 8)};
 }
 
+}
+
 void record(presence::Event event) {
     event.serial = ++g_event_serial;
     g_recent.push_back({g_event_frame, event});
 }
+
+namespace {
 
 std::array<float, 3> from_player(const std::array<float, 3>& point) {
     return {point[0] - g_controlled_position[0], point[1] - g_controlled_position[1], point[2] - g_controlled_position[2]};
@@ -1205,11 +1211,14 @@ void shot_effect_at(Cpu& c, HleFunction original) {
     wr32(age, 1);
 }
 
-constexpr uint32_t kLifeTable = 0x80445e40;
-constexpr uint32_t kLifeDamage = 0x800b01c0;
-constexpr uint32_t kLifeNow = 0x8;
-constexpr uint32_t kLifeMost = 0xc;
-bool g_applying_shared = false;
+
+uint32_t controlled_accessor() {
+    return g_in_park && g_frames_since_move < kPlayerActiveFrames * 60 ? g_controlled_accessor : 0;
+}
+
+void show_player_at(const std::array<float, 3>& position) {
+    online::set_position(position);
+}
 
 void send_attraction_result(uint32_t attraction, uint32_t score) {
     presence::Event event;
@@ -1219,31 +1228,7 @@ void send_attraction_result(uint32_t attraction, uint32_t score) {
     record(event);
 }
 
-void apply_shared_damage(Cpu& c, uint32_t life, float damage, float most, float after) {
-    if (!g_in_park || life < kFirstPointer || life >= kPastPointers || rd32(life) != kLifeTable || !(damage > 0.0f && damage < 1e6f) || rdf32(life + kLifeMost) != most) {
-        log::write("online", "shared hit of %g on %08x has no match here", damage, life);
-        return;
-    }
-    float behind = rdf32(life + kLifeNow) - after;
-    if (behind > damage && behind < 1e6f) {
-        log::write("online", "shared hit of %g on %08x catches up to %g", damage, life, after);
-        damage = behind;
-    }
-    Cpu kept = c;
-    c.r[3] = life;
-    c.f[1] = damage;
-    g_applying_shared = true;
-    call(c, kLifeDamage);
-    g_applying_shared = false;
-    c = kept;
-    log::write("online", "shared hit of %g on %08x", damage, life);
-}
-
 void life_damage(Cpu& c, HleFunction original) {
-    if (g_applying_shared) {
-        original(c);
-        return;
-    }
     static const settings::LiveNumber dealt("cheats.damage_dealt", "WP_CHEAT_DAMAGE_DEALT");
     static const settings::LiveNumber taken("cheats.damage_taken", "WP_CHEAT_DAMAGE_TAKEN");
     bool hurt = g_player && rd32(g_player) == kPlayerTable && rd32(rd32(g_player + kPlayerAccessor) + kAccessorLife) == c.r[3];
@@ -1256,22 +1241,13 @@ void life_damage(Cpu& c, HleFunction original) {
             note_fighter(c.r[3]);
         }
     }
-    int players = g_in_park && !hurt && !coop_alone() ? coop_players_here() : 1;
+    int players = g_in_park && !hurt && !coop_alone() && hits_pokemon(c) ? coop_players_here() : 1;
     if (players > 1) {
         scale /= players;
     }
     if (scale != 1.0) {
         c.f[1] = static_cast<float>(damage * scale);
         log::write("cheats", "damage %s %g becomes %g", hurt ? "taken" : "dealt", damage, c.f[1]);
-    }
-    if (players > 1 && c.f[1] > 0.0 && rd32(c.r[3]) == kLifeTable) {
-        presence::Event event;
-        event.kind = kSharedDamage;
-        event.id = c.r[3];
-        event.f1 = c.f[1];
-        event.f2 = rdf32(c.r[3] + kLifeMost);
-        event.offset[0] = std::max(0.0f, rdf32(c.r[3] + kLifeNow) - static_cast<float>(c.f[1]));
-        record(event);
     }
     original(c);
 }
@@ -1284,7 +1260,7 @@ void kinetic_energy_update(Cpu& c, HleFunction original) {
     float k = chasing && percent > 0 ? percent / 100.0f : 1.0f;
     int players = chasing && g_in_park && !coop_alone() ? coop_players_here() : 1;
     if (players > 1) {
-        k *= 1.0f + kChasePerPlayer * static_cast<float>(players - 1);
+        k *= std::min(kChaseMost, 1.0f + kChasePerPlayer * static_cast<float>(players - 1));
     }
     if (hard_mode() && g_in_park && (chasing || fighting(c.r[4]))) {
         k *= kHardSpeed;
