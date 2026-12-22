@@ -360,15 +360,16 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         if (open == open_files.end()) {
             if (open_files.size() >= kMostOpenFiles) {
                 for (auto& [path, handle] : open_files) {
-                    if (handle) {
-                        std::fclose(handle);
-                    }
+                    std::fclose(handle);
                 }
                 open_files.clear();
+                open = open_files.end();
             }
-            open = open_files.emplace(it->path, std::fopen(it->path.c_str(), "rb")).first;
+            if (std::FILE* opened = std::fopen(it->path.c_str(), "rb")) {
+                open = open_files.emplace(it->path, opened).first;
+            }
         }
-        std::FILE* file = open->second;
+        std::FILE* file = open == open_files.end() ? nullptr : open->second;
         if (logging) {
             std::fprintf(stderr, "disc read %llx+%x -> %08x from %s%s\n", static_cast<unsigned long long>(offset), length,
                          destination, it->path.c_str(), file ? "" : " (missing)");

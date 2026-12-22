@@ -4,6 +4,9 @@ target_compile_options(runtime_tests PRIVATE -Wall -Wextra)
 add_test(NAME runtime_tests COMMAND runtime_tests)
 find_package(Python3 REQUIRED COMPONENTS Interpreter)
 add_test(NAME ppc_tests COMMAND Python3::Interpreter -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/recompiler")
+if(EXISTS "${CMAKE_SOURCE_DIR}/installer/steps.py")
+    add_test(NAME setup_tests COMMAND Python3::Interpreter -m unittest discover -s "${CMAKE_CURRENT_SOURCE_DIR}/installer")
+endif()
 set(WP_INSTRUCTION_CASES "${CMAKE_CURRENT_BINARY_DIR}/instruction_cases.cpp")
 add_custom_command(OUTPUT "${WP_INSTRUCTION_CASES}"
     COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/tools/instruction_tests.py" --output "${WP_INSTRUCTION_CASES}"
