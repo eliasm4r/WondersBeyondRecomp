@@ -528,6 +528,8 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
   `installer/sources.zip`. `done` and `keeps_copy` in the manifest let the launcher rebuild from `game/extracted`
   without asking for the disc image again; it leaves out the argument that holds `{game}`, hence the single `--game={game}`.
 - The launcher sets `RECOMPLAUNCHER=1` and brings the updates itself, so the game does not look for one there.
+- `WP_VERSION` and `WP_BUILD` are given only to the files that use them: as definitions of the whole engine, each new
+  version compiled all of it again.
 - Only the sources that changed are written again, so Ninja keeps the other objects: the same small update took
   2 min 56 s before and 19 s now. `game/extracting` exists while the disc is being read, so an extraction cut
   short (launcher closed, power cut) is started again instead of being taken for a complete one.
