@@ -1057,6 +1057,7 @@ void music_play(Cpu& c, HleFunction original) {
     if (c.r[4] == kAttractionMenuMusic && !g_online_attraction && coop_lobby_players() > 0) {
         c.r[4] = kColosseumMenuMusic;
     }
+    c.r[4] = coop_menu_sound(c.r[4]);
     original(c);
 }
 

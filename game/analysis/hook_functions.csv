@@ -81,4 +81,5 @@ address,name
 0x801318f0,SequencerMultiNext
 0x80180560,StoryStage
 0x80156d00,FileMenuInput
+0x801578b0,FileListStep
 0x80383800,LoopPhaseRun

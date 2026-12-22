@@ -17,6 +17,8 @@ bool coop_menu_active();
 bool coop_lobby_backdrop(uint32_t layout);
 void story_stage(Cpu& c, HleFunction original);
 void file_menu_input(Cpu& c, HleFunction original);
+void file_list_step(Cpu& c, HleFunction original);
+uint32_t coop_menu_sound(uint32_t sound);
 bool coop_menu_rushing();
 uint32_t coop_menu_mask();
 uint32_t coop_lobby_players();

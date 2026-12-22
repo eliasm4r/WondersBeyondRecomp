@@ -475,6 +475,20 @@ constexpr uint32_t kPagePicked = 3;
 constexpr uint32_t kPageStarting = 4;
 constexpr uint32_t kConfirmMaskOffset = 0x6ab0;
 constexpr uint32_t kStartFile = 0x801840e0;
+constexpr uint32_t kBackMaskOffset = 0x6aac;
+constexpr uint32_t kPageResult = 0x0C;
+constexpr uint32_t kResultBack = 2;
+constexpr uint32_t kPageGone = 0;
+constexpr uint32_t kListLeaving = 4;
+constexpr uint32_t kListInput = 0x80157630;
+constexpr uint32_t kListOpen = 0x80157ff0;
+constexpr uint32_t kTitleLoader = 0x4C;
+constexpr uint32_t kLoaderStart = 0x80184300;
+constexpr uint32_t kLoaderStep = 0x80184370;
+constexpr uint32_t kLoaderBusy = 0;
+constexpr uint32_t kLoaderDone = 1;
+constexpr uint32_t kSoundConfirm = 0xd2;
+constexpr uint32_t kSoundBack = 0xd4;
 constexpr uint64_t kRushLongest = 1800;
 constexpr uint32_t kMenuOpening = 1;
 constexpr uint32_t kTwo = 0x100;
@@ -518,7 +532,8 @@ enum class SavesPage { Usual, ToCoop, Coop };
 SavesPage g_saves_page = SavesPage::Usual;
 uint64_t g_saves_page_from = 0;
 uint64_t g_list_seen = 0;
-bool g_list_left = false;
+bool g_list_reading = false;
+bool g_list_confirming = false;
 constexpr uint64_t kBackLinger = 90;
 
 bool list_on() {
@@ -527,10 +542,6 @@ bool list_on() {
 
 bool menu_on() {
     return g_frame - g_menu_step <= 4;
-}
-
-bool list_seen() {
-    return g_frame - g_list_seen <= 10;
 }
 
 uint32_t find_page(uint32_t layout) {
@@ -666,7 +677,6 @@ void coop_page_texts() {
 void saves_page(SavesPage page) {
     g_saves_page = page;
     g_saves_page_from = g_frame;
-    g_list_left = false;
     if (page == SavesPage::Usual) {
         coop_menu_clear_texts();
         input::set_injected_buttons(0);
@@ -675,19 +685,17 @@ void saves_page(SavesPage page) {
     }
 }
 
+void leave_coop_files() {
+    log::write("coop", "left the co-op files");
+    if (online::running()) {
+        online::leave();
+    }
+    saves_page(SavesPage::Usual);
+}
+
 void saves_page_frame() {
     uint64_t since = g_frame - g_saves_page_from;
     if (g_saves_page == SavesPage::ToCoop) {
-        if (!g_list_left) {
-            g_list_left = !list_seen() && since > 4;
-            input::set_injected_buttons(!g_list_left && list_on() && since % 40 < 4 ? kOne : 0);
-        } else if (list_on()) {
-            input::set_injected_buttons(0);
-            saves_page(SavesPage::Coop);
-            log::write("coop", "the file list shows the co-op files");
-        } else {
-            input::set_injected_buttons(!list_seen() && since % 40 < 4 ? kTwo : 0);
-        }
         if (since > 900) {
             log::write("coop", "the co-op files did not show");
             saves_page(SavesPage::Usual);
@@ -706,12 +714,8 @@ void saves_page_frame() {
         go(Step::Menu);
         return;
     }
-    if (g_frame - g_list_seen > 60 && since > 60 && !g_reopen) {
-        log::write("coop", "left the co-op files");
-        if (online::running()) {
-            online::leave();
-        }
-        saves_page(SavesPage::Usual);
+    if (g_frame - g_list_seen > 60 && since > 60 && !g_reopen && !g_list_reading) {
+        leave_coop_files();
     }
 }
 
@@ -843,6 +847,63 @@ void story_stage(Cpu& c, HleFunction original) {
     }
 }
 
+uint32_t coop_menu_sound(uint32_t sound) {
+    return g_list_confirming && sound == kSoundBack ? kSoundConfirm : sound;
+}
+
+void file_list_step(Cpu& c, HleFunction original) {
+    uint32_t page = c.r[3];
+    uint32_t loader = rd32(page + kPageFile) + kTitleLoader;
+    if (g_list_reading) {
+        Cpu kept = c;
+        c.r[3] = loader;
+        call(c, kLoaderStep);
+        uint32_t result = c.r[3];
+        if (result == kLoaderDone) {
+            c.r[3] = page;
+            call(c, kListOpen);
+        } else if (result != kLoaderBusy) {
+            log::write("coop", "the files could not be read again");
+            wr16(page + kPageState, kPageGone);
+        }
+        c = kept;
+        if (result == kLoaderBusy) {
+            return;
+        }
+        g_list_reading = false;
+        if (g_saves_page == SavesPage::ToCoop) {
+            saves_page(result == kLoaderDone ? SavesPage::Coop : SavesPage::Usual);
+        }
+        log::write("coop", g_saves_page == SavesPage::Coop ? "the file list shows the co-op files" : "the file list shows the usual files");
+        return;
+    }
+    if (g_saves_page == SavesPage::ToCoop && rd16(page + kPageState) == kPageWaiting) {
+        Cpu kept = c;
+        c.r[4] = rd32(c.r[2] - kBackMaskOffset);
+        c.r[5] = 0;
+        c.r[6] = 0;
+        g_list_confirming = true;
+        call(c, kListInput);
+        g_list_confirming = false;
+        c = kept;
+    }
+    original(c);
+    bool to_usual = g_saves_page == SavesPage::Coop && g_step == Step::Off && !g_reopen;
+    if (rd16(page + kPageState) != kPageGone || rd32(page + kPageResult) != kResultBack || (g_saves_page != SavesPage::ToCoop && !to_usual)) {
+        return;
+    }
+    if (to_usual) {
+        leave_coop_files();
+    }
+    nand::set_coop_saves(online::synced() || coop_menu_active());
+    Cpu kept = c;
+    c.r[3] = loader;
+    call(c, kLoaderStart);
+    c = kept;
+    wr16(page + kPageState, kListLeaving);
+    g_list_reading = true;
+}
+
 void file_menu_input(Cpu& c, HleFunction original) {
     uint32_t page = c.r[3];
     if (g_step != Step::Launching || rd16(page + kPageState) != kPageWaiting) {
@@ -866,7 +927,7 @@ void file_menu_input(Cpu& c, HleFunction original) {
 }
 
 bool coop_menu_rushing() {
-    bool wanted = g_saves_page == SavesPage::ToCoop || g_step == Step::Opening || g_reopen;
+    bool wanted = g_step == Step::Opening || g_reopen;
     static uint64_t from = 0;
     if (!wanted) {
         from = g_frame;
@@ -1031,6 +1092,7 @@ void coop_menu_frame(bool title) {
         online::set_lobby(true, false);
     }
     if (!title) {
+        g_list_reading = false;
         if (g_step != Step::Off) {
             g_labels.clear();
             g_icons.clear();
