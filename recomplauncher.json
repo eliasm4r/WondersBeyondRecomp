@@ -3,6 +3,7 @@
   "format": 1,
   "name": "WondersBeyondRecomp",
   "repo": "eliasm4r/WondersBeyondRecomp",
+  "handles_discord_presence": true,
   "game": {
     "kind": "iso",
     "label": "Your disc image of PokéPark 2: Wonders Beyond, the European Wii release (S2LP01): .iso, .rvz, .wbfs, .wia, .ciso, .gcz or .nfs. The USA and Japanese releases don't work.",
