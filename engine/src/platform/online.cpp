@@ -814,6 +814,10 @@ void set_input(uint32_t frame, const presence::Input& input) {
     if (frame <= g_input_frame) {
         return;
     }
+    if (frame - g_input_frame > g_inputs.size()) {
+        g_input_frame = frame - static_cast<uint32_t>(g_inputs.size());
+        g_inputs = {};
+    }
     for (uint32_t step = g_input_frame + 1; step <= frame; step++) {
         std::copy_backward(g_inputs.begin(), g_inputs.end() - 1, g_inputs.end());
         g_inputs[0] = step == frame ? input : g_inputs[1];
@@ -882,6 +886,14 @@ void update(const std::array<float, 3>& position, uint32_t zone, const presence:
     g_pose.sent_ms = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
     g_zone = zone;
     g_updated = Clock::now();
+}
+
+void set_zone(uint32_t zone) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (zone != g_zone) {
+        g_position = {};
+        g_zone = zone;
+    }
 }
 
 std::vector<presence::Peer> peers() {

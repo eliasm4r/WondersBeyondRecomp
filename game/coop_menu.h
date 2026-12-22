@@ -6,6 +6,7 @@
 
 #include "wp/cpu.h"
 #include "wp/hle.h"
+#include "wp/presence.h"
 
 namespace wp::game {
 
@@ -25,6 +26,8 @@ void coop_lobby_done();
 bool coop_lobby_back();
 void coop_lobby_left();
 bool coop_lobby_waiting();
+bool coop_lobby_leaving();
+presence::Input coop_lobby_stand_in(uint32_t seat, int64_t poll);
 void coop_menu_set_text(const std::string& label, const std::string& text);
 void coop_menu_clear_texts();
 bool coop_menu_relabel(const std::array<std::string, 3>& texts);

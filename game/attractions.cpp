@@ -261,37 +261,7 @@ void show_waiting(const char* label, int missing, const std::string& names) {
     size_t players = static_cast<size_t>(coop_players_here());
     char line[160];
     std::snprintf(line, sizeof line, ui::label(label), static_cast<int>(players) - missing, static_cast<int>(players));
-    hint::note({line, names, ui::label("hint.go_alone")}, static_cast<double>(players - missing) / players);
-}
-
-constexpr double kAloneHoldSeconds = 1.5;
-bool g_alone_armed = false;
-std::chrono::steady_clock::time_point g_alone_since{};
-
-bool go_alone() {
-    bool held = (input::held(0) & input::kButtonPlus) != 0;
-    if (!held || !g_alone_armed) {
-        if (g_alone_since != std::chrono::steady_clock::time_point{}) {
-            hint::hide();
-        }
-        g_alone_since = {};
-        g_alone_armed = !held;
-        return false;
-    }
-    auto now = std::chrono::steady_clock::now();
-    if (g_alone_since == std::chrono::steady_clock::time_point{}) {
-        g_alone_since = now;
-    }
-    double elapsed = std::chrono::duration<double>(now - g_alone_since).count();
-    if (elapsed < kAloneHoldSeconds) {
-        hint::hold("hint.going_alone", kAloneHoldSeconds, elapsed);
-        return false;
-    }
-    hint::hide();
-    g_alone_since = {};
-    g_alone_armed = false;
-    log::write("online", "going on without the other players");
-    return true;
+    hint::note({line, names}, static_cast<double>(players - missing) / players);
 }
 
 int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach = kExitReach, std::string* names = nullptr) {
@@ -480,6 +450,10 @@ void attraction_result(const std::string& name, uint32_t attraction, uint32_t sc
     }
 }
 
+bool coop_going_to_park() {
+    return g_scene == kSceneLobby && !g_online_attraction && coop_lobby_players() > 0 && coop_lobby_leaving();
+}
+
 bool coop_in_scene() {
     return g_in_story || g_held_for == presence::kWaitingScene;
 }
@@ -492,7 +466,6 @@ bool coop_skip_ready(bool wanted, bool skipping) {
         published = flag;
         online::set_skip(flag);
         if (wanted) {
-            g_alone_armed = false;
             log::write("online", "wants to skip the scene");
         }
     }
@@ -507,7 +480,7 @@ bool coop_skip_ready(bool wanted, bool skipping) {
             }
         }
     }
-    bool ready = wanted && (missing == 0 || go_alone());
+    bool ready = wanted && missing == 0;
     if (wanted && !ready) {
         noted = true;
         show_waiting("hint.waiting_skip", missing, names);
@@ -516,7 +489,7 @@ bool coop_skip_ready(bool wanted, bool skipping) {
         g_waiting_names.clear();
         hint::clear_note();
     }
-    if (ready && missing == 0 && coop_on() && coop_players_here() > 1) {
+    if (ready && coop_on() && coop_players_here() > 1) {
         log::write("online", "everyone skips the scene");
     }
     return ready;
@@ -532,6 +505,10 @@ constexpr uint32_t kWindowState = 0x0C;
 constexpr uint32_t kWindowWaiting = 3;
 constexpr uint32_t kWindowFlags = 0x3A;
 constexpr uint8_t kWindowConfirmed = 0x04;
+constexpr uint32_t kBubbleState = 0x0C;
+constexpr uint32_t kBubbleConfirmed = 0x1A;
+constexpr uint32_t kBubbleWritten = 3;
+constexpr uint32_t kBubbleBoxWritten = 5;
 
 uint32_t g_dialogue_label = 0;
 bool g_dialogue_story = false;
@@ -663,8 +640,9 @@ void coop_dialogue_label(const std::string& label) {
     g_dialogue_story = label.size() > 6 && label[0] == 'C' && std::isdigit(static_cast<unsigned char>(label[1])) && std::isdigit(static_cast<unsigned char>(label[4])) && label[5] == '_';
 }
 
-void coop_message_window(uint32_t window) {
-    uint32_t state = rd32(window + kWindowState);
+namespace {
+
+void page_step(uint32_t window, uint32_t state, uint32_t flag, uint8_t confirmed) {
     uint32_t& previous = g_window_states[window];
     if (state == 2 || state == kWindowWaiting) {
         if (!coop_talking()) {
@@ -700,10 +678,9 @@ void coop_message_window(uint32_t window) {
         page_done();
         return;
     }
-    uint8_t flags = rd8(window + kWindowFlags);
-    if ((flags & kWindowConfirmed) != 0 && !g_page_pressed) {
+    uint8_t flags = rd8(flag);
+    if ((flags & confirmed) != 0 && !g_page_pressed) {
         g_page_pressed = true;
-        g_alone_armed = false;
         publish_page();
     }
     if (!g_page_pressed || !coop_on() || g_scene != kScenePark) {
@@ -718,8 +695,8 @@ void coop_message_window(uint32_t window) {
             names += (names.empty() ? "" : ", ") + peer.name;
         }
     }
-    if (missing > 0 && !go_alone()) {
-        wr8(window + kWindowFlags, static_cast<uint8_t>(flags & ~kWindowConfirmed));
+    if (missing > 0) {
+        wr8(flag, static_cast<uint8_t>(flags & ~confirmed));
         if (!g_page_noted) {
             log::write("online", "waiting for the other players to read the page");
         }
@@ -727,11 +704,25 @@ void coop_message_window(uint32_t window) {
         show_waiting("hint.waiting_page", missing, names);
         return;
     }
-    wr8(window + kWindowFlags, static_cast<uint8_t>(flags | kWindowConfirmed));
+    wr8(flag, static_cast<uint8_t>(flags | confirmed));
     if (g_page_noted) {
-        log::write("online", missing == 0 ? "everyone read the page" : "goes on with the page alone");
+        log::write("online", "everyone read the page");
     }
     page_done();
+}
+
+}
+
+void coop_message_window(uint32_t window) {
+    page_step(window, rd32(window + kWindowState), window + kWindowFlags, kWindowConfirmed);
+}
+
+void message_bubble_step(Cpu& c, HleFunction original) {
+    uint32_t bubble = c.r[3];
+    uint32_t state = rd32(bubble + kBubbleState);
+    bool written = state == kBubbleWritten || state == kBubbleBoxWritten;
+    page_step(bubble, written ? kWindowWaiting : 0, bubble + kBubbleConfirmed, 1);
+    original(c);
 }
 
 void pick_scene(Cpu& c, HleFunction original) {
@@ -879,7 +870,6 @@ void end_scene(Cpu& c, HleFunction original) {
     }
     if (exit && coop_on() && exit_waiting_for(keep_publishing(), exit_kind()) > 0) {
         g_exit_held = true;
-        g_alone_armed = false;
         log::write("online", g_exit_to_attraction ? "waiting for the other players at the attraction" : "waiting for the other players at the zone exit");
         return;
     }
@@ -1084,8 +1074,16 @@ void put_float(uint32_t address, float value) {
     wr32(address, std::bit_cast<uint32_t>(value));
 }
 
+constexpr int64_t kLobbyFirstPoll = 0x40000000;
+constexpr int64_t kLobbyQuietPolls = 90;
+bool g_lock_lobby = false;
+
+bool lobby_lockstep_wanted() {
+    return g_scene == kSceneLobby && coop_lobby_players() > 1 && online::running();
+}
+
 bool lockstep_wanted() {
-    return g_scene == kSceneAttraction && coop_lobby_players() > 1 && (g_online_attraction || std::getenv("WP_ONLINE_ATTRACTION"));
+    return lobby_lockstep_wanted() || (g_scene == kSceneAttraction && coop_lobby_players() > 1 && (g_online_attraction || std::getenv("WP_ONLINE_ATTRACTION")));
 }
 
 uint32_t queued_polls(Cpu& c) {
@@ -1101,26 +1099,28 @@ uint32_t queued_polls(Cpu& c) {
 }
 
 void lockstep_frame(Cpu& c) {
-    if (g_scene != kSceneAttraction) {
-        g_lock_armed = false;
+    bool lobby = lobby_lockstep_wanted();
+    if (g_scene != kSceneAttraction || lobby != g_lock_lobby) {
+        g_lock_armed = lobby && lobby == g_lock_lobby && coop_lobby_leaving();
     }
+    g_lock_lobby = lobby;
     bool on = lockstep_wanted() && g_lock_armed;
     if (on && !g_lockstep) {
         g_lockstep = true;
         g_lock_frame = 0;
-        g_lock_poll = queued_polls(c);
+        g_lock_poll = queued_polls(c) + (lobby ? kLobbyFirstPoll : 0);
         g_own_inputs.clear();
         g_own_last = {};
         g_lock_previous = {};
         g_lock_pointer = {};
         g_lock_gone = {};
         online::set_input(0, {});
-        log::write("coop", "attraction in lockstep for %u players, input delay %u frames", coop_lobby_players(), kInputDelay);
+        log::write("coop", "%s in lockstep for %u players, input delay %u frames", lobby ? "Pokémon choice" : "attraction", coop_lobby_players(), kInputDelay);
     } else if (!on && g_lockstep) {
         g_lockstep = false;
         g_lock_previous = {};
         g_lock_pointer = {};
-        log::write("coop", "attraction lockstep over after %lld frames", static_cast<long long>(g_lock_frame));
+        log::write("coop", "lockstep over after %lld frames", static_cast<long long>(g_lock_frame));
     }
     if (!g_lockstep) {
         return;
@@ -1140,6 +1140,7 @@ void note_own_input(uint32_t buffer, uint32_t count) {
             input.x = static_cast<int16_t>(std::clamp(guest_float(buffer + kSamplePointer) * kPointerScale, -32767.0f, 32767.0f));
             input.y = static_cast<int16_t>(std::clamp(guest_float(buffer + kSamplePointer + 4) * kPointerScale, -32767.0f, 32767.0f));
         }
+        input.buttons &= g_lock_lobby ? static_cast<uint16_t>(~(input::kButtonOne | input::kButtonB)) : 0xFFFF;
         g_own_last = input;
     }
     int64_t target = g_lock_poll + kInputDelay;
@@ -1151,7 +1152,7 @@ void note_own_input(uint32_t buffer, uint32_t count) {
 }
 
 presence::Input lockstep_input(uint32_t seat, int64_t poll) {
-    if (poll <= static_cast<int64_t>(kInputDelay)) {
+    if (poll <= static_cast<int64_t>(kInputDelay) || (g_lock_lobby && poll <= kLobbyFirstPoll + kLobbyQuietPolls)) {
         return {};
     }
     if (seat == coop_lobby_seat()) {
@@ -1159,7 +1160,7 @@ presence::Input lockstep_input(uint32_t seat, int64_t poll) {
         return found == g_own_inputs.end() ? presence::Input{} : found->second;
     }
     if (g_lock_gone[seat]) {
-        return {};
+        return g_lock_lobby ? coop_lobby_stand_in(seat, poll) : presence::Input{};
     }
     presence::Input input;
     auto start = std::chrono::steady_clock::now();
@@ -1224,7 +1225,7 @@ void write_sample(uint32_t buffer, uint32_t seat, const presence::Input& input) 
 }
 
 void rand_hook(Cpu& c, HleFunction original) {
-    if (c.lr != kSceneSetupRand && !g_lock_armed && lockstep_wanted()) {
+    if (c.lr != kSceneSetupRand && !g_lock_armed && !lobby_lockstep_wanted() && lockstep_wanted()) {
         g_lock_armed = true;
         wr32(kRandState, coop_lobby_seat_id(0) | 1);
     }
@@ -1254,6 +1255,19 @@ void kpad_read(Cpu& c, HleFunction original) {
     c.r[3] = 1;
 }
 
+void loop_phase_run(Cpu& c, HleFunction original) {
+    constexpr uint32_t kLoopPhase = 0x804ac6e0;
+    constexpr uint32_t kFirstHeldPhase = 4;
+    constexpr uint32_t kLastHeldPhase = 9;
+    constexpr uint32_t kLoopBegin = 0x8002cc90;
+    constexpr uint32_t kLoopEnd = 0x8002d164;
+    uint32_t phase = rd32(kLoopPhase);
+    if (g_held_for != presence::kNotWaiting && c.lr >= kLoopBegin && c.lr < kLoopEnd && phase >= kFirstHeldPhase && phase <= kLastHeldPhase) {
+        return;
+    }
+    original(c);
+}
+
 void scene_manager_run_begin(Cpu& c, HleFunction original) {
     lockstep_frame(c);
     puppets_scene_change(c);
@@ -1261,16 +1275,14 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         std::string names;
         int missing = coop_on() ? exit_waiting_for(keep_publishing(), g_held_for, kAnywhere, &names) : 0;
         bool scene = g_held_for == presence::kWaitingScene;
-        if (missing > 0 && !go_alone()) {
+        if (missing > 0) {
             show_waiting(scene ? "hint.waiting_scene" : "hint.waiting_challenge", missing, names);
             return;
         }
         g_held_for = presence::kNotWaiting;
         g_waiting_names.clear();
         hint::clear_note();
-        if (missing == 0) {
-            log::write("online", scene ? "everyone is in the story scene" : "everyone is in the challenge");
-        }
+        log::write("online", scene ? "everyone is in the story scene" : "everyone is in the challenge");
     }
     original(c);
     update_prompts();
@@ -1305,7 +1317,6 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
             g_story_end_step = g_hud_step;
         } else if (!g_exit_taken && g_hud_step - g_story_end_step > kStoryApartSteps && exit_waiting_for(keep_publishing(), presence::kWaitingScene, kAnywhere) > 0) {
             g_held_for = presence::kWaitingScene;
-            g_alone_armed = false;
             log::write("online", "waiting for the other players to start the story scene");
         }
     }
@@ -1324,7 +1335,6 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         log::write("online", "a challenge starts");
         if (coop_on() && !g_exit_taken && !g_in_story && exit_waiting_for(keep_publishing(), presence::kWaitingChallenge, kAnywhere) > 0) {
             g_held_for = presence::kWaitingChallenge;
-            g_alone_armed = false;
             log::write("online", "waiting for the other players to start the challenge");
         }
     }
@@ -1361,13 +1371,10 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     if (g_exit_held) {
         std::string names;
         int missing = coop_on() ? exit_waiting_for(keep_publishing(), exit_kind(), kExitReach, &names) : 0;
-        bool together = missing == 0 && g_exit_to_attraction;
-        if (missing == 0 || go_alone()) {
+        if (missing == 0) {
             release_exit();
-            if (missing == 0) {
-                log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
-            }
-            if (together && coop_attraction_seats(players_at_attraction()) > 1) {
+            log::write("online", g_exit_to_attraction ? "everyone is at the attraction" : "everyone is at the zone exit");
+            if (g_exit_to_attraction && coop_attraction_seats(players_at_attraction()) > 1) {
                 send_together(c);
             } else if (g_exit_to_attraction && g_attraction >= 0) {
                 go_in_alone();

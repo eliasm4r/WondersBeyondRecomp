@@ -464,6 +464,7 @@ std::array<std::string, 3> g_drawn;
 std::vector<uint32_t> g_seat_ids;
 uint32_t g_own_seat = 0;
 bool g_lobby_started = false;
+bool g_lobby_entered = false;
 std::array<uint64_t, 4> g_absent_frames{};
 constexpr uint64_t kAbsentFrames = 180;
 std::string g_flash;
@@ -707,6 +708,7 @@ void take_seats(const std::vector<uint32_t>* only = nullptr) {
     }
     g_own_seat = static_cast<uint32_t>(std::find(g_seat_ids.begin(), g_seat_ids.end(), own) - g_seat_ids.begin());
     g_lobby_started = false;
+    g_lobby_entered = false;
     g_absent_frames = {};
     input::set_seats(0, kKeptRemotes);
     log::write("coop", "seat %u of %u in the Pokémon choice", g_own_seat + 1, static_cast<unsigned>(g_seat_ids.size()));
@@ -876,9 +878,24 @@ uint32_t coop_attraction_seats(const std::vector<uint32_t>& players) {
     return coop_lobby_players();
 }
 
+presence::Input coop_lobby_stand_in(uint32_t seat, int64_t poll) {
+    int64_t phase = poll / 20 % 4;
+    presence::Input input;
+    input.buttons = static_cast<uint16_t>(phase == 0 ? kTwo : phase == 2 ? (seat == 0 ? kPickLeft : kPickRight) : 0);
+    return input;
+}
+
+bool coop_lobby_leaving() {
+    return g_lobby_started && !g_lobby_back;
+}
+
 void coop_lobby_frame(bool adventure) {
     if (g_seat_ids.empty()) {
         return;
+    }
+    if (!g_lobby_entered) {
+        g_lobby_entered = true;
+        online::set_input(0, {});
     }
     online::set_lobby(true, false);
     if (adventure) {

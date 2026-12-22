@@ -750,6 +750,7 @@ constexpr uint8_t kMovieEnded = 5;
 constexpr uint32_t kMovieSceneStarted = 0x1c;
 constexpr uint32_t kSkipButtons = input::kButtonA | input::kButtonPlus;
 constexpr int64_t kSkipHoldMs = 800;
+constexpr int64_t kSkipSharedMs = 1000;
 constexpr float kChargeVeil = 0.35f;
 constexpr double kVeilOut = 0.35;
 constexpr double kVeilIn = 0.6;
@@ -761,9 +762,11 @@ struct MovieSkip {
     bool armed = false;
     int64_t since = 0;
     bool charging = false;
+    bool wanted = false;
 };
 
 MovieSkip g_movie_skip;
+int64_t g_movie_skipped = 0;
 int64_t g_movie_veiled = 0;
 
 void lift_movie_veil(double delay) {
@@ -792,10 +795,28 @@ bool movie_skip_step(uint32_t owner, bool playing) {
     if (!held) {
         skip.armed = true;
         skip.since = 0;
-    } else if (skip.armed && skip.since == 0) {
+    } else if (skip.armed && skip.since == 0 && !skip.wanted) {
         skip.since = steady_ms();
     }
     int64_t held_for = skip.since != 0 ? steady_ms() - skip.since : 0;
+    skip.wanted = playing && (skip.wanted || (enabled() && held_for >= kSkipHoldMs));
+    if (coop_skip_ready(skip.wanted, g_movie_skipped != 0 && steady_ms() - g_movie_skipped < kSkipSharedMs)) {
+        log::write("game", "movie skipped");
+        wr8(kMoviePlayer + kMovieState, kMovieEnded);
+        skip.armed = false;
+        skip.since = 0;
+        skip.charging = false;
+        skip.wanted = false;
+        gx::set_veil(1.0f, kVeilOut);
+        g_movie_veiled = steady_ms();
+        g_movie_skipped = g_movie_veiled;
+        hint::hide();
+        return true;
+    }
+    if (skip.wanted) {
+        skip.armed = false;
+        skip.since = 0;
+    }
     if (!enabled() || !playing || skip.since == 0) {
         if (skip.charging) {
             skip.charging = false;
@@ -803,17 +824,6 @@ bool movie_skip_step(uint32_t owner, bool playing) {
         }
         hint::hide();
         return false;
-    }
-    if (held_for >= kSkipHoldMs) {
-        log::write("game", "movie skipped");
-        wr8(kMoviePlayer + kMovieState, kMovieEnded);
-        skip.armed = false;
-        skip.since = 0;
-        skip.charging = false;
-        gx::set_veil(1.0f, kVeilOut);
-        g_movie_veiled = steady_ms();
-        hint::hide();
-        return true;
     }
     if (!skip.charging) {
         skip.charging = true;
@@ -909,6 +919,10 @@ void temp_pool_alloc(Cpu& c, HleFunction original) {
 
 }
 
+bool movie_playing() {
+    return g_lone_movie || (g_movie_scene_seen != 0 && steady_ms() - g_movie_scene_seen <= kLoneMovieMs);
+}
+
 bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     static const settings::LiveFlag enabled("game.skip_movies", "WP_SKIP_MOVIES");
     SceneSkip& state = g_scene_skip;
@@ -942,7 +956,7 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     if (!held) {
         state.armed = usable;
         state.since = 0;
-    } else if (state.armed && state.since == 0) {
+    } else if (state.armed && state.since == 0 && !state.wanted) {
         state.since = now;
     }
     int64_t held_for = state.since != 0 ? now - state.since : 0;
@@ -954,7 +968,8 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     if (!scene || active) {
         state.wanted = false;
     }
-    if (coop_skip_ready(state.wanted, active)) {
+    bool movie_shown = movie_playing() || (g_movie_skipped != 0 && now - g_movie_skipped < kSkipSharedMs);
+    if (!movie_shown && coop_skip_ready(state.wanted, active)) {
         active = true;
         state.started = now;
         state.wanted = false;
@@ -1082,12 +1097,12 @@ HookFunction hook(const char* name) {
                    {"FindResourceByName", find_resource_by_name},
                    {"FindResourceByNameOther", find_resource_by_name},
                    {"FindResourceByNumber", find_resource_by_number},
-                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"SceneManagerRunBegin", scene_manager_run_begin},
+                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"SceneManagerRunBegin", scene_manager_run_begin}, {"LoopPhaseRun", loop_phase_run},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
                    {"DanceJudge", dance_judge}, {"BashStep", bash_step}, {"FlightScore", flight_score}, {"CakeScore", cake_score}, {"KPADRead", kpad_read_counted}, {"Rand", rand_hook}, {"MessageTextByIndex", message_text_by_index}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
-                   {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
+                   {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"MessageBubbleStep", message_bubble_step}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage}, {"BattleStep", battle_step},
                    {"AudioSystemInit", audio_hardware_setup}, {"AudioRateConverterInit", audio_hardware_setup}, {"MixerDspInit", audio_hardware_setup},
                    {"DspCheckMailToDsp", dsp_mail_taken}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},

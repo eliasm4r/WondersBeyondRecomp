@@ -296,7 +296,9 @@ void publish_player() {
     for (const presence::Peer& peer : online::peers()) {
         if (names() && peer.zone != 0 && peer.zone == zone) {
             std::array<float, 3> at = peer.position;
-            puppets_position(peer.id, at);
+            if (!puppets_position(peer.id, at) && at == std::array<float, 3>{}) {
+                continue;
+            }
             static const char* const kWaitingTags[] = {nullptr, "online.tag.exit", "online.tag.scene", "online.tag.attraction", "online.tag.challenge"};
             std::string label = peer.name;
             if (peer.pose.waiting < std::size(kWaitingTags) && kWaitingTags[peer.pose.waiting]) {
@@ -438,6 +440,11 @@ bool coop_on() {
 
 void swim_frame(Cpu& c, bool active);
 
+constexpr uint32_t kSaveZone = 0x14a6;
+constexpr int kArrivingFrames = 300;
+uint32_t g_arriving = 0;
+int g_arriving_frames = 0;
+
 void modifiers_frame(Cpu& c, bool park) {
     start_online_once();
     if (uint32_t data = save_data(c)) {
@@ -492,11 +499,21 @@ void modifiers_frame(Cpu& c, bool park) {
             for (uint32_t i = 0; i < std::size(kHeroNames); i++) {
                 pose.character = settings::text("online.hero", nullptr) == kHeroNames[i] ? i : pose.character;
             }
-            online::update({}, 0, pose);
+            uint32_t data = save_data(c);
+            g_arriving = data && coop_going_to_park() ? rd8(data + kSaveZone) * 100u + rd8(data + kSaveZone + 1) : g_arriving;
+            g_arriving_frames = 0;
+            online::update({}, movie_playing() ? disc::current_field() : coop_going_to_park() ? g_arriving : 0, pose);
             ghosts::set_view({}, {});
         }
     }
     report_ended_sounds(c);
+    if (park && online::running()) {
+        uint32_t zone = disc::current_field();
+        if (g_arriving == zone || ++g_arriving_frames > kArrivingFrames) {
+            g_arriving = 0;
+        }
+        online::set_zone(g_arriving != 0 ? g_arriving : zone);
+    }
     publish_player();
     bool active = g_player && rd32(g_player) == kPlayerTable && g_frames_since_move < kPlayerActiveFrames;
     puppets_frame(c, park, active);
@@ -910,6 +927,7 @@ void player_move(Cpu& c, HleFunction original) {
 }
 
 void motion_start(Cpu& c, HleFunction original) {
+    puppets_scene_motion(c.r[4], c.r[6]);
     swim_like_oshawott(c);
     if (c.r[8] == kWholeBody && puppets_blocks_motion(c.r[4])) {
         c.r[8] = 0;
