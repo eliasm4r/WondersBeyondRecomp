@@ -24,6 +24,7 @@ void kpad_read(Cpu& c, HleFunction original);
 void rand_hook(Cpu& c, HleFunction original);
 bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 bool movie_playing();
+bool scene_skipping();
 bool coop_going_to_park();
 void layout_draw(Cpu& c, HleFunction original);
 bool coop_waiting();

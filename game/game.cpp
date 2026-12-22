@@ -919,6 +919,10 @@ void temp_pool_alloc(Cpu& c, HleFunction original) {
 
 }
 
+bool scene_skipping() {
+    return g_scene_skip.active;
+}
+
 bool movie_playing() {
     return g_lone_movie || (g_movie_scene_seen != 0 && steady_ms() - g_movie_scene_seen <= kLoneMovieMs);
 }

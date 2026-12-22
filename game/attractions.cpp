@@ -690,7 +690,7 @@ void page_step(uint32_t window, uint32_t state, uint32_t flag, uint8_t confirmed
     int missing = 0;
     std::string names;
     for (const presence::Peer& peer : online::peers()) {
-        if (zone != 0 && peer.zone == zone && !peer_read_page(peer, g_page_key, g_page_story)) {
+        if (zone != 0 && peer.zone == zone && !scene_skipping() && !peer_read_page(peer, g_page_key, g_page_story)) {
             missing++;
             names += (names.empty() ? "" : ", ") + peer.name;
         }
