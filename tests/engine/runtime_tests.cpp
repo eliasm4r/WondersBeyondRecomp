@@ -375,6 +375,8 @@ void test_presence() {
     chunked.progress_index = 3;
     chunked.progress_total = 5;
     chunked.progress_hash = 77;
+    chunked.talk = 0x1234567A;
+    chunked.boxes_read = 3;
     chunked.progress_chunk[0] = 9;
     chunked.progress_chunk[63] = 8;
     chunked.chat_serial = 4;
@@ -384,7 +386,7 @@ void test_presence() {
     bool saw_chunk = false;
     for (const auto& peer : host.peers()) {
         saw_chunk = saw_chunk || (peer.name == "First" && peer.pose.progress_index == 3 && peer.pose.progress_total == 5 && peer.pose.progress_hash == 77 && peer.pose.progress_chunk[0] == 9 &&
-                                  peer.pose.progress_chunk[63] == 8 && peer.pose.chat_serial == 4);
+                                  peer.pose.progress_chunk[63] == 8 && peer.pose.chat_serial == 4 && peer.pose.talk == 0x1234567A && peer.pose.boxes_read == 3);
     }
     CHECK(saw_chunk);
     wp::presence::Pose pose;

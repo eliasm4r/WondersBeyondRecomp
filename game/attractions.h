@@ -4,6 +4,7 @@
 
 #include "wp/cpu.h"
 #include "wp/hle.h"
+#include "wp/presence.h"
 
 namespace wp::game {
 
@@ -34,6 +35,9 @@ bool coop_in_scene();
 bool coop_skip_ready(bool wanted, bool skipping);
 void coop_dialogue_label(const std::string& label);
 void coop_message_window(uint32_t window);
+bool coop_talk_holds();
+bool coop_talks_with(const presence::Peer& peer);
+bool coop_talk_pressed(uint32_t target, bool pressed);
 void message_bubble_step(Cpu& c, HleFunction original);
 bool coop_talking();
 void coop_challenge_step();

@@ -107,9 +107,10 @@ constexpr float kModelOff = 3.0f;
 constexpr float kSceneCrowd = 3.0f;
 constexpr float kSceneGap = 3.5f;
 constexpr float kSceneStepBack = 1.0f;
-constexpr float kOverlap = 3.0f;
-constexpr float kOverlapGap = 2.5f;
-constexpr float kOverlapLean = 0.5f;
+constexpr float kPushReach = 2.2f;
+constexpr float kPushHeight = 2.0f;
+constexpr float kPushShare = 0.5f;
+constexpr float kPushStep = 0.45f;
 constexpr uint32_t kNameSpace = 0x200;
 constexpr uint32_t kHitSlot = 0x68;
 constexpr uint32_t kJostleSlot = 0x5c;
@@ -715,31 +716,13 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
     float hero_dz = shown.position[2] - hero[2];
     if (g_scene_shown) {
         shown = beside_scene_hero(static_cast<size_t>(&puppet - g_puppets.data()));
-    } else if (coop_in_scene() && coop_talking() && peer.pose.waiting == presence::kWaitingScene && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
+    } else if (coop_talking() && (coop_talks_with(peer) || (coop_in_scene() && peer.pose.waiting == presence::kWaitingScene)) && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
         const auto& peers = online::peers();
         int slot = static_cast<int>(std::count_if(peers.begin(), peers.end(), [&](const presence::Peer& other) { return other.id < peer.id; }));
         float side = (slot % 2 == 0 ? 1.0f : -1.0f) * kSceneGap * static_cast<float>(1 + slot / 2);
         for (int i : {0, 2}) {
             shown.position[i] = hero[i] + right[i] * side - back[i] * kSceneStepBack;
         }
-    } else if (coop_on() && hero_dx * hero_dx + hero_dz * hero_dz < kOverlap * kOverlap && ground_axes(right, back)) {
-        float apart = std::sqrt(hero_dx * hero_dx + hero_dz * hero_dz);
-        const auto& everyone = online::peers();
-        uint32_t self = online::own_id();
-        auto rank = [&](uint32_t id) { return static_cast<int>(std::count_if(everyone.begin(), everyone.end(), [&](const presence::Peer& other) { return other.id < id; })) + (self < id ? 1 : 0); };
-        int steps = rank(peer.id) - rank(self);
-        float sign = steps < 0 ? -1.0f : 1.0f;
-        float x = hero_dx + right[0] * sign * kOverlapLean;
-        float z = hero_dz + right[2] * sign * kOverlapLean;
-        float length = std::sqrt(x * x + z * z);
-        if (length < 1e-3f) {
-            x = right[0] * sign;
-            z = right[2] * sign;
-            length = 1.0f;
-        }
-        float wanted = apart + kOverlapGap * static_cast<float>(std::max(1, std::abs(steps))) * (1.0f - apart / kOverlap);
-        shown.position[0] = hero[0] + x / length * wanted;
-        shown.position[2] = hero[2] + z / length * wanted;
     }
     float distance = 0.0f;
     for (int i = 0; i < 3; i++) {
@@ -1019,6 +1002,34 @@ void step(Cpu& c, bool active, uint32_t frame) {
     }
 }
 
+}
+
+std::array<float, 2> puppets_push(float x, float y, float z) {
+    std::array<float, 2> push{};
+    if (!coop_on() || coop_in_scene() || coop_talk_holds()) {
+        return push;
+    }
+    for (const Puppet& puppet : g_puppets) {
+        if (!puppet.ready || std::fabs(puppet.position[1] - y) > kPushHeight) {
+            continue;
+        }
+        float dx = x - puppet.position[0];
+        float dz = z - puppet.position[2];
+        float apart = std::hypot(dx, dz);
+        if (apart >= kPushReach) {
+            continue;
+        }
+        float step = std::min((kPushReach - apart) * kPushShare, kPushStep);
+        if (apart < 1e-2f) {
+            dx = online::own_id() < puppet.peer ? -1.0f : 1.0f;
+            dz = 0.0f;
+        } else {
+            step /= apart;
+        }
+        push[0] += dx * step;
+        push[1] += dz * step;
+    }
+    return push;
 }
 
 bool puppets_position(uint32_t peer, std::array<float, 3>& position) {

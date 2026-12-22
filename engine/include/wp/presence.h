@@ -62,8 +62,8 @@ struct Pose {
     bool skip = false;
     bool ready = false;
     bool launch = false;
-    uint32_t page_ready = 0;
-    std::array<uint32_t, 2> pages_done{};
+    uint32_t talk = 0;
+    uint32_t boxes_read = 0;
     uint32_t buttons = 0;
     uint32_t input_frame = 0;
     std::array<Input, kInputFrames> inputs{};

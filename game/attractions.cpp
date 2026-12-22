@@ -502,28 +502,36 @@ bool coop_waiting() {
 namespace {
 
 constexpr uint32_t kWindowState = 0x0C;
+constexpr uint32_t kWindowWriting = 2;
 constexpr uint32_t kWindowWaiting = 3;
-constexpr uint32_t kWindowFlags = 0x3A;
-constexpr uint8_t kWindowConfirmed = 0x04;
 constexpr uint32_t kBubbleState = 0x0C;
 constexpr uint32_t kBubbleConfirmed = 0x1A;
 constexpr uint32_t kBubbleWritten = 3;
 constexpr uint32_t kBubbleBoxWritten = 5;
 
+enum Talk : uint32_t { kTalkNone = 0, kTalkAsking = 1, kTalkSpeaking = 2 };
+constexpr uint32_t kTalkMode = 3;
+
 uint32_t g_dialogue_label = 0;
-bool g_dialogue_story = false;
-std::map<uint32_t, uint32_t> g_label_pages;
-uint32_t g_page_key = 0;
-uint32_t g_page_window = 0;
-bool g_page_pressed = false;
-bool g_page_story = false;
-bool g_page_noted = false;
-std::array<uint32_t, 2> g_pages_done{};
-std::map<uint32_t, uint32_t> g_window_states;
+Talk g_talk_mode = kTalkNone;
+uint32_t g_talk_id = 0;
+uint32_t g_ask_target = 0;
+uint64_t g_ask_since = 0;
+uint64_t g_ask_step = 0;
+uint64_t g_talk_since = 0;
+uint32_t g_boxes_read = 0;
+uint32_t g_box = 0;
+bool g_box_pressed = false;
+uint64_t g_box_step = 0;
+bool g_talk_noted = false;
 uint64_t g_dialogue_step = 0;
-uint64_t g_page_seen_step = 0;
-constexpr uint64_t kPageSeenSteps = 2;
-constexpr uint64_t kPageGoneSteps = 30;
+constexpr uint64_t kBoxSeenSteps = 2;
+constexpr uint64_t kBoxGoneSteps = 30;
+constexpr uint64_t kAskGoneSteps = 10;
+constexpr uint64_t kAskAgainSteps = 30;
+constexpr uint64_t kTalkStartSteps = 600;
+constexpr uint64_t kTalkGoneSteps = 240;
+constexpr float kAskReach = 8.0f;
 constexpr uint64_t kTalkSteps = 90;
 
 uint32_t text_hash(const std::string& text) {
@@ -534,38 +542,103 @@ uint32_t text_hash(const std::string& text) {
     return hash;
 }
 
-void publish_page() {
-    online::set_page(g_page_key == 0 ? 0 : g_page_key | (g_page_pressed ? 1u : 0u) | (g_page_story ? 2u : 0u), g_pages_done);
+void set_talk(Talk mode, uint32_t id) {
+    g_talk_mode = mode;
+    g_talk_id = id & ~kTalkMode;
+    g_boxes_read = 0;
+    g_talk_since = g_hud_step;
+    online::set_talk(mode == kTalkNone ? 0 : g_talk_id | mode, 0);
 }
 
-void page_done() {
-    if (g_page_key != 0) {
-        g_pages_done = {g_page_key, g_pages_done[0]};
-    }
-    g_page_key = 0;
-    g_page_pressed = false;
-    publish_page();
-    if (g_page_noted) {
-        g_page_noted = false;
+void clear_talk_note() {
+    if (g_talk_noted) {
+        g_talk_noted = false;
         g_waiting_names.clear();
         hint::clear_note();
     }
 }
 
-bool peer_read_page(const presence::Peer& peer, uint32_t key, bool story) {
-    uint32_t at = peer.pose.page_ready & ~3u;
-    if (peer.pose.pages_done[0] == key || peer.pose.pages_done[1] == key) {
+template <typename Ready> bool everyone_here(const char* label, Ready ready) {
+    uint32_t zone = disc::current_field();
+    int missing = 0;
+    std::string names;
+    for (const presence::Peer& peer : online::peers()) {
+        if (zone != 0 && peer.zone == zone && !ready(peer)) {
+            missing++;
+            names += (names.empty() ? "" : ", ") + peer.name;
+        }
+    }
+    if (missing == 0) {
+        clear_talk_note();
         return true;
     }
-    if (at == key) {
-        return (peer.pose.page_ready & 1u) != 0;
-    }
-    if (at == 0) {
-        return !story;
-    }
-    return at != g_pages_done[0] && at != g_pages_done[1];
+    g_talk_noted = true;
+    show_waiting(label, missing, names);
+    return false;
 }
 
+bool same_talk(const presence::Peer& peer) {
+    return (peer.pose.talk & kTalkMode) != kTalkNone && (peer.pose.talk & ~kTalkMode) == g_talk_id;
+}
+
+bool asks_here(const presence::Peer& peer) {
+    std::array<float, 3> here = hero_position();
+    bool near = std::hypot(peer.position[0] - here[0], peer.position[1] - here[1], peer.position[2] - here[2]) < kAskReach;
+    return (peer.pose.talk & kTalkMode) != kTalkNone && peer.pose.boxes_read == 0 && (near || same_talk(peer));
+}
+
+void talk_frame() {
+    if (g_talk_mode == kTalkAsking && (!coop_on() || g_hud_step - g_ask_step > kAskGoneSteps)) {
+        log::write("online", "no longer asks to talk");
+        set_talk(kTalkNone, 0);
+        clear_talk_note();
+    }
+    if (g_box != 0 && g_hud_step - g_box_step > kBoxGoneSteps) {
+        g_box = 0;
+        clear_talk_note();
+    }
+    if (g_talk_mode == kTalkSpeaking && g_hud_step > g_dialogue_step + kTalkGoneSteps && (g_boxes_read != 0 || g_hud_step > g_talk_since + kTalkStartSteps)) {
+        log::write("online", "the conversation is over, %u boxes read", g_boxes_read);
+        set_talk(kTalkNone, 0);
+    }
+}
+
+}
+
+bool coop_talk_holds() {
+    return g_talk_mode != kTalkNone || coop_talking();
+}
+
+bool coop_talks_with(const presence::Peer& peer) {
+    return g_talk_mode == kTalkSpeaking && same_talk(peer);
+}
+
+bool coop_talk_pressed(uint32_t target, bool pressed) {
+    if (!coop_on() || g_scene != kScenePark) {
+        return pressed;
+    }
+    g_ask_step = g_hud_step;
+    if (g_talk_mode == kTalkAsking && (target != g_ask_target || (pressed && g_hud_step - g_ask_since > kAskAgainSteps))) {
+        log::write("online", "no longer asks to talk");
+        set_talk(kTalkNone, 0);
+        clear_talk_note();
+        return false;
+    }
+    if (g_talk_mode != kTalkAsking) {
+        if (!pressed) {
+            return false;
+        }
+        g_ask_target = target;
+        g_ask_since = g_hud_step;
+        set_talk(kTalkAsking, target * 2654435761u);
+        log::write("online", "asks to talk to %08x", target);
+    }
+    if (!everyone_here("hint.waiting_talk", asks_here)) {
+        return false;
+    }
+    log::write("online", "everyone talks to %08x", target);
+    set_talk(kTalkSpeaking, g_talk_id);
+    return true;
 }
 
 bool g_called_noted = false;
@@ -575,28 +648,25 @@ uint64_t g_called_since = 0;
 constexpr uint64_t kCalledSteps = 45;
 
 void called_frame() {
-    if (g_page_key != 0 && g_hud_step - g_page_seen_step > kPageGoneSteps) {
-        page_done();
-    }
+    talk_frame();
     std::string names;
     bool scene = false;
-    bool other_note = g_held_for != presence::kNotWaiting || g_exit_taken || g_page_noted;
+    bool other_note = g_held_for != presence::kNotWaiting || g_exit_taken || g_talk_noted;
     if (coop_on() && g_scene == kScenePark && !g_in_story && !coop_talking()) {
         for (const presence::Peer& peer : online::peers()) {
             if (peer.zone == 0 || peer.zone != disc::current_field()) {
                 continue;
             }
-            uint32_t at = peer.pose.page_ready & ~3u;
-            bool reading = (peer.pose.page_ready & 2u) != 0 && at != g_pages_done[0] && at != g_pages_done[1];
+            bool asking = (peer.pose.talk & kTalkMode) == kTalkAsking;
             bool in_scene = peer.pose.waiting == presence::kWaitingScene;
-            if (reading || in_scene) {
+            if (asking || in_scene) {
                 names += (names.empty() ? "" : ", ") + peer.name;
-                scene = scene || (in_scene && !reading);
+                scene = scene || (in_scene && !asking);
             }
         }
     }
     if (g_called != !names.empty()) {
-        log::write("online", names.empty() ? "no player waits for us any more" : "%s waits for us in a story scene or dialogue", names.c_str());
+        log::write("online", names.empty() ? "no player waits for us any more" : "%s waits for us in a story scene or to talk to a Pokemon", names.c_str());
     }
     g_called = !names.empty();
     if (!g_called) {
@@ -624,7 +694,7 @@ void called_frame() {
     g_called_names = names;
     g_waiting_names.clear();
     char line[200];
-    std::snprintf(line, sizeof line, ui::label(scene ? "hint.called_scene" : "hint.called_page"), names.c_str());
+    std::snprintf(line, sizeof line, ui::label(scene ? "hint.called_scene" : "hint.called_talk"), names.c_str());
     hint::note({line}, 0.0);
 }
 
@@ -637,91 +707,57 @@ void coop_dialogue_label(const std::string& label) {
         return;
     }
     g_dialogue_label = text_hash(label);
-    g_dialogue_story = label.size() > 6 && label[0] == 'C' && std::isdigit(static_cast<unsigned char>(label[1])) && std::isdigit(static_cast<unsigned char>(label[4])) && label[5] == '_';
 }
 
 namespace {
 
-void page_step(uint32_t window, uint32_t state, uint32_t flag, uint8_t confirmed) {
-    uint32_t& previous = g_window_states[window];
-    if (state == 2 || state == kWindowWaiting) {
-        if (!coop_talking()) {
-            g_label_pages.clear();
+void box_step(uint32_t bubble, bool written) {
+    if (written) {
+        if (g_talk_mode != kTalkSpeaking) {
+            set_talk(kTalkSpeaking, g_dialogue_label);
         }
         g_dialogue_step = g_hud_step;
     }
-    bool entered = state == kWindowWaiting && previous != kWindowWaiting;
-    previous = state;
-    if (window == g_page_window) {
-        g_page_seen_step = g_hud_step;
-    }
-    if (entered && g_page_key != 0 && window != g_page_window && g_window_states[g_page_window] == kWindowWaiting && g_hud_step - g_page_seen_step <= kPageSeenSteps) {
+    bool other = g_box != 0 && bubble != g_box && g_hud_step - g_box_step <= kBoxSeenSteps;
+    if (other || (!written && bubble != g_box)) {
         return;
     }
-    if (entered) {
-        if (g_page_key != 0) {
-            page_done();
-        }
-        uint32_t index = g_label_pages[g_dialogue_label]++;
-        g_page_key = (g_dialogue_label * 31u + index * 4u) & ~3u;
-        g_page_key = g_page_key == 0 ? 4 : g_page_key;
-        g_page_window = window;
-        g_page_seen_step = g_hud_step;
-        g_page_story = g_dialogue_story;
-        g_page_pressed = false;
-        publish_page();
+    if (bubble != g_box) {
+        g_box = bubble;
+        g_box_pressed = false;
     }
-    if (window != g_page_window || g_page_key == 0) {
+    g_box_step = g_hud_step;
+    uint32_t flag = bubble + kBubbleConfirmed;
+    if (!g_box_pressed && (!written || (rd8(flag) & 1) != 0)) {
+        g_box_pressed = true;
+        g_boxes_read++;
+        log::write("online", "box %u read", g_boxes_read);
+        online::set_talk(g_talk_id | g_talk_mode, g_boxes_read);
+    }
+    if (!written) {
+        g_box = 0;
+        clear_talk_note();
         return;
     }
-    if (state != kWindowWaiting) {
-        page_done();
+    if (!g_box_pressed || !coop_on() || g_scene != kScenePark) {
         return;
     }
-    uint8_t flags = rd8(flag);
-    if ((flags & confirmed) != 0 && !g_page_pressed) {
-        g_page_pressed = true;
-        publish_page();
-    }
-    if (!g_page_pressed || !coop_on() || g_scene != kScenePark) {
-        return;
-    }
-    uint32_t zone = disc::current_field();
-    int missing = 0;
-    std::string names;
-    for (const presence::Peer& peer : online::peers()) {
-        if (zone != 0 && peer.zone == zone && !scene_skipping() && !peer_read_page(peer, g_page_key, g_page_story)) {
-            missing++;
-            names += (names.empty() ? "" : ", ") + peer.name;
-        }
-    }
-    if (missing > 0) {
-        wr8(flag, static_cast<uint8_t>(flags & ~confirmed));
-        if (!g_page_noted) {
-            log::write("online", "waiting for the other players to read the page");
-        }
-        g_page_noted = true;
-        show_waiting("hint.waiting_page", missing, names);
-        return;
-    }
-    wr8(flag, static_cast<uint8_t>(flags | confirmed));
-    if (g_page_noted) {
-        log::write("online", "everyone read the page");
-    }
-    page_done();
+    bool ready = scene_skipping() || everyone_here("hint.waiting_box", [](const presence::Peer& peer) { return !same_talk(peer) || peer.pose.boxes_read >= g_boxes_read; });
+    wr8(flag, static_cast<uint8_t>(ready ? rd8(flag) | 1 : rd8(flag) & ~1));
 }
 
 }
 
 void coop_message_window(uint32_t window) {
-    page_step(window, rd32(window + kWindowState), window + kWindowFlags, kWindowConfirmed);
+    uint32_t state = rd32(window + kWindowState);
+    if (state == kWindowWriting || state == kWindowWaiting) {
+        g_dialogue_step = g_hud_step;
+    }
 }
 
 void message_bubble_step(Cpu& c, HleFunction original) {
-    uint32_t bubble = c.r[3];
-    uint32_t state = rd32(bubble + kBubbleState);
-    bool written = state == kBubbleWritten || state == kBubbleBoxWritten;
-    page_step(bubble, written ? kWindowWaiting : 0, bubble + kBubbleConfirmed, 1);
+    uint32_t state = rd32(c.r[3] + kBubbleState);
+    box_step(c.r[3], state == kBubbleWritten || state == kBubbleBoxWritten);
     original(c);
 }
 

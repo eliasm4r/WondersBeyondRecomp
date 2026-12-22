@@ -868,6 +868,11 @@ void player_move(Cpu& c, HleFunction original) {
             g_sound_module = module_at(g_controlled_accessor, kSoundSlot);
             g_effect_module = module_at(g_controlled_accessor, kEffectSlot);
             g_controlled_position = vector_at(now);
+            std::array<float, 2> push = puppets_push(g_controlled_position[0], g_controlled_position[1], g_controlled_position[2]);
+            if (push[0] != 0.0f || push[1] != 0.0f) {
+                wrf32(c.r[4], rdf32(c.r[4]) + push[0]);
+                wrf32(c.r[4] + 8, rdf32(c.r[4] + 8) + push[1]);
+            }
             uint32_t model = puppets_model_object(c, g_controlled_accessor);
             g_drawn_valid = model >= kFirstPointer;
             for (uint32_t i = 0; g_drawn_valid && i < 3; i++) {

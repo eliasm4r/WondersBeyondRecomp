@@ -42,6 +42,7 @@ address,name
 0x800a1a00,EffectStop4
 0x800be140,SoundPlay
 0x80067d30,MusicPlay
+0x8009a7b0,PadPressed
 0x80068210,SoundStop
 0x80068250,SoundStopAll
 0x8016d710,MinimapUpdate

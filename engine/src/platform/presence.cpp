@@ -51,8 +51,8 @@ constexpr size_t kEchoHoldAt = kEchoTimeAt + 4;
 constexpr size_t kButtonsAt = kEchoHoldAt + 4;
 constexpr size_t kInputFrameAt = kButtonsAt + 4;
 constexpr size_t kInputsAt = kInputFrameAt + 4;
-constexpr size_t kPageAt = kInputsAt + 6 * kInputFrames;
-constexpr size_t kPacketBytes = kPageAt + 12;
+constexpr size_t kTalkAt = kInputsAt + 6 * kInputFrames;
+constexpr size_t kPacketBytes = kTalkAt + 8;
 constexpr uint32_t kFlagHosting = 1;
 constexpr uint32_t kFlagWaiting = 2;
 constexpr uint32_t kFlagProgress = 4;
@@ -149,8 +149,8 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.echo_hold = get32(data + kEchoHoldAt);
     peer.pose.buttons = get32(data + kButtonsAt);
     peer.pose.input_frame = get32(data + kInputFrameAt);
-    peer.pose.page_ready = get32(data + kPageAt);
-    peer.pose.pages_done = {get32(data + kPageAt + 4), get32(data + kPageAt + 8)};
+    peer.pose.talk = get32(data + kTalkAt);
+    peer.pose.boxes_read = get32(data + kTalkAt + 4);
     for (size_t i = 0; i < kInputFrames; i++) {
         const uint8_t* at = data + kInputsAt + 6 * i;
         peer.pose.inputs[i] = {static_cast<uint16_t>(at[0] << 8 | at[1]), static_cast<int16_t>(at[2] << 8 | at[3]), static_cast<int16_t>(at[4] << 8 | at[5])};
@@ -745,9 +745,8 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     put32(packet + kClockAt, static_cast<uint32_t>(m_impl->now * 1000.0));
     put32(packet + kButtonsAt, pose.buttons);
     put32(packet + kInputFrameAt, pose.input_frame);
-    put32(packet + kPageAt, pose.page_ready);
-    put32(packet + kPageAt + 4, pose.pages_done[0]);
-    put32(packet + kPageAt + 8, pose.pages_done[1]);
+    put32(packet + kTalkAt, pose.talk);
+    put32(packet + kTalkAt + 4, pose.boxes_read);
     for (size_t i = 0; i < kInputFrames; i++) {
         uint8_t* at = packet + kInputsAt + 6 * i;
         const Input& input = pose.inputs[i];

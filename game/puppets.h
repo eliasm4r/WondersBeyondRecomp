@@ -19,5 +19,6 @@ void puppets_scene_change(Cpu& c);
 void puppets_scene_motion(uint32_t accessor, uint32_t name);
 void puppets_visibility_step(Cpu& c, HleFunction original);
 bool puppets_position(uint32_t peer, std::array<float, 3>& position);
+std::array<float, 2> puppets_push(float x, float y, float z);
 
 }
