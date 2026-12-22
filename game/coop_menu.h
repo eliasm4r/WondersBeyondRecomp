@@ -14,6 +14,7 @@ void message_text_by_index(Cpu& c, HleFunction original);
 void coop_menu_layout(Cpu& c);
 void coop_menu_frame(bool title);
 bool coop_menu_active();
+bool coop_lobby_backdrop(uint32_t layout);
 void story_stage(Cpu& c, HleFunction original);
 void file_menu_input(Cpu& c, HleFunction original);
 bool coop_menu_rushing();

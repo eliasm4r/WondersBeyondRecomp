@@ -138,6 +138,45 @@ std::vector<Label> find_icons() {
     return count == 3 ? std::vector<Label>(found.begin(), found.end()) : std::vector<Label>{};
 }
 
+constexpr int kParkWidth = 64;
+constexpr int kParkHeight = 36;
+constexpr uint32_t kParkColours[kParkWidth * kParkHeight] = {
+#include "park_backdrop.inc"
+};
+
+std::array<float, 4> spline_weights(float t) {
+    float u = 1.0f - t;
+    return {u * u * u / 6.0f, (3.0f * t * t * t - 6.0f * t * t + 4.0f) / 6.0f, (3.0f * u * u * u - 6.0f * u * u + 4.0f) / 6.0f, t * t * t / 6.0f};
+}
+
+uint32_t park_colour(float x, float y) {
+    int left = static_cast<int>(std::floor(x));
+    int top = static_cast<int>(std::floor(y));
+    std::array<float, 4> across = spline_weights(x - static_cast<float>(left));
+    std::array<float, 4> down = spline_weights(y - static_cast<float>(top));
+    float sum[3] = {};
+    for (int j = 0; j < 4; j++) {
+        for (int i = 0; i < 4; i++) {
+            uint32_t colour = kParkColours[std::clamp(top + j - 1, 0, kParkHeight - 1) * kParkWidth + std::clamp(left + i - 1, 0, kParkWidth - 1)];
+            for (int k = 0; k < 3; k++) {
+                sum[k] += across[i] * down[j] * static_cast<float>((colour >> (16 - 8 * k)) & 0xff);
+            }
+        }
+    }
+    return static_cast<uint32_t>(sum[0] + 0.5f) << 16 | static_cast<uint32_t>(sum[1] + 0.5f) << 8 | static_cast<uint32_t>(sum[2] + 0.5f);
+}
+
+void draw_park(uint32_t data, int width, int height) {
+    for (int y = 0; y < height; y++) {
+        for (int x = 0; x < width; x++) {
+            uint32_t colour = park_colour((static_cast<float>(x) + 0.5f) * kParkWidth / static_cast<float>(width) - 0.5f, (static_cast<float>(y) + 0.5f) * kParkHeight / static_cast<float>(height) - 0.5f);
+            uint32_t at = data + static_cast<uint32_t>(((y / 4) * (width / 4) + x / 4) * 64 + ((y % 4) * 4 + x % 4) * 2);
+            wr16(at, static_cast<uint16_t>(0xff00 | colour >> 16));
+            wr16(at + 32, static_cast<uint16_t>(colour));
+        }
+    }
+}
+
 float segment_distance(float x, float y, float ax, float ay, float bx, float by) {
     float dx = bx - ax;
     float dy = by - ay;
@@ -163,40 +202,32 @@ float box_distance(float x, float y, float cx, float cy, float hx, float hy, flo
     return std::hypot(std::max(qx, 0.0f), std::max(qy, 0.0f)) + std::min(std::max(qx, qy), 0.0f) - r;
 }
 
-struct PencilAxes {
-    float u;
-    float v;
-};
-
-PencilAxes pencil_axes(float x, float y) {
-    x = kIconSize - x;
-    return {((x - 32.0f) + (y - 32.0f)) * 0.70710678f, ((x - 32.0f) - (y - 32.0f)) * 0.70710678f};
+float bust_distance(float x, float y, float cx, float base, float rx, float ry) {
+    return std::max((std::hypot((x - cx) / rx, (y - base) / ry) - 1.0f) * std::min(rx, ry), y - base);
 }
 
 float icon_shape(int icon, int part, float x, float y) {
-    if (icon == 0) {
-        return std::min(box_distance(x, y, 31.0f, 31.0f, 19.0f, 7.0f, 3.0f), box_distance(x, y, 31.0f, 31.0f, 7.0f, 19.0f, 3.0f));
-    }
     if (icon == 1) {
         if (part == 0) {
-            return box_distance(x, y, 44.0f, 31.0f, 11.0f, 20.0f, 3.0f);
+            return std::min(std::hypot(x - 44.0f, y - 22.0f) - 8.0f, bust_distance(x, y, 45.0f, 51.0f, 14.0f, 17.0f));
         }
-        return std::min(box_distance(x, y, 17.0f, 33.0f, 11.0f, 5.0f, 2.0f), triangle_distance(x, y, {{{41.0f, 33.0f}, {26.0f, 46.0f}, {26.0f, 20.0f}}}));
+        return std::min(std::hypot(x - 22.0f, y - 20.0f) - 9.0f, bust_distance(x, y, 22.0f, 51.0f, 16.0f, 19.0f));
     }
     if (part == 1) {
         return 1e9f;
     }
-    PencilAxes p = pencil_axes(x, y);
-    return std::min(box_distance(p.u, p.v, -4.0f, 0.0f, 17.0f, 7.5f, 3.0f), triangle_distance(p.u, p.v, {{{26.0f, 0.0f}, {13.0f, 7.5f}, {13.0f, -7.5f}}}));
+    if (icon == 0) {
+        return std::min(triangle_distance(x, y, {{{32.0f, 8.0f}, {6.0f, 32.0f}, {58.0f, 32.0f}}}), box_distance(x, y, 32.0f, 42.0f, 19.0f, 13.0f, 4.0f));
+    }
+    return box_distance(x, y, 32.0f, 33.0f, 26.0f, 17.0f, 6.0f);
 }
 
 bool icon_dark(int icon, float x, float y) {
-    if (icon == 1) {
-        return box_distance(x, y, 45.0f, 34.0f, 6.0f, 15.0f, 1.5f) < 0.0f;
+    if (icon == 0) {
+        return box_distance(x, y, 32.0f, 46.0f, 6.0f, 9.0f, 3.0f) < 0.0f;
     }
     if (icon == 2) {
-        PencilAxes p = pencil_axes(x, y);
-        return box_distance(p.u, p.v, -14.0f, 0.0f, 1.6f, 7.5f, 0.0f) < 0.0f || triangle_distance(p.u, p.v, {{{26.0f, 0.0f}, {21.5f, 2.6f}, {21.5f, -2.6f}}}) < 0.0f;
+        return std::hypot(x - 19.0f, y - 28.0f) < 5.5f || bust_distance(x, y, 19.0f, 44.0f, 9.0f, 9.0f) < 0.0f || box_distance(x, y, 42.5f, 27.0f, 9.5f, 2.0f, 2.0f) < 0.0f || box_distance(x, y, 40.0f, 37.0f, 7.0f, 2.0f, 2.0f) < 0.0f;
     }
     return false;
 }
@@ -1126,6 +1157,65 @@ void coop_menu_frame(bool title) {
     if ((pressed & kConfirm) && g_page) {
         confirm(static_cast<int>(rd32(g_page + kPageCursor)));
     }
+}
+
+bool coop_lobby_backdrop(uint32_t layout) {
+    constexpr uint32_t kLayoutRoot = 0x40;
+    constexpr uint32_t kPaneChildren = 0x14;
+    constexpr uint32_t kPaneMaterial = 0x28;
+    constexpr uint32_t kPaneMove = 0x2C;
+    constexpr uint32_t kPaneScale = 0x44;
+    constexpr uint32_t kPaneSize = 0x4C;
+    constexpr uint32_t kPaneFlags = 0xBB;
+    constexpr uint32_t kPaneName = 0xBC;
+    constexpr uint32_t kCentreName = 0x43656e74;
+    constexpr uint32_t kMaterialPictures = 0x40;
+    constexpr uint32_t kPictureSize = 0x08;
+    constexpr uint32_t kPictureFormat = 0x18;
+    constexpr uint32_t kFormatMask = 0xf0000000;
+    constexpr uint32_t kFormatCmpr = 0xe0000000;
+    constexpr uint32_t kFormatRgba8 = 0x60000000;
+    constexpr uint32_t kCastleSize = 728 << 16 | 450;
+    constexpr int kWidth = 256;
+    constexpr int kHeight = 144;
+    auto children = [](uint32_t pane) {
+        std::vector<uint32_t> found;
+        for (uint32_t node = rd32(pane + kPaneChildren); node >= 0x80000000u && node != pane + kPaneChildren && found.size() < 16; node = rd32(node)) {
+            found.push_back(node - 4);
+        }
+        return found;
+    };
+    std::vector<uint32_t> pictures = {rd32(layout + kLayoutRoot)};
+    for (int depth = 0; depth < 3; depth++) {
+        if (pictures.empty() || pictures[0] < 0x80000000u) {
+            return false;
+        }
+        pictures = children(pictures[0]);
+    }
+    auto centre = std::find_if(pictures.begin(), pictures.end(), [](uint32_t pane) { return rd32(pane + kPaneName) == kCentreName; });
+    if (centre == pictures.end()) {
+        return false;
+    }
+    uint32_t picture = rd32(rd32(*centre + kPaneMaterial) + kMaterialPictures);
+    uint32_t format = rd32(picture + kPictureFormat);
+    if ((format & kFormatMask) != kFormatRgba8) {
+        if ((format & kFormatMask) != kFormatCmpr || rd32(picture + kPictureSize) != kCastleSize) {
+            return false;
+        }
+        draw_park(rd32(picture), kWidth, kHeight);
+        wr32(picture + kPictureSize, kWidth << 16 | kHeight);
+        wr32(picture + kPictureFormat, (format & ~kFormatMask) | kFormatRgba8);
+    }
+    for (uint32_t pane : pictures) {
+        uint8_t flags = rd8(pane + kPaneFlags);
+        wr8(pane + kPaneFlags, static_cast<uint8_t>(pane == *centre ? flags | 1 : flags & ~1));
+    }
+    for (uint32_t axis = 0; axis < 8; axis += 4) {
+        wrf32(*centre + kPaneMove + axis, 0.0f);
+        wrf32(*centre + kPaneScale + axis, 1.0f);
+        wrf32(*centre + kPaneSize + axis, axis == 0 ? 878.0f : 480.0f);
+    }
+    return true;
 }
 
 void coop_menu_layout(Cpu& c) {

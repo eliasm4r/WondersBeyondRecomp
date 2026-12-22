@@ -28,6 +28,7 @@ bool scene_skipping();
 void rush_menus(Cpu& c, bool active);
 bool coop_going_to_park();
 void layout_draw(Cpu& c, HleFunction original);
+void music_play(Cpu& c, HleFunction original);
 bool coop_waiting();
 bool coop_in_scene();
 bool coop_skip_ready(bool wanted, bool skipping);

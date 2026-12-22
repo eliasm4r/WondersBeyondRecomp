@@ -982,6 +982,15 @@ const char* challenge_layout(uint32_t name) {
     return nullptr;
 }
 
+void music_play(Cpu& c, HleFunction original) {
+    constexpr uint32_t kAttractionMenuMusic = 10;
+    constexpr uint32_t kColosseumMenuMusic = 15;
+    if (c.r[4] == kAttractionMenuMusic && !g_online_attraction && coop_lobby_players() > 0) {
+        c.r[4] = kColosseumMenuMusic;
+    }
+    original(c);
+}
+
 void layout_draw(Cpu& c, HleFunction original) {
     constexpr uint32_t kHudLayoutReturn = 0x80143248;
     constexpr uint32_t kLayoutName = 0x0C;
@@ -1005,7 +1014,7 @@ void layout_draw(Cpu& c, HleFunction original) {
     if (g_scene == kSceneLobby) {
         adventure_lobby = !g_online_attraction && coop_lobby_players() > 0;
     }
-    if (adventure_lobby && (guest_text_is(c.r[3] + kLayoutName, "MnAmCharaEffect") || guest_text_is(c.r[3] + kLayoutName, "MnAmBg"))) {
+    if (adventure_lobby && (guest_text_is(c.r[3] + kLayoutName, "MnAmCharaEffect") || (guest_text_is(c.r[3] + kLayoutName, "MnAmBg") && !coop_lobby_backdrop(c.r[3])))) {
         return;
     }
     bool minimap = hud && guest_text_is(c.r[3] + kLayoutName, "MnFdMap");
