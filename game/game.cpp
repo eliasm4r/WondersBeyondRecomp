@@ -441,7 +441,17 @@ void pad_pressed(Cpu& c, HleFunction original) {
     uint32_t target = c.r[31];
     original(c);
     if (talk) {
-        c.r[3] = coop_talk_pressed(target, c.r[3] != 0);
+        constexpr uint32_t kFindObject = 0x800d4c30;
+        constexpr uint32_t kObjectManager = 0xffffc9d0;
+        constexpr uint32_t kObjectSpecies = 0xa;
+        bool pressed = c.r[3] != 0;
+        Cpu kept = c;
+        c.r[3] = rd32(c.r[13] + kObjectManager);
+        c.r[4] = target;
+        call(c, kFindObject);
+        uint32_t species = c.r[3] != 0 ? rd16(c.r[3] + kObjectSpecies) : 0;
+        c = kept;
+        c.r[3] = coop_talk_pressed(target, species, pressed);
     }
 }
 
@@ -1137,7 +1147,7 @@ HookFunction hook(const char* name) {
                    {"FindResourceByNumber", find_resource_by_number},
                    {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"FileMenuInput", file_menu_input}, {"SceneManagerRunBegin", scene_manager_run_begin}, {"LoopPhaseRun", loop_phase_run},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
-                   {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
+                   {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step}, {"CharacterStop", puppets_character_stop},
                    {"DanceJudge", dance_judge}, {"BashStep", bash_step}, {"FlightScore", flight_score}, {"CakeScore", cake_score}, {"KPADRead", kpad_read_counted}, {"Rand", rand_hook}, {"MessageTextByIndex", message_text_by_index}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"MessageBubbleStep", message_bubble_step}, {"LayoutDraw", layout_draw}, {"MusicPlay", music_play}, {"PadPressed", pad_pressed},

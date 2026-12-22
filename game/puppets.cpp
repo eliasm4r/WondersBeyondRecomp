@@ -1010,7 +1010,7 @@ std::array<float, 2> puppets_push(float x, float y, float z) {
         return push;
     }
     for (const Puppet& puppet : g_puppets) {
-        if (!puppet.ready || std::fabs(puppet.position[1] - y) > kPushHeight) {
+        if (!puppet.ready || online::own_id() < puppet.peer || std::fabs(puppet.position[1] - y) > kPushHeight) {
             continue;
         }
         float dx = x - puppet.position[0];
@@ -1021,8 +1021,8 @@ std::array<float, 2> puppets_push(float x, float y, float z) {
         }
         float step = std::min((kPushReach - apart) * kPushShare, kPushStep);
         if (apart < 1e-2f) {
-            dx = online::own_id() < puppet.peer ? -1.0f : 1.0f;
-            dz = 0.0f;
+            dx = std::cos(static_cast<float>(online::own_id() % 628) * 0.01f);
+            dz = std::sin(static_cast<float>(online::own_id() % 628) * 0.01f);
         } else {
             step /= apart;
         }
@@ -1165,6 +1165,18 @@ void puppets_scene_motion(uint32_t accessor, uint32_t name) {
     if (guest_text(name, 64).find("PokePos") != std::string::npos) {
         g_places_accessor = accessor;
     }
+}
+
+void puppets_character_stop(Cpu& c, HleFunction original) {
+    constexpr uint32_t kDestroyReturns[] = {0x800c3590, 0x800c35b0};
+    constexpr uint32_t kStopPending = 0x1c;
+    bool destroyed = std::find(std::begin(kDestroyReturns), std::end(kDestroyReturns), c.lr) != std::end(kDestroyReturns);
+    bool ours = std::any_of(g_puppets.begin(), g_puppets.end(), [&](const Puppet& puppet) { return puppet.ready && puppet.object == c.r[3] && alive(puppet); });
+    if (ours && !destroyed) {
+        wr8(c.r[3] + kStopPending, 0);
+        return;
+    }
+    original(c);
 }
 
 void puppets_visibility_step(Cpu& c, HleFunction original) {

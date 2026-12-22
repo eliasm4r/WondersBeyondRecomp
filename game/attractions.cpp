@@ -235,6 +235,10 @@ constexpr uint64_t kChallengeQuietSteps = 120;
 constexpr uint64_t kChallengeGapSteps = 2;
 constexpr uint64_t kChallengeSteadySteps = 30;
 uint64_t g_story_end_step = 0;
+bool g_alone = false;
+uint64_t g_alone_step = 0;
+constexpr uint64_t kAloneGoneSteps = 300;
+constexpr uint32_t kTrainers[] = {5, 7, 9, 122};
 
 uint8_t exit_kind() {
     return g_attraction_alone ? presence::kAloneAtAttraction : g_exit_to_attraction ? presence::kWaitingAttraction : presence::kWaitingExit;
@@ -245,7 +249,7 @@ bool in_challenge() {
 }
 
 void publish_waiting() {
-    online::set_waiting(g_exit_taken ? exit_kind() : g_in_story ? presence::kWaitingScene : in_challenge() ? presence::kWaitingChallenge : presence::kNotWaiting);
+    online::set_waiting(g_exit_taken ? exit_kind() : g_alone ? presence::kNotWaiting : g_in_story ? presence::kWaitingScene : in_challenge() ? presence::kWaitingChallenge : presence::kNotWaiting);
 }
 
 void go_in_alone() {
@@ -471,7 +475,7 @@ bool coop_skip_ready(bool wanted, bool skipping) {
     }
     int missing = 0;
     std::string names;
-    if (wanted && coop_on()) {
+    if (wanted && coop_on() && !g_alone) {
         uint32_t zone = disc::current_field();
         for (const presence::Peer& peer : online::peers()) {
             if (zone != 0 && peer.zone == zone && !peer.pose.skip) {
@@ -547,7 +551,7 @@ void set_talk(Talk mode, uint32_t id) {
     g_talk_id = id & ~kTalkMode;
     g_boxes_read = 0;
     g_talk_since = g_hud_step;
-    online::set_talk(mode == kTalkNone ? 0 : g_talk_id | mode, 0);
+    online::set_talk(mode == kTalkNone || g_alone ? 0 : g_talk_id | mode, 0);
 }
 
 void clear_talk_note() {
@@ -588,6 +592,17 @@ bool asks_here(const presence::Peer& peer) {
 }
 
 void talk_frame() {
+    if (g_alone) {
+        if (coop_talking() || in_challenge() || scene_skipping()) {
+            g_alone_step = g_hud_step;
+        }
+        if (g_hud_step - g_alone_step > kAloneGoneSteps || g_scene != kScenePark) {
+            log::write("online", "done with the trainer");
+            g_alone = false;
+            set_talk(kTalkNone, 0);
+            publish_waiting();
+        }
+    }
     if (g_talk_mode == kTalkAsking && (!coop_on() || g_hud_step - g_ask_step > kAskGoneSteps)) {
         log::write("online", "no longer asks to talk");
         set_talk(kTalkNone, 0);
@@ -613,9 +628,27 @@ bool coop_talks_with(const presence::Peer& peer) {
     return g_talk_mode == kTalkSpeaking && same_talk(peer);
 }
 
-bool coop_talk_pressed(uint32_t target, bool pressed) {
+bool coop_alone() {
+    return g_alone;
+}
+
+bool coop_talk_pressed(uint32_t target, uint32_t species, bool pressed) {
     if (!coop_on() || g_scene != kScenePark) {
         return pressed;
+    }
+    bool trainer = std::find(std::begin(kTrainers), std::end(kTrainers), species) != std::end(kTrainers);
+    if (trainer && g_talk_mode != kTalkAsking) {
+        if (pressed) {
+            log::write("online", "talks alone to the trainer %08x", target);
+            g_alone = true;
+            g_alone_step = g_hud_step;
+            set_talk(kTalkNone, 0);
+        }
+        return pressed;
+    }
+    if (pressed && g_alone) {
+        g_alone = false;
+        publish_waiting();
     }
     g_ask_step = g_hud_step;
     if (g_talk_mode == kTalkAsking && (target != g_ask_target || (pressed && g_hud_step - g_ask_since > kAskAgainSteps))) {
@@ -732,14 +765,14 @@ void box_step(uint32_t bubble, bool written) {
         g_box_pressed = true;
         g_boxes_read++;
         log::write("online", "box %u read", g_boxes_read);
-        online::set_talk(g_talk_id | g_talk_mode, g_boxes_read);
+        online::set_talk(g_alone ? 0 : g_talk_id | g_talk_mode, g_alone ? 0 : g_boxes_read);
     }
     if (!written) {
         g_box = 0;
         clear_talk_note();
         return;
     }
-    if (!g_box_pressed || !coop_on() || g_scene != kScenePark) {
+    if (!g_box_pressed || !coop_on() || g_alone || g_scene != kScenePark) {
         return;
     }
     bool ready = scene_skipping() || everyone_here("hint.waiting_box", [](const presence::Peer& peer) { return !same_talk(peer) || peer.pose.boxes_read >= g_boxes_read; });
@@ -1361,7 +1394,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     double since = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     bool faked = fake && since >= fake_from && since < fake_to;
     g_skipping = skip_scene(c, scene || faked, over && !faked, g_scene == kSceneTitle);
-    bool in_story = (scene || faked) && coop_on();
+    bool in_story = (scene || faked) && coop_on() && !g_alone;
     if (in_story != g_in_story) {
         g_in_story = in_story;
         publish_waiting();
@@ -1385,7 +1418,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     if (g_challenge_started) {
         g_challenge_started = false;
         log::write("online", "a challenge starts");
-        if (coop_on() && !g_exit_taken && !g_in_story && exit_waiting_for(keep_publishing(), presence::kWaitingChallenge, kAnywhere) > 0) {
+        if (coop_on() && !g_alone && !g_exit_taken && !g_in_story && exit_waiting_for(keep_publishing(), presence::kWaitingChallenge, kAnywhere) > 0) {
             g_held_for = presence::kWaitingChallenge;
             log::write("online", "waiting for the other players to start the challenge");
         }
@@ -1400,7 +1433,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         g_exit_arrived = false;
         publish_waiting();
     }
-    if (coop_challenge_won(c, park && in_challenge() && !g_exit_held && !g_in_story && !g_restoring_field)) {
+    if (coop_challenge_won(c, park && in_challenge() && !g_alone && !g_exit_held && !g_in_story && !g_restoring_field)) {
         uint32_t zone = disc::current_field();
         log::write("online", "another player won the challenge, reloading zone %04u", zone);
         g_field_before_choice = (zone / 100) << 8 | (zone % 100);

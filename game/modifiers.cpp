@@ -879,6 +879,7 @@ void player_move(Cpu& c, HleFunction original) {
                 g_drawn[i] = rdf32(model + kDrawnPosition + 4 * kDrawnRow * i);
                 g_drawn_valid = std::fabs(g_drawn[i] - g_controlled_position[i]) < kDrawnReach;
             }
+            g_drawn_valid = g_drawn_valid && g_drawn != std::array<float, 3>{};
             if (g_drawn_valid && std::fabs(g_drawn[1] - g_controlled_position[1]) < kLiftReach) {
                 g_drawn_lift = g_drawn[1] - g_controlled_position[1];
             }
@@ -1255,7 +1256,7 @@ void life_damage(Cpu& c, HleFunction original) {
             note_fighter(c.r[3]);
         }
     }
-    int players = g_in_park && !hurt ? coop_players_here() : 1;
+    int players = g_in_park && !hurt && !coop_alone() ? coop_players_here() : 1;
     if (players > 1) {
         scale /= players;
     }
@@ -1281,7 +1282,7 @@ void kinetic_energy_update(Cpu& c, HleFunction original) {
     uint32_t energy = c.r[3];
     bool chasing = chased(c.r[4]);
     float k = chasing && percent > 0 ? percent / 100.0f : 1.0f;
-    int players = chasing && g_in_park ? coop_players_here() : 1;
+    int players = chasing && g_in_park && !coop_alone() ? coop_players_here() : 1;
     if (players > 1) {
         k *= 1.0f + kChasePerPlayer * static_cast<float>(players - 1);
     }
