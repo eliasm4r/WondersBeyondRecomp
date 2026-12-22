@@ -14,9 +14,10 @@
   },
   "prepare": {
     "program": ["python/pythonw.exe", "Setup.sh", "Setup.command"],
-    "args": ["{install}/installer/setup.py", "--prepare", "--game", "{game}"],
+    "args": ["{install}/installer/setup.py", "--prepare", "--game={game}"],
     "label": "Builds the game from your disc: downloads the build tools, then translates and compiles the game code. About 5 minutes.",
-    "timeout": 3600
+    "done": ["{install}/game/extracted/sys/main.dol", "{install}/build/sources.sha256"],
+    "keeps_copy": true
   },
   "start": {
     "program": ["python/pythonw.exe", "Setup.sh", "Setup.command"],
@@ -40,6 +41,7 @@
     "{install}/game/stats.ini", "{install}/game/achievements.txt"
   ],
   "folders": {
+    "game": [{ "path": "{install}/game/extracted" }],
     "saves": [{ "path": "{install}/game/nand/title/00010000/53324c50/data" }],
     "backups": [{ "path": "{install}/game/backups" }],
     "logs": [{ "path": "{install}/logs" }]
@@ -517,15 +519,6 @@
         { "label": "On", "set": { "video/bug_recorder": "1" } }
       ],
       "defaults": { "video/bug_recorder": "0" }
-    },
-    {
-      "id": "check_updates", "label": "Check for updates",
-      "help": "At start, asks GitHub for the latest release. Nothing is downloaded by itself.",
-      "choices": [
-        { "label": "Off", "set": { "system/check_updates": "0" } },
-        { "label": "On", "set": { "system/check_updates": "1" } }
-      ],
-      "defaults": { "system/check_updates": "1" }
     }
   ],
   "actions": [

@@ -79,14 +79,6 @@ def add_launcher():
                    cwd=build, check=True)
 
 
-def add_sources():
-    listed = subprocess.run(["git", "ls-files", "-z", "--"] + SOURCES, cwd=root, capture_output=True, check=True).stdout.decode("utf-8")
-    with zipfile.ZipFile(bundle / "installer" / "sources.zip", "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
-        for name in sorted(filter(None, listed.split("\0"))):
-            if (root / name).is_file():
-                archive.write(root / name, name)
-
-
 def write_sources(target):
     listed = subprocess.run(["git", "ls-files", "-z", "--"] + SOURCES, cwd=root, capture_output=True, check=True).stdout.decode("utf-8")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
@@ -140,7 +132,7 @@ def main():
     add_python()
     scripts = bundle / "installer"
     scripts.mkdir()
-    add_sources()
+    write_sources(scripts / "sources.zip")
     for file in sorted((root / "installer").glob("*.py")):
         shutil.copyfile(file, scripts / file.name)
     shutil.copyfile(root / "game" / "res" / "pokepark2.ico", scripts / "game.ico")

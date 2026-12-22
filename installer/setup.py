@@ -296,12 +296,17 @@ def prepare(disc):
         elif kind == "done":
             state["result"] = 0
         elif kind == "failed":
+            if value[1] == t["disc_damaged"] or value[1].startswith(t["disc_other"].split("{")[0]):
+                say("wrong-input game " + value[1])
             say(t["failed"].format(step=value[0]))
-            say(value[1])
             say(t["log"].format(path=Path(folder) / "logs" / "install.log"))
+            say(value[1])
 
     if sys.stdout:
         sys.stdout.reconfigure(encoding="utf-8")
+    if steps.game_extracted(folder) and steps.built_from_these(folder):
+        say("progress 1 Already built")
+        return 0
     problem = folder_problem(folder, t)
     if not problem and not steps.game_extracted(folder) and not Path(disc).is_file():
         problem = t["missing_disc"].format(path=disc)

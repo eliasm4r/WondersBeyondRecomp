@@ -519,11 +519,18 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
 
 - `recomplauncher.json` (repository root) is copied by `make_setup.py` to the top of the setup zip. RecompLauncher
   unpacks the release into its own folder, so the setup bundle is also the install folder there.
-- Setup step (`prepare`): `python/pythonw.exe installer/setup.py --prepare --game <disc>` runs the same
+- Setup step (`prepare`): `python/pythonw.exe installer/setup.py --prepare --game=<disc>` runs the same
   `steps.Install` as the window, into the bundle's folder, with no shortcut (`menu=False`), and prints
-  `progress <0 to 1> <step>` lines; it exits with 0 once the game is built, else 1 after printing the reason and the
-  log path. `pythonw` opens no console window and its output still reaches the launcher through the pipe. The script
+  `progress <0 to 1> <step>` lines; it exits with 0 once the game is built, else 1 after printing the
+  log path and the reason, plus `wrong-input game <reason>` when the disc is damaged or another version. `pythonw` opens no console window and its output still reaches the launcher through the pipe. The script
   path comes first: `Setup (if blocked).exe --prepare` would read `--prepare` as an option of Python itself.
+- The launcher runs `prepare` again after every update. It answers `progress 1 Already built` when the build matches
+  `installer/sources.zip`. `done` and `keeps_copy` in the manifest let the launcher rebuild from `game/extracted`
+  without asking for the disc image again; it leaves out the argument that holds `{game}`, hence the single `--game={game}`.
+- The launcher sets `RECOMPLAUNCHER=1` and brings the updates itself, so the game does not look for one there.
+- Only the sources that changed are written again, so Ninja keeps the other objects: the same small update took
+  2 min 56 s before and 19 s now. `game/extracting` exists while the disc is being read, so an extraction cut
+  short (launcher closed, power cut) is started again instead of being taken for a complete one.
 - Start: `python/pythonw.exe installer/setup.py --start` with `WP_ROOT` set to the install folder. It starts
   `pokepark2.exe` (any further arguments passed on), waits for it and returns its exit code, so the launcher sees
   the game's run; the game makes `WP_ROOT` the working folder before reading anything (`main.cpp`), since every path
