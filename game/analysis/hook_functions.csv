@@ -71,3 +71,4 @@ address,name
 0x802c0ae0,ReadUncompLZ
 0x802eb490,KPADRead
 0x8006ccd0,GlowDraw
+0x80261f40,DrawModelShape

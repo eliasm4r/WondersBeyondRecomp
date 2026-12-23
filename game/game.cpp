@@ -1441,6 +1441,81 @@ void ai_start_dma(Cpu& c, HleFunction original) {
     hle_audio::start_dma();
 }
 
+#ifdef WP_3DS
+constexpr uint32_t kGraphicsState = 0x5388;
+constexpr uint32_t kProjectionType = 0x528;
+constexpr uint32_t kProjection = 0x52C;
+constexpr uint32_t kViewMatrices = 0x804DFBB0;
+constexpr uint32_t kShapeMatrix = 0x8;
+constexpr uint32_t kShapeListOffset = 0x2C;
+constexpr uint32_t kSameMaterial = 0x10;
+constexpr uint32_t kSameShape = 0x2;
+
+bool shape_hidden(uint32_t shape, uint32_t matrix, uint32_t small_data) {
+    const int32_t slot = static_cast<int32_t>(rd32(shape + kShapeMatrix));
+    const uint32_t offset = rd32(shape + kShapeListOffset);
+    float low[3];
+    float high[3];
+    if (slot < 0 || offset == 0 || !gx::shape_box(shape + 0x24 + offset, low, high)) {
+        return false;
+    }
+    if (matrix == 0) {
+        const uint32_t matrices = rd32(kViewMatrices);
+        if (matrices == 0) {
+            return false;
+        }
+        matrix = matrices + static_cast<uint32_t>(slot & 0xFFFF) * 0x30;
+    }
+    const uint32_t state = rd32(small_data - kGraphicsState);
+    if (rd32(state + kProjectionType) != 0) {
+        return false;
+    }
+    float eye[3][4];
+    for (uint32_t row = 0; row < 3; row++) {
+        for (uint32_t k = 0; k < 4; k++) {
+            eye[row][k] = static_cast<float>(rdf32(matrix + 16 * row + 4 * k));
+        }
+    }
+    const float a = static_cast<float>(rdf32(state + kProjection));
+    const float b = static_cast<float>(rdf32(state + kProjection + 4));
+    const float d = static_cast<float>(rdf32(state + kProjection + 8));
+    const float e = static_cast<float>(rdf32(state + kProjection + 12));
+    const float planes[5][2] = {{a, b - 1.0f}, {-a, -b - 1.0f}, {d, e - 1.0f}, {-d, -e - 1.0f}, {0.0f, -1.0f}};
+    for (uint32_t p = 0; p < 5; p++) {
+        const float* side = eye[p < 2 ? 0 : 1];
+        float reach = planes[p][0] * side[3] + planes[p][1] * eye[2][3];
+        for (uint32_t k = 0; k < 3; k++) {
+            const float n = planes[p][0] * side[k] + planes[p][1] * eye[2][k];
+            reach += n * (n > 0.0f ? high[k] : low[k]);
+        }
+        if (reach < 0.0f) {
+            return true;
+        }
+    }
+    return false;
+}
+#endif
+
+void draw_model_shape(Cpu& c, HleFunction original) {
+#ifdef WP_3DS
+    static uint32_t material = 0;
+    static uint32_t skipped = 0;
+    const uint32_t shape = rd32(c.r[4]);
+    const uint32_t current = rd32(c.r[3]);
+    if (!(c.r[7] & kSameMaterial) || current != material) {
+        skipped = 0;
+    }
+    material = current;
+    if (shape != 0 && shape_hidden(shape, c.r[5], c.r[2])) {
+        skipped |= ~c.r[7] & (kSameMaterial | kSameShape);
+        return;
+    }
+    c.r[7] &= ~skipped;
+    skipped = 0;
+#endif
+    original(c);
+}
+
 void glow_draw([[maybe_unused]] Cpu& c, [[maybe_unused]] HleFunction original) {
 #ifndef WP_3DS
     original(c);
@@ -1473,7 +1548,7 @@ HookFunction hook(const char* name) {
                    {"DspCheckMailToDsp", dsp_mail_taken}, {"Checksum", checksum}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},
                    {"AuxBInput", aux_buffer<1, false>}, {"AuxBOutput", aux_buffer<1, true>}, {"AuxCInput", aux_buffer<2, false>},
                    {"AuxCOutput", aux_buffer<2, true>}, {"AiRegisterDmaCallback", ai_register_callback}, {"AiInitDma", ai_init_dma},
-                   {"AiStartDma", ai_start_dma}, {"AiStopDma", ai_stop_dma}, {"GlowDraw", glow_draw}};
+                   {"AiStartDma", ai_start_dma}, {"AiStopDma", ai_stop_dma}, {"GlowDraw", glow_draw}, {"DrawModelShape", draw_model_shape}};
     for (const auto& entry : kHooks) {
         if (std::strcmp(entry.name, name) == 0) {
             return entry.function;

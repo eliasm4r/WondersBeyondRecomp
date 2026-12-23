@@ -1533,6 +1533,11 @@ constexpr uint32_t kKeptMinVertices = 8;
 constexpr uint32_t kKeptMinVertices = 32;
 #endif
 constexpr uint32_t kKeptCheckBytes = 64;
+#ifdef __3DS__
+constexpr uint32_t kKeptSpareBytes = 8192;
+#else
+constexpr uint32_t kKeptSpareBytes = 0;
+#endif
 constexpr uint32_t kKeptChanges = 4;
 constexpr uint64_t kKeptSleepFrames = 64;
 constexpr size_t kKeptLimit = 1u << 15;
@@ -1563,6 +1568,34 @@ struct KeptList {
 
 std::unordered_map<uint64_t, KeptList> g_kept;
 uint64_t g_kept_frame = 0;
+
+struct ShapeBox {
+    std::atomic<uint32_t> turn{0};
+    uint32_t list = 0;
+    uint32_t frame = 0;
+    float low[3] = {};
+    float high[3] = {};
+};
+
+constexpr uint32_t kShapeBoxes = 8192;
+constexpr uint32_t kShapeBoxFrames = 80;
+constexpr uint32_t kShapeRefresh = 32;
+ShapeBox g_shape_boxes[kShapeBoxes];
+std::atomic<uint32_t> g_shape_frame{0};
+
+ShapeBox& shape_slot(uint32_t list) {
+    return g_shape_boxes[((list >> 5) * 0x9E3779B1u) >> 19];
+}
+
+void publish_box(uint32_t list, const float low[3], const float high[3]) {
+    ShapeBox& box = shape_slot(list);
+    box.turn.fetch_add(1);
+    box.list = list;
+    box.frame = g_shape_frame.load();
+    std::memcpy(box.low, low, sizeof box.low);
+    std::memcpy(box.high, high, sizeof box.high);
+    box.turn.fetch_add(1);
+}
 #ifdef __3DS__
 std::vector<DrawJob>* g_list_jobs = nullptr;
 #endif
@@ -1667,6 +1700,10 @@ void scan_ranges(KeptList& list, uint32_t first, uint32_t end) {
     }
 }
 
+uint32_t color_channels() {
+    return std::min<uint32_t>((g_bp[0x00] >> 4) & 7, 2);
+}
+
 bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertices, uint64_t& content) {
     uint64_t hash = hash_spans(first, end);
     if (!list.scanned || list.spans != hash) {
@@ -1674,7 +1711,7 @@ bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertice
         list.spans = hash;
         list.scanned = true;
     }
-    size_t budget = static_cast<size_t>(vertices) * kKeptCheckBytes;
+    size_t budget = static_cast<size_t>(vertices) * kKeptCheckBytes + kKeptSpareBytes;
     for (uint32_t a = 0; a < kKeptArrays; a++) {
         if (!(list.arrays & (1u << a))) {
             continue;
@@ -1694,7 +1731,12 @@ bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertice
         hash = mix(hash, (static_cast<uint64_t>(state.stride) << 32) | state.address);
         hash = mix(hash, render::hash_bytes(state.base + offset, bytes));
     }
-    for (uint32_t k = 0; k < 2; k++) {
+#ifdef __3DS__
+    const uint32_t channels = color_channels();
+#else
+    const uint32_t channels = 2;
+#endif
+    for (uint32_t k = 0; k < channels; k++) {
         uint32_t controls = g_xf[0x100E + k] | g_xf[0x1010 + k];
         uint32_t sources = (g_colors.from_vertex[k][0] ? 1u : 0u) | (g_colors.from_vertex[k][1] ? 2u : 0u);
         bool material = g_format.lit ? list.lacks_color[k] && (controls & 0x41) != 0 : list.lacks_color[k] || sources != 3;
@@ -2468,7 +2510,7 @@ uint64_t mesh_state(const KeptList& list) {
             hash = mix(hash, (static_cast<uint64_t>(g_arrays[a].stride) << 32) | g_arrays[a].address);
         }
     }
-    for (uint32_t k = 0; k < 2; k++) {
+    for (uint32_t k = 0; k < color_channels(); k++) {
         hash = mix(hash, (static_cast<uint64_t>(g_xf[0x100C + k]) << 2) | (g_xf[0x100E + k] & 1) | ((g_xf[0x1010 + k] & 1) << 1));
     }
     return hash;
@@ -2528,6 +2570,9 @@ bool draw_mesh(uint32_t count) {
     const bool indexed = layout->position_matrix;
     if (indexed && !mesh.bones_fit) {
         return false;
+    }
+    if (!indexed && count < kRunLimit && mesh.boxes.size() == 1) {
+        publish_box(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_run[0].data - 3)), mesh.boxes[0].low, mesh.boxes[0].high);
     }
     if (mesh_outside(mesh, indexed)) {
         return true;
@@ -2780,6 +2825,7 @@ void execute_copy(uint32_t value) {
     }
     if (value & kCopyToFramebuffer) {
         g_kept_frame++;
+        g_shape_frame++;
         capture_frame_boundary();
         uint32_t source = g_bp[0x49];
         uint32_t size = g_bp[0x4A];
@@ -3347,6 +3393,20 @@ bool take_token_interrupt() {
     bool pending = (register16(kPeControl) & kPeTokenEnable) && g_token_pending.exchange(false);
     store16(kPeToken, static_cast<uint16_t>(g_token.load()));
     return pending;
+}
+
+bool shape_box(uint32_t address, float low[3], float high[3]) {
+    const uint32_t list = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(host(address)));
+    ShapeBox& box = shape_slot(list);
+    const uint32_t frame = g_shape_frame.load();
+    const uint32_t turn = box.turn.load();
+    if ((turn & 1) || box.list != list || frame - box.frame > kShapeBoxFrames || (frame + (list >> 5)) % kShapeRefresh == 0) {
+        return false;
+    }
+    std::memcpy(low, box.low, sizeof box.low);
+    std::memcpy(high, box.high, sizeof box.high);
+    std::atomic_thread_fence(std::memory_order_acquire);
+    return box.turn.load() == turn && box.list == list;
 }
 
 bool frame_owed() {
