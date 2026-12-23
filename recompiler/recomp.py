@@ -7,7 +7,7 @@ from pathlib import Path
 
 import dol as dol_module
 import game
-from ppc import cfg, regcache
+from ppc import cfg, locals as local_code
 from ppc.decoder import Instr
 from ppc.emit import Emitter, declarations, function_name, label, resume_label, u32
 
@@ -155,9 +155,15 @@ def falls_through(instr):
     return instr.mn != "rfi"
 
 
-def render_function(start, instrs, entries, dol, stats, replacements, hooks, save_context, set_jump, cache_registers=False):
+def render_function(start, instrs, entries, dol, stats, replacements, hooks, save_context, set_jump, context=None):
     if start in replacements:
         return render_replacement(start, replacements[start], stats)
+    if context and not context.functions[start].legacy:
+        own_name = hooked_name(start) if start in hooks else function_name(start)
+        stats["functions"] += 1
+        stats["instructions"] += len(instrs)
+        lines = local_code.Writer(context.functions[start], own_name, context.bases).render()
+        return (render_hook(start, hooks[start]) if start in hooks else []) + lines
     end = start + 4 * len(instrs)
     tables, unresolved = cfg.find_jump_tables(instrs, dol)
     labels = cfg.find_labels(instrs, start, end, tables)
@@ -185,9 +191,6 @@ def render_function(start, instrs, entries, dol, stats, replacements, hooks, sav
         lines = render_hook(start, hooks[start]) + lines
     if emitter.save_sites:
         lines.append(f"    std::jmp_buf wp_jump[{emitter.save_sites}];")
-    if cache_registers:
-        head, body = regcache.cache_registers(body)
-        lines.extend(head)
     lines.extend(emitter.resume_prologue())
     lines.extend(body)
     lines.append("}")
@@ -211,7 +214,7 @@ def write_sources(output, chunks, entries, names, resumes):
             path.write_text(text)
 
     for index, chunk in enumerate(chunks):
-        body = ['#include "wp/cpu.h"', '#include "wp/hle.h"', '#include "wp/threads.h"', ""] + declarations(chunk) + [""] + chunk
+        body = ['#include "wp/cpu.h"', '#include "wp/hle.h"', '#include "wp/locals.h"', '#include "wp/threads.h"', ""] + declarations(chunk) + [""] + chunk
         emit(f"dol_{index:03d}.cpp", "\n".join(body) + "\n")
     header = ["#pragma once", '#include "wp/cpu.h"', ""]
     header += [f"void {function_name(a)}(wp::Cpu& c);" for a in entries]
@@ -232,6 +235,11 @@ def write_sources(output, chunks, entries, names, resumes):
             old.unlink()
 
 
+def host_text():
+    files = [path for folder in ("engine", "game") for path in sorted((ROOT / folder).rglob("*")) if path.suffix in (".cpp", ".h")]
+    return "\n".join(path.read_text(encoding="utf-8", errors="replace") for path in files)
+
+
 def main():
     parser = argparse.ArgumentParser()
     current = game.load()
@@ -243,7 +251,7 @@ def main():
     parser.add_argument("--replacements", default=str(current.analysis / "hle_functions.csv"))
     parser.add_argument("--hooks", default=str(current.analysis / "hook_functions.csv"))
     parser.add_argument("--output", default=str(current.dol_code))
-    parser.add_argument("--cache-registers", action="store_true", help="keep each function's integer registers in local variables")
+    parser.add_argument("--locals", action="store_true", help="keep registers in local variables and pass only the live ones between functions")
     args = parser.parse_args()
 
     dol = dol_module.load(args.dol)
@@ -258,10 +266,14 @@ def main():
     entry_set = set(entries)
     stats = {"functions": 0, "instructions": 0, "illegal": 0, "jump_tables": 0, "unresolved_jumps": 0, "replaced": 0, "unsupported": collections.Counter(), "resumes": []}
 
+    context = None
+    if args.locals:
+        context = local_code.Context(dol, bodies, entries, replacements, hooks, names, save_context, set_jump, host_text(), stats)
+        context.solve()
     chunks = []
     current = []
     for start in entries:
-        current.extend(render_function(start, bodies[start], entry_set, dol, stats, replacements, hooks, save_context, set_jump, args.cache_registers))
+        current.extend(render_function(start, bodies[start], entry_set, dol, stats, replacements, hooks, save_context, set_jump, context))
         current.append("")
         if len(current) >= LINES_PER_FILE:
             chunks.append(current)
