@@ -585,7 +585,31 @@ bool same_talk(const presence::Peer& peer) {
     return (peer.pose.talk & kTalkMode) != kTalkNone && (peer.pose.talk & ~kTalkMode) == g_talk_id;
 }
 
+std::vector<uint32_t> g_challenged_together;
+
+void note_challengers() {
+    for (const presence::Peer& peer : online::peers()) {
+        auto known = std::find(g_challenged_together.begin(), g_challenged_together.end(), peer.id);
+        if (peer.pose.waiting != presence::kWaitingChallenge && known != g_challenged_together.end()) {
+            g_challenged_together.erase(known);
+        } else if (peer.pose.waiting == presence::kWaitingChallenge && in_challenge() && known == g_challenged_together.end()) {
+            g_challenged_together.push_back(peer.id);
+        }
+    }
+}
+
+bool held_for_us(const presence::Peer& peer) {
+    if (peer.pose.waiting == presence::kWaitingScene) {
+        return !g_in_story;
+    }
+    return peer.pose.waiting == presence::kWaitingChallenge && !in_challenge() &&
+           std::find(g_challenged_together.begin(), g_challenged_together.end(), peer.id) == g_challenged_together.end();
+}
+
 bool asks_here(const presence::Peer& peer) {
+    if (held_for_us(peer)) {
+        return true;
+    }
     std::array<float, 3> here = hero_position();
     bool near = std::hypot(peer.position[0] - here[0], peer.position[1] - here[1], peer.position[2] - here[2]) < kAskReach;
     return (peer.pose.talk & kTalkMode) != kTalkNone && peer.pose.boxes_read == 0 && (near || same_talk(peer));
@@ -684,10 +708,16 @@ std::string g_called_names;
 uint64_t g_called_since = 0;
 constexpr uint64_t kCalledSteps = 45;
 
-void called_frame() {
+bool g_called_to_stay = false;
+
+void called_frame(Cpu& c) {
     talk_frame();
+    note_challengers();
     std::string names;
-    bool scene = false;
+    const char* label = "hint.called_talk";
+    uint32_t data = save_data(c);
+    uint32_t chapter = data ? rd16(data) : 0;
+    g_called_to_stay = false;
     bool other_note = g_held_for != presence::kNotWaiting || g_exit_taken || g_talk_noted;
     if (coop_on() && g_scene == kScenePark && !g_in_story && !coop_talking()) {
         for (const presence::Peer& peer : online::peers()) {
@@ -695,15 +725,18 @@ void called_frame() {
                 continue;
             }
             bool asking = (peer.pose.talk & kTalkMode) == kTalkAsking;
-            bool in_scene = peer.pose.waiting == presence::kWaitingScene;
-            if (asking || in_scene) {
+            bool held = held_for_us(peer);
+            if (asking || held) {
                 names += (names.empty() ? "" : ", ") + peer.name;
-                scene = scene || (in_scene && !asking);
+                g_called_to_stay = g_called_to_stay || held || peer.pose.story <= chapter;
+            }
+            if (held) {
+                label = peer.pose.waiting == presence::kWaitingScene ? "hint.called_scene" : "hint.called_challenge";
             }
         }
     }
     if (g_called != !names.empty()) {
-        log::write("online", names.empty() ? "no player waits for us any more" : "%s waits for us in a story scene or to talk to a Pokemon", names.c_str());
+        log::write("online", names.empty() ? "no player waits for us any more" : "%s waits for us in a story scene, for a challenge or to talk to a Pokemon", names.c_str());
     }
     g_called = !names.empty();
     if (!g_called) {
@@ -724,14 +757,14 @@ void called_frame() {
         }
         return;
     }
-    if (g_called_noted && names == g_called_names) {
+    if (g_called_noted && names + label == g_called_names) {
         return;
     }
     g_called_noted = true;
-    g_called_names = names;
+    g_called_names = names + label;
     g_waiting_names.clear();
     char line[200];
-    std::snprintf(line, sizeof line, ui::label(scene ? "hint.called_scene" : "hint.called_talk"), names.c_str());
+    std::snprintf(line, sizeof line, ui::label(label), names.c_str());
     hint::note({line}, 0.0);
 }
 
@@ -1131,15 +1164,26 @@ void layout_draw(Cpu& c, HleFunction original) {
 namespace {
 
 constexpr uint32_t kInputDelay = 6;
+constexpr int64_t kLoadingPolls = 60;
+constexpr std::chrono::seconds kLoadingPatience{30};
+constexpr std::chrono::seconds kInputPatience{10};
 constexpr uint32_t kRandState = 0x804b0d40;
 constexpr uint32_t kSceneSetupRand = 0x80133860;
 constexpr uint32_t kInputManager = 0x800725b0;
 constexpr uint32_t kQueuedPolls = 0x26fc;
+constexpr uint32_t kLoopBegin = 0x8002cc90;
+constexpr uint32_t kLoopEnd = 0x8002d164;
+constexpr uint32_t kPollRemotes = 0x8;
+constexpr uint32_t kPollRemoteBytes = 0x130;
+constexpr uint32_t kPollSwings = 0xf0;
+constexpr uint32_t kPollCount = 0x12c;
+constexpr uint32_t kSampleSwing = 0xc;
 constexpr uint8_t kIdleSample[0xf0] = {
     0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xbf, 0x80, 0, 0, 0, 0, 0, 0, 0x3f, 0x80, 0, 0, 0, 0, 0, 0,
     0x3e, 0x9d, 0xf4, 0x5d, 0xbe, 0x4c, 0x17, 0x46, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
     0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0xbd, 0xb2, 0x64, 0, 0, 0, 0, 0, 0, 0, 0, 0x3f, 0x80, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x02};
 constexpr uint16_t kPointerValid = 0x8000;
+constexpr uint16_t kChoiceReady = 0x4000;
 constexpr float kPointerScale = 16384.0f;
 constexpr uint32_t kSampleBytes = 0xf0;
 constexpr uint32_t kSamplePointer = 0x20;
@@ -1152,9 +1196,12 @@ int64_t g_lock_frame = 0;
 int64_t g_lock_poll = 0;
 std::map<int64_t, presence::Input> g_own_inputs;
 presence::Input g_own_last;
+uint16_t g_own_pressed = 0;
 std::array<uint32_t, 4> g_lock_previous{};
 std::array<std::pair<float, float>, 4> g_lock_pointer{};
 std::array<bool, 4> g_lock_gone{};
+std::array<bool, 4> g_lock_ready{};
+bool g_choice_ready = false;
 
 float guest_float(uint32_t address) {
     return std::bit_cast<float>(rd32(address));
@@ -1176,18 +1223,6 @@ bool lockstep_wanted() {
     return lobby_lockstep_wanted() || (g_scene == kSceneAttraction && coop_lobby_players() > 1 && (g_online_attraction || std::getenv("WP_ONLINE_ATTRACTION")));
 }
 
-uint32_t queued_polls(Cpu& c) {
-    uint32_t saved = c.r[3];
-    call(c, kInputManager);
-    uint32_t manager = c.r[3];
-    c.r[3] = saved;
-    uint32_t count = 0;
-    for (uint32_t node = manager ? rd32(manager + kQueuedPolls) : 0; node != 0 && count < 64; node = rd32(node)) {
-        count++;
-    }
-    return count;
-}
-
 void lockstep_frame(Cpu& c) {
     bool lobby = lobby_lockstep_wanted();
     if (g_scene != kSceneAttraction || lobby != g_lock_lobby) {
@@ -1198,12 +1233,14 @@ void lockstep_frame(Cpu& c) {
     if (on && !g_lockstep) {
         g_lockstep = true;
         g_lock_frame = 0;
-        g_lock_poll = queued_polls(c) + (lobby ? kLobbyFirstPoll : 0);
+        g_lock_poll = lobby ? kLobbyFirstPoll : 0;
         g_own_inputs.clear();
         g_own_last = {};
+        g_own_pressed = 0;
         g_lock_previous = {};
         g_lock_pointer = {};
         g_lock_gone = {};
+        g_lock_ready = {};
         online::set_input(0, {});
         log::write("coop", "%s in lockstep for %u players, input delay %u frames", lobby ? "Pokémon choice" : "attraction", coop_lobby_players(), kInputDelay);
     } else if (!on && g_lockstep) {
@@ -1230,15 +1267,23 @@ void note_own_input(uint32_t buffer, uint32_t count) {
             input.x = static_cast<int16_t>(std::clamp(guest_float(buffer + kSamplePointer) * kPointerScale, -32767.0f, 32767.0f));
             input.y = static_cast<int16_t>(std::clamp(guest_float(buffer + kSamplePointer + 4) * kPointerScale, -32767.0f, 32767.0f));
         }
-        input.buttons &= g_lock_lobby ? static_cast<uint16_t>(~(input::kButtonOne | input::kButtonB)) : 0xFFFF;
+        input.buttons &= static_cast<uint16_t>(g_lock_lobby ? ~(input::kButtonOne | input::kButtonB | kChoiceReady) : ~kChoiceReady);
         g_own_last = input;
+        g_own_pressed |= input.buttons & static_cast<uint16_t>(~kPointerValid);
     }
+}
+
+void send_own_input() {
     int64_t target = g_lock_poll + kInputDelay;
-    if (g_own_inputs.count(target) == 0) {
-        g_own_inputs[target] = g_own_last;
-        g_own_inputs.erase(g_own_inputs.begin(), g_own_inputs.lower_bound(g_lock_poll - 2));
-        online::set_input(static_cast<uint32_t>(target), g_own_last);
+    presence::Input input = g_own_last;
+    input.buttons |= g_own_pressed;
+    g_own_pressed = 0;
+    if (g_choice_ready) {
+        input.buttons |= kChoiceReady;
     }
+    g_own_inputs[target] = input;
+    g_own_inputs.erase(g_own_inputs.begin(), g_own_inputs.lower_bound(g_lock_poll - 2));
+    online::set_input(static_cast<uint32_t>(target), input);
 }
 
 presence::Input lockstep_input(uint32_t seat, int64_t poll) {
@@ -1254,6 +1299,7 @@ presence::Input lockstep_input(uint32_t seat, int64_t poll) {
     }
     presence::Input input;
     auto start = std::chrono::steady_clock::now();
+    auto patience = poll - (g_lock_lobby ? kLobbyFirstPoll + kLobbyQuietPolls : 0) < kLoadingPolls ? kLoadingPatience : kInputPatience;
     struct Frozen {
         bool on = false;
         ~Frozen() {
@@ -1269,8 +1315,8 @@ presence::Input lockstep_input(uint32_t seat, int64_t poll) {
         }
         const std::vector<presence::Peer>& peers = online::peers();
         bool left = std::none_of(peers.begin(), peers.end(), [&](const presence::Peer& peer) { return peer.id == coop_lobby_seat_id(seat); });
-        if (left || std::chrono::steady_clock::now() - start > std::chrono::seconds(10)) {
-            log::write("coop", left ? "player %u left, playing on without" : "player %u sent nothing for 10 s, playing on without", seat + 1);
+        if (left || std::chrono::steady_clock::now() - start > patience) {
+            log::write("coop", left ? "player %u left, playing on without" : "player %u sent nothing for %lld s, playing on without", seat + 1, static_cast<long long>(patience.count()));
             g_lock_gone[seat] = true;
             return {};
         }
@@ -1330,28 +1376,65 @@ void kpad_read(Cpu& c, HleFunction original) {
     uint32_t channel = c.r[3];
     uint32_t buffer = c.r[4];
     original(c);
-    if (!g_lockstep) {
-        write_sample(buffer, channel, {});
-        c.r[3] = 1;
-        return;
-    }
-    if (channel == 0) {
-        g_lock_poll++;
-    }
-    if (channel == coop_lobby_seat()) {
+    if (g_lockstep && channel == coop_lobby_seat()) {
         note_own_input(buffer, c.r[3]);
     }
-    write_sample(buffer, channel, lockstep_input(channel, g_lock_poll));
+    for (uint32_t i = 0; i < kSampleBytes; i++) {
+        wr8(buffer + i, kIdleSample[i]);
+    }
     c.r[3] = 1;
+}
+
+void lockstep_input_step(Cpu& c) {
+    constexpr uint32_t kLoopMode = 0x804ac6e8;
+    constexpr uint32_t kLoopPlaying = 3;
+    if (!g_lockstep || !lockstep_wanted() || rd32(kLoopMode) != kLoopPlaying) {
+        return;
+    }
+    Cpu kept = c;
+    call(c, kInputManager);
+    uint32_t poll = rd32(c.r[3] + kQueuedPolls);
+    c = kept;
+    if (poll == 0) {
+        return;
+    }
+    g_lock_poll++;
+    send_own_input();
+    g_choice_ready = false;
+    std::array<presence::Input, 4> inputs{};
+    bool ready = true;
+    for (uint32_t seat = 0; seat < coop_lobby_players(); seat++) {
+        inputs[seat] = lockstep_input(seat, g_lock_poll);
+        g_lock_ready[seat] |= (inputs[seat].buttons & kChoiceReady) != 0;
+        inputs[seat].buttons &= static_cast<uint16_t>(~kChoiceReady);
+        ready &= g_lock_ready[seat] || g_lock_gone[seat];
+    }
+    for (uint32_t seat = 0; seat < coop_lobby_players(); seat++) {
+        uint32_t remote = poll + kPollRemotes + seat * kPollRemoteBytes;
+        write_sample(remote, seat, g_lock_lobby && !ready ? presence::Input{} : inputs[seat]);
+        for (uint32_t i = 0; i < 12; i += 4) {
+            wr32(remote + kPollSwings + i, rd32(remote + kSampleSwing + i));
+        }
+        wr32(remote + kPollCount, 1);
+    }
+}
+
+void pokemon_choice_input(Cpu& c, HleFunction original) {
+    constexpr uint32_t kChoiceState = 0x4;
+    constexpr uint32_t kChoiceOpen = 3;
+    g_choice_ready = rd16(c.r[3] + kChoiceState) == kChoiceOpen;
+    original(c);
 }
 
 void loop_phase_run(Cpu& c, HleFunction original) {
     constexpr uint32_t kLoopPhase = 0x804ac6e0;
+    constexpr uint32_t kStepPhase = 2;
     constexpr uint32_t kFirstHeldPhase = 4;
     constexpr uint32_t kLastHeldPhase = 9;
-    constexpr uint32_t kLoopBegin = 0x8002cc90;
-    constexpr uint32_t kLoopEnd = 0x8002d164;
     uint32_t phase = rd32(kLoopPhase);
+    if (phase == kStepPhase && c.lr >= kLoopBegin && c.lr < kLoopEnd) {
+        lockstep_input_step(c);
+    }
     if (g_held_for != presence::kNotWaiting && c.lr >= kLoopBegin && c.lr < kLoopEnd && phase >= kFirstHeldPhase && phase <= kLastHeldPhase) {
         return;
     }
@@ -1376,7 +1459,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     original(c);
     update_prompts();
-    called_frame();
+    called_frame(c);
     constexpr uint64_t kSceneHiddenSteps = 60;
     constexpr uint64_t kShownSteps = 4;
     constexpr uint64_t kFrameGoneSteps = 10;
@@ -1448,7 +1531,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         call(c, kEndScene);
     }
     static auto next_join = std::chrono::steady_clock::now();
-    if (park && !g_exit_held && !g_in_story && !g_called && !coop_talking() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
+    if (park && !g_exit_held && !g_in_story && !g_called_to_stay && !coop_talking() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
         next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         if (uint32_t zone = coop_zone_to_join(c)) {
             log::write("online", "going to zone %04u where the other players are", zone);

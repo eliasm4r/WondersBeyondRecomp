@@ -502,7 +502,7 @@ bool Link::open_room(bool hosting, uint16_t port, const std::string& name) {
     }
     sockaddr_in address{};
     address.sin_family = AF_INET;
-    address.sin_addr.s_addr = htonl(INADDR_ANY);
+    address.sin_addr.s_addr = htonl(std::getenv("WP_ONLINE_LOOPBACK") ? INADDR_LOOPBACK : INADDR_ANY);
     address.sin_port = htons(port);
     if (bind(m_impl->socket, reinterpret_cast<const sockaddr*>(&address), sizeof address) != 0) {
         return false;

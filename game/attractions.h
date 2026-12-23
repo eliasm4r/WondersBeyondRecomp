@@ -22,6 +22,7 @@ void bash_step(Cpu& c, HleFunction original);
 void flight_score(Cpu& c, HleFunction original);
 void cake_score(Cpu& c, HleFunction original);
 void kpad_read(Cpu& c, HleFunction original);
+void pokemon_choice_input(Cpu& c, HleFunction original);
 void rand_hook(Cpu& c, HleFunction original);
 bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 bool movie_playing();
