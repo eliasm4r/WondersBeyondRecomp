@@ -24,11 +24,13 @@ OLD_FOLDER = Path("games") / GAME
 FOLDER_NAME = "WondersBeyondRecomp"
 EXECUTABLE = "pokepark2" if MAC or LINUX else "pokepark2.exe"
 SHORTCUT_NAME = "PokePark 2 Wonders Beyond"
+BUILT_FILES = [EXECUTABLE] if MAC or LINUX else [EXECUTABLE, "SDL3.dll"]
 APP_IDENTIFIER = "io.github.eliasm4r.wondersbeyondrecomp"
 NEEDED_GIGABYTES = 4
 LONGEST_FOLDER = 100
 SOURCES = Path("installer") / "sources.zip"
 BUILT_FROM = Path("build") / "sources.sha256"
+EXTRACTING = Path("game") / "extracting"
 
 TOOLS = [
     {"name": "nodtool 1.4.4", "url": "https://github.com/encounter/nod/releases/download/v1.4.4/nodtool-windows-x86_64.exe",
@@ -78,6 +80,7 @@ if LINUX:
 UNIX = MAC or LINUX
 SDL_DOWNLOAD = {"name": "SDL 3.4.16", "url": "https://github.com/libsdl-org/SDL/releases/download/release-3.4.16/SDL3-devel-3.4.16-mingw.tar.gz",
                 "sha256": "c7ef65bd72eabac6e5b535411dbd8d5824d0aab24fd62ff8812666b336f18a9c", "file": "sdl3.tar.gz", "megabytes": 4}
+SDL_READY = Path("build") / "deps" / "SDL3-3.4.16" / "x86_64-w64-mingw32" / "lib" / "cmake" / "SDL3"
 SDL_BUNDLE = Path("installer") / "sdl3"
 VULKAN_BUNDLE = Path("installer") / "vulkan"
 HIDDEN = 0x08000000
@@ -101,6 +104,8 @@ def default_folder():
 
 
 def game_extracted(root):
+    if (Path(root) / EXTRACTING).exists():
+        return False
     return any((Path(root) / folder / "extracted" / "sys" / "main.dol").is_file() for folder in ("game", OLD_FOLDER))
 
 
@@ -114,7 +119,7 @@ def sources_digest(bundle):
 
 def built_from_these(root):
     try:
-        return (Path(root) / BUILT_FROM).read_text().strip() == sources_digest(root) and (Path(root) / EXECUTABLE).is_file()
+        return (Path(root) / BUILT_FROM).read_text().strip() == sources_digest(root) and all((Path(root) / name).is_file() for name in BUILT_FILES)
     except OSError:
         return False
 
@@ -147,6 +152,14 @@ def free_gigabytes(folder):
         return shutil.disk_usage(path).free / (1 << 30)
     except OSError:
         return NEEDED_GIGABYTES
+
+
+def replace_file(source, target):
+    partial = Path(str(target) + ".new")
+    shutil.copyfile(source, partial)
+    if UNIX:
+        partial.chmod(0o755)
+    os.replace(partial, target)
 
 
 def built_elsewhere(root):
@@ -269,7 +282,7 @@ class Install:
         process = self.process
         if process and process.poll() is None:
             if UNIX:
-                process.kill()
+                process.terminate()
             else:
                 subprocess.run(["taskkill", "/F", "/T", "/PID", str(process.pid)], creationflags=HIDDEN, capture_output=True)
 
@@ -370,7 +383,9 @@ class Install:
             for index, name in enumerate(names):
                 if self.stop.is_set():
                     raise Stopped()
-                archive.extract(name, self.root)
+                target = self.root / name
+                if name.endswith("/") or not target.is_file() or target.read_bytes() != archive.read(name):
+                    archive.extract(name, self.root)
                 if index % 20 == 0:
                     move(index / len(names))
         for bundled in (SDL_BUNDLE, VULKAN_BUNDLE):
@@ -435,10 +450,12 @@ class Install:
                 file.write(block)
                 received += len(block)
                 move(received / size)
+        if received < size and response.headers.get("Content-Length"):
+            raise OSError(f"the connection closed after {received} of {size} bytes")
 
     def fetch_sdl(self, move):
         arguments = [self.python, "tools/fetch_sdl.py"]
-        if not UNIX:
+        if not UNIX and not (self.root / SDL_READY).is_dir():
             self.download(SDL_DOWNLOAD, move)
             arguments += ["--archive", str(self.root / "downloads" / SDL_DOWNLOAD["file"])]
         self.run(arguments)
@@ -496,11 +513,14 @@ class Install:
     def extract_disc(self, move):
         target = self.root / "game" / "extracted"
         shutil.rmtree(target, ignore_errors=True)
+        (self.root / EXTRACTING).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / EXTRACTING).touch()
         try:
             self.run([self.program("nodtool"), "--no-color", "extract", self.disc, "game/extracted"])
         except (Failure, Stopped):
             shutil.rmtree(target, ignore_errors=True)
             raise
+        (self.root / EXTRACTING).unlink()
 
     def identify_disc(self, move):
         folder = self.root / "game" / "extracted"
@@ -553,18 +573,17 @@ class Install:
             if match and int(match.group(2)):
                 move(int(match.group(1)) / int(match.group(2)))
 
-        self.run([self.program("cmake"), "--build", "build/out", "--parallel", str(compile_jobs()), "--target", GAME], line_seen)
+        self.run([self.program("ninja"), "-C", "build/out", "-j", str(compile_jobs()), GAME], line_seen)
 
     def finish(self, move):
         built = self.root / "build" / "out"
         if not (built / EXECUTABLE).is_file():
             raise Failure(EXECUTABLE)
         for file in [built / EXECUTABLE] + sorted(built.glob("*.dll")):
-            shutil.copyfile(file, self.root / file.name)
+            replace_file(file, self.root / file.name)
         if LINUX:
-            (self.root / EXECUTABLE).chmod(0o755)
             for library in sorted((self.root / SDL_BUNDLE / "lib").glob("libSDL3.so*")):
-                shutil.copyfile(library, self.root / library.name)
+                replace_file(library, self.root / library.name)
         if not (self.root / "python").exists():
             shutil.copytree(Path(self.python).parent, self.root / "python")
         (self.root / BUILT_FROM).write_text(sources_digest(self.bundle))

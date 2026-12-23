@@ -69,3 +69,4 @@ address,name
 0x801873d0,MoviePlayerUpdate
 0x800c5b90,TaskExecute
 0x802c0ae0,ReadUncompLZ
+0x802eb490,KPADRead

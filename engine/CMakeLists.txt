@@ -87,7 +87,10 @@ set_source_files_properties(src/platform/embedded_fonts.cpp PROPERTIES
     OBJECT_DEPENDS "${WP_FONT_DIR}/Nunito-ExtraBold.ttf;${WP_FONT_DIR}/Nunito-Black.ttf")
 target_include_directories(wp_engine SYSTEM PRIVATE "${CMAKE_SOURCE_DIR}/third_party/stb")
 target_include_directories(wp_engine PUBLIC include)
-target_compile_definitions(wp_engine PRIVATE WP_BUILD="${WP_BUILD}" WP_VERSION="${WP_VERSION}"
+set_source_files_properties(src/platform/presence.cpp src/platform/update_check.cpp src/platform/video.cpp
+    src/platform/video_headless.cpp src/platform/video_sdl.cpp PROPERTIES
+    COMPILE_DEFINITIONS "WP_BUILD=\"${WP_BUILD}\";WP_VERSION=\"${WP_VERSION}\"")
+target_compile_definitions(wp_engine PRIVATE
     WP_DSP_IROM_PATH="${CMAKE_SOURCE_DIR}/third_party/dolphin/Data/Sys/GC/dsp_rom.bin"
     WP_DSP_COEF_PATH="${CMAKE_SOURCE_DIR}/third_party/dolphin/Data/Sys/GC/dsp_coef.bin")
 set_source_files_properties(src/audio/dsp_roms.cpp PROPERTIES OBJECT_DEPENDS "${CMAKE_SOURCE_DIR}/third_party/dolphin/Data/Sys/GC/dsp_rom.bin;${CMAKE_SOURCE_DIR}/third_party/dolphin/Data/Sys/GC/dsp_coef.bin")

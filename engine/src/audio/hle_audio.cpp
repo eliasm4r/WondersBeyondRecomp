@@ -266,16 +266,7 @@ std::chrono::nanoseconds frame_period() {
 }
 
 bool wanted() {
-    static const bool on = [] {
-        if (std::getenv("WP_DSP_EMULATED")) {
-            return false;
-        }
-#if defined(__ANDROID__) || defined(__APPLE__)
-        return true;
-#else
-        return std::getenv("WP_HLE_AUDIO") != nullptr;
-#endif
-    }();
+    static const bool on = std::getenv("WP_DSP_EMULATED") == nullptr;
     return on;
 }
 

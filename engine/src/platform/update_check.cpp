@@ -113,7 +113,8 @@ const char* version() {
 
 bool available() {
 #ifdef _WIN32
-    return game::description().releases_repository[0] != 0;
+    static const bool launcher_updates = std::getenv("RECOMPLAUNCHER") != nullptr;
+    return !launcher_updates && game::description().releases_repository[0] != 0;
 #else
     return false;
 #endif

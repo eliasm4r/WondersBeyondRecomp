@@ -10,6 +10,26 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.8.2-alpha · 2026-12-22
+
+### Improved
+- **Lighter on the CPU again**: the game now sleeps while it waits instead of keeping the processor busy. On our test PC, in the park, the game thread went from 55% to 34% busy at 30 fps, and from about 62% to 51% at 60 fps, with the same frame rate.
+- **Faster updates**: from the next update on, only what changed is built again. A small update took 19 seconds instead of about 3 minutes in our test.
+- **RecompLauncher**: updates no longer ask for your disc image, a damaged or wrong disc is reported clearly, and the launcher shows the game's own Discord status instead of its own (thanks to [Xarishark](https://github.com/Xarishark)). The game no longer looks for updates itself when RecompLauncher starts it, since the launcher does it.
+
+### Fixed
+- **Interrupted installs**: an install closed or cut off while it read the disc could count as finished, with game files missing. It now reads the disc again.
+- **Interrupted downloads**: when the connection drops while the setup downloads a tool, it tries again instead of stopping.
+- **Game files that fail to open once** (an antivirus scan, for example) are opened again instead of being read as empty until the game is closed.
+
+## v0.8.1-alpha · 2026-12-19
+
+### Improved
+- **Lighter on the CPU**: the game's sound is now mixed natively on Windows and Linux too, as on Android and macOS, which frees about a tenth of the game thread. Slower PCs keep a steadier frame rate.
+
+### Fixed
+- **Shaking the Wii Remote when the game lags** (Power Bash and the other attractions where you shake): shakes now follow the game's own input reads instead of the real clock, so a slow PC no longer loses shakes and gets lower scores.
+
 ## v0.8.0-alpha · 2026-12-13
 
 ### Added
