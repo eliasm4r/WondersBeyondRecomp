@@ -1441,6 +1441,12 @@ void ai_start_dma(Cpu& c, HleFunction original) {
     hle_audio::start_dma();
 }
 
+void glow_draw([[maybe_unused]] Cpu& c, [[maybe_unused]] HleFunction original) {
+#ifndef WP_3DS
+    original(c);
+#endif
+}
+
 void ai_stop_dma(Cpu& c, HleFunction original) {
     hle_audio::stop_dma();
     original(c);
@@ -1467,7 +1473,7 @@ HookFunction hook(const char* name) {
                    {"DspCheckMailToDsp", dsp_mail_taken}, {"Checksum", checksum}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},
                    {"AuxBInput", aux_buffer<1, false>}, {"AuxBOutput", aux_buffer<1, true>}, {"AuxCInput", aux_buffer<2, false>},
                    {"AuxCOutput", aux_buffer<2, true>}, {"AiRegisterDmaCallback", ai_register_callback}, {"AiInitDma", ai_init_dma},
-                   {"AiStartDma", ai_start_dma}, {"AiStopDma", ai_stop_dma}};
+                   {"AiStartDma", ai_start_dma}, {"AiStopDma", ai_stop_dma}, {"GlowDraw", glow_draw}};
     for (const auto& entry : kHooks) {
         if (std::strcmp(entry.name, name) == 0) {
             return entry.function;
