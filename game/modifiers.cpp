@@ -457,6 +457,9 @@ void modifiers_frame(Cpu& c, bool park) {
         g_story_started = rd16(data + kSaveChapter) >= kFirstChapter;
     }
     g_in_park = park;
+    if (scene_changing()) {
+        g_controlled_accessor = 0;
+    }
     uint32_t playing = park && g_hero_forced && coop_on() ? save_data(c) : 0;
     uint8_t hero = playing ? rd8(playing + kSaveHero) : 0;
     std::vector<presence::Peer> others = online::peers();

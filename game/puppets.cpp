@@ -907,7 +907,7 @@ bool model_files_present(Cpu& c, uint32_t species, uint32_t frame, uint32_t zone
 void step(Cpu& c, bool active, uint32_t frame) {
     g_starting_shots.swap(g_new_shots);
     g_new_shots.clear();
-    if (rd8(kSceneManager + kSceneChanging) != 0) {
+    if (scene_changing()) {
         return;
     }
     uint32_t zone = disc::current_field();
@@ -1145,8 +1145,12 @@ void puppets_free_beam(Cpu& c) {
     c.ctr = saved.ctr;
 }
 
+bool scene_changing() {
+    return rd8(kSceneManager + kSceneChanging) != 0;
+}
+
 void puppets_scene_change(Cpu& c) {
-    if ((g_puppets.empty() && g_requested.empty() && g_releasing.empty()) || rd8(kSceneManager + kSceneChanging) == 0) {
+    if ((g_puppets.empty() && g_requested.empty() && g_releasing.empty()) || !scene_changing()) {
         return;
     }
     Cpu saved = c;

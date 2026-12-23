@@ -16,6 +16,7 @@ void puppets_free_beam(Cpu& c);
 void puppets_widen_beams(Cpu& c, HleFunction original);
 void puppets_skip_in_search(Cpu& c, HleFunction original);
 uint32_t puppets_model_object(Cpu& c, uint32_t accessor);
+bool scene_changing();
 void puppets_scene_change(Cpu& c);
 void puppets_scene_motion(uint32_t accessor, uint32_t name);
 void puppets_visibility_step(Cpu& c, HleFunction original);

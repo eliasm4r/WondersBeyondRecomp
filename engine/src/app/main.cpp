@@ -116,6 +116,11 @@ void report_crash(int signal) {
     std::fputc(10, stderr);
     wp::log::write("crash", "signal %d", signal);
     wp::log::flush();
+#ifdef _WIN32
+    CONTEXT here;
+    RtlCaptureContext(&here);
+    print_host_stack(here);
+#endif
     wp::print_guest_registers();
     wp::print_call_stack();
     wp::print_thread_stacks();
