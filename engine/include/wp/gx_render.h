@@ -68,6 +68,16 @@ struct RawDraw {
     uint32_t cull;
 };
 
+struct ModelDraw {
+    RawDraw base;
+    float bones[30][4];
+    float lights[12][4];
+    float ambient[4];
+    float pick[4];
+    uint32_t bone_rows;
+    bool lit;
+};
+
 struct RawMesh {
     uint8_t* vertices = nullptr;
     uint16_t* indices = nullptr;
@@ -75,15 +85,17 @@ struct RawMesh {
     uint32_t inputs = 0;
     uint32_t stride = 0;
     uint32_t generation = 0;
+    bool model = false;
 };
 
 RawVertex* raw_begin(uint32_t count, uint32_t coords[3], uint32_t& channel);
 void raw_end(const RawDraw& draw);
 bool mesh_begin(uint32_t coords[3], uint32_t& channel);
-bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inputs);
+bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inputs, bool model);
 void mesh_finish(RawMesh& mesh, uint32_t vertices);
 bool mesh_held(const RawMesh& mesh);
 void mesh_draw(const RawDraw& draw, const RawMesh& mesh);
+void mesh_draw_model(const ModelDraw& draw, const RawMesh& mesh);
 uint32_t raw_triangles(uint32_t primitive, uint32_t base, uint32_t count, uint16_t* indices);
 #endif
 

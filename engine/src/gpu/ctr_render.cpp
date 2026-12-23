@@ -16,6 +16,7 @@
 #include <3ds.h>
 #include <citro3d.h>
 
+#include "wp_3ds_model_shader_shbin.h"
 #include "wp_3ds_raw_shader_shbin.h"
 #include "wp_3ds_shader_shbin.h"
 
@@ -148,6 +149,16 @@ uint8_t* g_mesh_pool = nullptr;
 size_t g_mesh_used = 0;
 uint32_t g_mesh_generation = 1;
 const uint8_t* g_mesh_bound = nullptr;
+DVLB_s* g_model_binary = nullptr;
+shaderProgram_s g_model_program;
+bool g_model_mode = false;
+int g_model_rows = 0;
+int g_model_units = 0;
+int g_model_bones = 0;
+int g_model_lights = 0;
+int g_model_ambient = 0;
+int g_model_pick = 0;
+int g_model_lit = 0;
 uint32_t g_raw_pending_count = 0;
 uint32_t g_raw_pending_state = 0;
 uint32_t g_cull = 0;
@@ -868,6 +879,17 @@ bool ready() {
     shaderProgramSetVsh(&g_raw_program, &g_raw_binary->DVLE[0]);
     g_uniform_location = shaderInstanceGetUniformLocation(g_raw_program.vertexShader, "rows");
     g_units_location = shaderInstanceGetUniformLocation(g_raw_program.vertexShader, "units");
+    g_model_binary = DVLB_ParseFile(const_cast<u32*>(reinterpret_cast<const u32*>(wp_3ds_model_shader_shbin)), wp_3ds_model_shader_shbin_size);
+    shaderProgramInit(&g_model_program);
+    shaderProgramSetVsh(&g_model_program, &g_model_binary->DVLE[0]);
+    auto location = [](const char* name) { return static_cast<int>(shaderInstanceGetUniformLocation(g_model_program.vertexShader, name)); };
+    g_model_rows = location("rows");
+    g_model_units = location("units");
+    g_model_bones = location("bones");
+    g_model_lights = location("lights");
+    g_model_ambient = location("ambient");
+    g_model_pick = location("pick");
+    g_model_lit = location("lit");
     AttrInfo_Init(&g_raw_attributes);
     AttrInfo_AddLoader(&g_raw_attributes, 0, GPU_FLOAT, 3);
     AttrInfo_AddLoader(&g_raw_attributes, 1, GPU_UNSIGNED_BYTE, 4);
@@ -1123,11 +1145,12 @@ bool prepare_state() {
 }
 
 void use_mode(bool raw) {
-    if (raw == g_raw_mode && !g_mesh_bound) {
+    if (raw == g_raw_mode && !g_mesh_bound && !g_model_mode) {
         return;
     }
     flush_pending();
     g_mesh_bound = nullptr;
+    g_model_mode = false;
     C3D_BindProgram(raw ? &g_raw_program : &g_program);
     C3D_SetAttrInfo(raw ? &g_raw_attributes : &g_attributes);
     C3D_SetBufInfo(raw ? &g_raw_buffers : &g_buffers);
@@ -1195,8 +1218,7 @@ uint32_t raw_triangles(uint32_t primitive, uint32_t base, uint32_t count, uint16
     return n;
 }
 
-void submit_raw(const RawDraw& draw, const uint16_t* indices, uint32_t n) {
-    float uniforms[kRawUniforms][4];
+void raw_uniforms(const RawDraw& draw, float uniforms[kRawUniforms][4]) {
     float y_scale = static_cast<float>(kEfbHeight) / g_view_height;
     float y_shift = 1.0f - (static_cast<float>(kEfbHeight) - 2.0f * g_view_y) / g_view_height;
     for (int k = 0; k < 4; k++) {
@@ -1220,6 +1242,11 @@ void submit_raw(const RawDraw& draw, const uint16_t* indices, uint32_t n) {
             std::memcpy(unit[7], a1, sizeof a1);
         }
     }
+}
+
+void submit_raw(const RawDraw& draw, const uint16_t* indices, uint32_t n) {
+    float uniforms[kRawUniforms][4];
+    raw_uniforms(draw, uniforms);
     const uint32_t* bp = bp_registers();
     uint32_t state = (bp[0x40] & 0x1F) | ((bp[0x41] & 0xFFFF) << 8) | (draw.cull << 28);
     bool same_uniforms = g_uniforms_valid && std::memcmp(uniforms, g_uniforms, sizeof uniforms) == 0;
@@ -1278,7 +1305,7 @@ bool mesh_held(const RawMesh& mesh) {
     return mesh.generation == g_mesh_generation;
 }
 
-bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inputs) {
+bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inputs, bool model) {
     static bool refused = false;
     if (!g_mesh_pool && !refused) {
         u32 address = 0;
@@ -1286,7 +1313,7 @@ bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inp
         g_mesh_pool = refused ? nullptr : reinterpret_cast<uint8_t*>(address);
         log::write("video", refused ? "no memory for the models" : "models kept in video memory");
     }
-    const uint32_t stride = 16 + 8 * static_cast<uint32_t>(__builtin_popcount(inputs));
+    const uint32_t stride = 16 + 8 * static_cast<uint32_t>(__builtin_popcount(inputs)) + (model ? 16 : 0);
     const size_t vertex_bytes = (static_cast<size_t>(vertices) * stride + 15) & ~size_t{15};
     const size_t bytes = (vertex_bytes + indices * sizeof(uint16_t) + 15) & ~size_t{15};
     if (!g_mesh_pool || g_mesh_used + bytes > kMeshPoolBytes) {
@@ -1297,6 +1324,7 @@ bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inp
     mesh.index_count = indices;
     mesh.inputs = inputs;
     mesh.stride = stride;
+    mesh.model = model;
     mesh.generation = g_mesh_generation;
     g_mesh_used += bytes;
     return true;
@@ -1307,44 +1335,98 @@ void mesh_finish(RawMesh& mesh, uint32_t vertices) {
     GSPGPU_FlushDataCache(mesh.indices, mesh.index_count * sizeof(uint16_t));
 }
 
+void bind_mesh(const RawMesh& mesh) {
+    C3D_AttrInfo attributes;
+    AttrInfo_Init(&attributes);
+    AttrInfo_AddLoader(&attributes, 0, GPU_FLOAT, 3);
+    AttrInfo_AddLoader(&attributes, 1, GPU_UNSIGNED_BYTE, 4);
+    u64 order = 0x10;
+    int loaded = 2;
+    for (int u = 0; u < 3; u++) {
+        if (mesh.inputs & (1u << u)) {
+            AttrInfo_AddLoader(&attributes, 2 + u, GPU_FLOAT, 2);
+            order |= static_cast<u64>(loaded) << (4 * loaded);
+            loaded++;
+        }
+    }
+    if (mesh.model) {
+        AttrInfo_AddLoader(&attributes, 5, GPU_FLOAT, 3);
+        order |= static_cast<u64>(loaded) << (4 * loaded);
+        loaded++;
+        AttrInfo_AddLoader(&attributes, 6, GPU_UNSIGNED_BYTE, 4);
+        order |= static_cast<u64>(loaded) << (4 * loaded);
+        loaded++;
+    }
+    for (int u = 0; u < 3; u++) {
+        if (!(mesh.inputs & (1u << u))) {
+            int fixed = AttrInfo_AddFixed(&attributes, 2 + u);
+            C3D_FixedAttribSet(fixed, 0.0f, 0.0f, 0.0f, 1.0f);
+        }
+    }
+    C3D_SetAttrInfo(&attributes);
+    C3D_BufInfo buffers;
+    BufInfo_Init(&buffers);
+    BufInfo_Add(&buffers, mesh.vertices, static_cast<ptrdiff_t>(mesh.stride), loaded, order);
+    C3D_SetBufInfo(&buffers);
+    g_mesh_bound = mesh.vertices;
+}
+
 void mesh_draw(const RawDraw& draw, const RawMesh& mesh) {
     g_batches++;
     g_vertex_count += draw.count;
     if (draw.cull == 3 || mesh.index_count == 0) {
         return;
     }
-    if (!g_raw_mode) {
+    if (!g_raw_mode || g_model_mode) {
+        g_raw_mode = false;
         use_mode(true);
     }
     if (g_mesh_bound != mesh.vertices) {
         flush_pending();
-        C3D_AttrInfo attributes;
-        AttrInfo_Init(&attributes);
-        AttrInfo_AddLoader(&attributes, 0, GPU_FLOAT, 3);
-        AttrInfo_AddLoader(&attributes, 1, GPU_UNSIGNED_BYTE, 4);
-        u64 order = 0x10;
-        int loaded = 2;
-        for (int u = 0; u < 3; u++) {
-            if (mesh.inputs & (1u << u)) {
-                AttrInfo_AddLoader(&attributes, 2 + u, GPU_FLOAT, 2);
-                order |= static_cast<u64>(loaded) << (4 * loaded);
-                loaded++;
-            }
-        }
-        for (int u = 0; u < 3; u++) {
-            if (!(mesh.inputs & (1u << u))) {
-                int fixed = AttrInfo_AddFixed(&attributes, 2 + u);
-                C3D_FixedAttribSet(fixed, 0.0f, 0.0f, 0.0f, 1.0f);
-            }
-        }
-        C3D_SetAttrInfo(&attributes);
-        C3D_BufInfo buffers;
-        BufInfo_Init(&buffers);
-        BufInfo_Add(&buffers, mesh.vertices, static_cast<ptrdiff_t>(mesh.stride), loaded, order);
-        C3D_SetBufInfo(&buffers);
-        g_mesh_bound = mesh.vertices;
+        bind_mesh(mesh);
     }
     submit_raw(draw, mesh.indices, mesh.index_count);
+}
+
+void mesh_draw_model(const ModelDraw& draw, const RawMesh& mesh) {
+    g_batches++;
+    g_vertex_count += draw.base.count;
+    if (draw.base.cull == 3 || mesh.index_count == 0) {
+        return;
+    }
+    flush_pending();
+    if (!g_model_mode) {
+        C3D_BindProgram(&g_model_program);
+        g_model_mode = true;
+        g_raw_mode = true;
+        g_uniforms_valid = false;
+        g_mesh_bound = nullptr;
+    }
+    if (g_mesh_bound != mesh.vertices) {
+        bind_mesh(mesh);
+    }
+    apply_state();
+    if (draw.base.cull != g_cull) {
+        C3D_CullFace(draw.base.cull == 1 ? GPU_CULL_FRONT_CCW : draw.base.cull == 2 ? GPU_CULL_BACK_CCW : GPU_CULL_NONE);
+        g_cull = draw.base.cull;
+    }
+    float uniforms[kRawUniforms][4];
+    raw_uniforms(draw.base, uniforms);
+    auto set = [](int location, const float (*values)[4], uint32_t rows) {
+        for (uint32_t i = 0; i < rows; i++) {
+            C3D_FVUnifSet(GPU_VERTEX_SHADER, location + static_cast<int>(i), values[i][0], values[i][1], values[i][2], values[i][3]);
+        }
+    };
+    set(g_model_rows, uniforms, 4);
+    set(g_model_units, uniforms + 4, 24);
+    set(g_model_bones, draw.bones, draw.bone_rows);
+    if (draw.lit) {
+        set(g_model_lights, draw.lights, 12);
+        set(g_model_ambient, &draw.ambient, 1);
+    }
+    set(g_model_pick, &draw.pick, 1);
+    C3D_BoolUnifSet(GPU_VERTEX_SHADER, g_model_lit, draw.lit);
+    C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(mesh.index_count), C3D_UNSIGNED_SHORT, mesh.indices);
 }
 
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {

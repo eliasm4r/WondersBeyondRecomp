@@ -1,0 +1,176 @@
+.fvec rows[4]
+.fvec units[24]
+.fvec bones[30]
+.fvec lights[12]
+.fvec ambient
+.fvec pick
+.bool lit
+
+.constf turn(1.0, -1.0, -1.0, 1.0)
+.constf consts(0.00392156862745, 1.0, 0.0, 0.00001)
+
+.out out_position position
+.out out_color color
+.out out_uv texcoord0
+.out out_uv1 texcoord1
+.out out_uv2 texcoord2
+
+.alias in_position v0
+.alias in_color v1
+.alias in_uv v2
+.alias in_uv1 v3
+.alias in_uv2 v4
+.alias in_normal v5
+.alias in_bone v6
+
+.proc main
+    mova a0.x, in_bone.x
+    dp4 r4.x, bones[a0.x], in_position
+    dp4 r4.y, bones[a0.x+1], in_position
+    dp4 r4.z, bones[a0.x+2], in_position
+    mov r4.w, consts.y
+    dp4 r0.x, rows[0], r4
+    dp4 r0.y, rows[1], r4
+    dp4 r0.z, rows[2], r4
+    dp4 r0.w, rows[3], r4
+    mul out_position, turn, r0.yxzw
+
+    add r6.x, pick.w, in_bone.x
+    mova a0.x, r6.x
+    dp3 r5.x, bones[a0.x], in_normal
+    dp3 r5.y, bones[a0.x+1], in_normal
+    dp3 r5.z, bones[a0.x+2], in_normal
+    dp3 r5.w, r5, r5
+    rsq r5.w, r5.w
+    mul r5.xyz, r5.xyz, r5.www
+    mov r5.w, consts.y
+
+    mul r13, consts.xxxx, in_color
+    ifu lit
+        mov r12, ambient
+
+        add r7.xyz, lights[0].xyz, -r4.xyz
+        dp3 r7.w, r7, r7
+        rsq r8.x, r7.w
+        mul r7.xyz, r7.xyz, r8.xxx
+        mov r9.x, consts.y
+        mul r9.y, r7.w, r8.x
+        mov r9.z, r7.w
+        dp3 r10.x, lights[3], r9
+        dp3 r9.y, lights[1], r7
+        max r9.y, consts.z, r9.y
+        mul r9.z, r9.y, r9.y
+        dp3 r10.y, lights[2], r9
+        max r10.y, consts.z, r10.y
+        rcp r10.x, r10.x
+        mul r10.x, r10.x, r10.y
+        dp3 r10.z, r7, r5
+        max r10.z, consts.z, r10.z
+        mul r10.x, r10.x, r10.z
+        mov r11.x, lights[0].w
+        mov r11.y, lights[1].w
+        mov r11.z, lights[2].w
+        mul r11.xyz, r11.xyz, r10.xxx
+        add r12.xyz, r12.xyz, r11.xyz
+
+        add r7.xyz, lights[4].xyz, -r4.xyz
+        dp3 r7.w, r7, r7
+        rsq r8.x, r7.w
+        mul r7.xyz, r7.xyz, r8.xxx
+        mov r9.x, consts.y
+        mul r9.y, r7.w, r8.x
+        mov r9.z, r7.w
+        dp3 r10.x, lights[7], r9
+        dp3 r9.y, lights[5], r7
+        max r9.y, consts.z, r9.y
+        mul r9.z, r9.y, r9.y
+        dp3 r10.y, lights[6], r9
+        max r10.y, consts.z, r10.y
+        rcp r10.x, r10.x
+        mul r10.x, r10.x, r10.y
+        dp3 r10.z, r7, r5
+        max r10.z, consts.z, r10.z
+        mul r10.x, r10.x, r10.z
+        mov r11.x, lights[4].w
+        mov r11.y, lights[5].w
+        mov r11.z, lights[6].w
+        mul r11.xyz, r11.xyz, r10.xxx
+        add r12.xyz, r12.xyz, r11.xyz
+
+        add r7.xyz, lights[8].xyz, -r4.xyz
+        dp3 r7.w, r7, r7
+        rsq r8.x, r7.w
+        mul r7.xyz, r7.xyz, r8.xxx
+        mov r9.x, consts.y
+        mul r9.y, r7.w, r8.x
+        mov r9.z, r7.w
+        dp3 r10.x, lights[11], r9
+        dp3 r9.y, lights[9], r7
+        max r9.y, consts.z, r9.y
+        mul r9.z, r9.y, r9.y
+        dp3 r10.y, lights[10], r9
+        max r10.y, consts.z, r10.y
+        rcp r10.x, r10.x
+        mul r10.x, r10.x, r10.y
+        dp3 r10.z, r7, r5
+        max r10.z, consts.z, r10.z
+        mul r10.x, r10.x, r10.z
+        mov r11.x, lights[8].w
+        mov r11.y, lights[9].w
+        mov r11.z, lights[10].w
+        mul r11.xyz, r11.xyz, r10.xxx
+        add r12.xyz, r12.xyz, r11.xyz
+
+        min r12.xyz, consts.yyy, r12.xyz
+        mul r13.xyz, r13.xyz, r12.xyz
+    .end
+    mov out_color, r13
+    add r14, r5, -in_position
+
+    mul r2, pick.xxxx, r14
+    add r2, in_position, r2
+    dp4 r1.x, units[0], in_uv
+    dp4 r1.y, units[1], in_uv
+    dp4 r1.z, units[2], in_uv
+    dp4 r3.x, units[3], r2
+    dp4 r3.y, units[4], r2
+    dp4 r3.z, units[5], r2
+    call unit_divide
+    dp3 out_uv.x, units[6], r1
+    dp3 out_uv.y, units[7], r1
+
+    mul r2, pick.yyyy, r14
+    add r2, in_position, r2
+    dp4 r1.x, units[8], in_uv1
+    dp4 r1.y, units[9], in_uv1
+    dp4 r1.z, units[10], in_uv1
+    dp4 r3.x, units[11], r2
+    dp4 r3.y, units[12], r2
+    dp4 r3.z, units[13], r2
+    call unit_divide
+    dp3 out_uv1.x, units[14], r1
+    dp3 out_uv1.y, units[15], r1
+
+    mul r2, pick.zzzz, r14
+    add r2, in_position, r2
+    dp4 r1.x, units[16], in_uv2
+    dp4 r1.y, units[17], in_uv2
+    dp4 r1.z, units[18], in_uv2
+    dp4 r3.x, units[19], r2
+    dp4 r3.y, units[20], r2
+    dp4 r3.z, units[21], r2
+    call unit_divide
+    dp3 out_uv2.x, units[22], r1
+    dp3 out_uv2.y, units[23], r1
+    end
+.end
+
+.proc unit_divide
+    add r1.xyz, r1.xyz, r3.xyz
+    max r2.x, r1.z, -r1.z
+    sge r2.y, consts.w, r2.x
+    add r1.z, r1.z, r2.y
+    rcp r2.z, r1.z
+    mul r1.xy, r1.xy, r2.zz
+    mov r1.z, consts.y
+.end

@@ -1527,7 +1527,11 @@ uint32_t begin_packed_run() {
     return rows;
 }
 
+#ifdef __3DS__
+constexpr uint32_t kKeptMinVertices = 8;
+#else
 constexpr uint32_t kKeptMinVertices = 32;
+#endif
 constexpr uint32_t kKeptCheckBytes = 64;
 constexpr uint32_t kKeptChanges = 4;
 constexpr uint64_t kKeptSleepFrames = 64;
@@ -1574,9 +1578,14 @@ uint64_t mix(uint64_t hash, uint64_t value) {
 }
 
 KeptList* find_kept(uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices) {
-    if (vertices < kKeptMinVertices || (g_colors.lit && !g_format.lit)) {
+    if (vertices < kKeptMinVertices) {
         return nullptr;
     }
+#ifndef __3DS__
+    if (g_colors.lit && !g_format.lit) {
+        return nullptr;
+    }
+#endif
     for (uint32_t i = first; i < end; i++) {
         if (!g_run[i].in_list) {
             return nullptr;
@@ -2081,10 +2090,8 @@ bool raw_inputs(const uint32_t coords[3]) {
     return true;
 }
 
-void raw_matrices(render::RawDraw& draw, const uint32_t coords[3]) {
+void raw_matrices(render::RawDraw& draw, const uint32_t coords[3], const float m[3][4], uint32_t normals = 0) {
     draw.cull = (g_bp[0x00] >> 14) & 3;
-    float m[3][4];
-    matrix_rows((g_xf[0x1018] & 0x3F) * 4, m);
     const ProjectionState& p = g_projection;
     const float one[4] = {0.0f, 0.0f, 0.0f, 1.0f};
     for (uint32_t k = 0; k < 4; k++) {
@@ -2112,7 +2119,15 @@ void raw_matrices(render::RawDraw& draw, const uint32_t coords[3]) {
         }
         const TexGenUnit& unit = g_texgen.unit[coords[u]];
         float t[3][4];
-        matrix_rows(g_default_texture_matrix[coords[u]] * 4, t);
+        if (normals & (1u << u)) {
+            for (uint32_t row = 0; row < 3; row++) {
+                for (uint32_t k = 0; k < 4; k++) {
+                    t[row][k] = row == k ? 1.0f : 0.0f;
+                }
+            }
+        } else {
+            matrix_rows(g_default_texture_matrix[coords[u]] * 4, t);
+        }
         if (!unit.projected) {
             for (uint32_t k = 0; k < 4; k++) {
                 t[2][k] = one[k];
@@ -2130,7 +2145,7 @@ void raw_matrices(render::RawDraw& draw, const uint32_t coords[3]) {
         } else {
             std::memcpy(c, t, sizeof t);
         }
-        const bool from_position = unit.source == 0;
+        const bool from_position = unit.source < 5;
         const bool keep_z = from_position && unit.abc1;
         for (uint32_t row = 0; row < 3; row++) {
             float* target = draw.units[u][from_position ? 3 + row : row];
@@ -2189,7 +2204,9 @@ bool raw_draw(const DrawJob& job) {
     render::RawDraw draw;
     draw.primitive = primitive;
     draw.count = job.count;
-    raw_matrices(draw, coords);
+    float view[3][4];
+    matrix_rows((g_xf[0x1018] & 0x3F) * 4, view);
+    raw_matrices(draw, coords, view);
     raw_vertices(job, coords, channel, 7, reinterpret_cast<uint8_t*>(out));
     render::raw_end(draw);
     return true;
@@ -2197,53 +2214,248 @@ bool raw_draw(const DrawJob& job) {
 
 constexpr uint64_t kMeshCheckFrames = 8;
 constexpr uint32_t kMeshVariants = 2;
+constexpr uint32_t kBoneRows = 30;
+
+struct MeshBox {
+    uint32_t matrix;
+    float low[3];
+    float high[3];
+};
 
 struct Mesh {
     uint64_t state = 0;
     uint64_t checked = 0;
     bool boxed = false;
-    float low[3];
-    float high[3];
+    bool bones_fit = false;
+    int32_t texture_offset[kTexCoordCount] = {};
+    std::vector<MeshBox> boxes;
     uint32_t next = 0;
     uint64_t config[kMeshVariants] = {};
     render::RawMesh raw[kMeshVariants];
 };
 
+constexpr int32_t kMixedOffset = 1000;
+
 std::unordered_map<const KeptList*, Mesh> g_meshes;
 
 void measure_mesh(Mesh& mesh, uint32_t count) {
-    for (uint32_t k = 0; k < 3; k++) {
-        mesh.low[k] = 1e30f;
-        mesh.high[k] = -1e30f;
-    }
+    mesh.boxes.clear();
+    mesh.bones_fit = true;
+    bool first = true;
     Vertex vertex;
     for (uint32_t i = 0; i < count; i++) {
+        const Layout& layout = *g_run[i].layout;
         const uint8_t* stream = g_run[i].data;
         begin_vertex(vertex);
         for (uint32_t v = 0; v < g_run[i].count; v++) {
-            decode_vertex(*g_run[i].layout, stream, vertex);
+            decode_vertex(layout, stream, vertex);
+            const uint32_t matrix = layout.position_matrix ? vertex.position_matrix : 0;
+            mesh.bones_fit &= matrix + 3 <= kBoneRows;
+            for (uint32_t u = 0; u < kTexCoordCount; u++) {
+                int32_t offset = static_cast<int32_t>(vertex.texture_matrix[u]) - static_cast<int32_t>(matrix);
+                mesh.texture_offset[u] = first || mesh.texture_offset[u] == offset ? offset : kMixedOffset;
+            }
+            first = false;
+            MeshBox* box = nullptr;
+            for (MeshBox& known : mesh.boxes) {
+                if (known.matrix == matrix) {
+                    box = &known;
+                    break;
+                }
+            }
+            if (!box) {
+                mesh.boxes.push_back({matrix, {1e30f, 1e30f, 1e30f}, {-1e30f, -1e30f, -1e30f}});
+                box = &mesh.boxes.back();
+            }
             for (uint32_t k = 0; k < 3; k++) {
-                mesh.low[k] = std::min(mesh.low[k], vertex.position[k]);
-                mesh.high[k] = std::max(mesh.high[k], vertex.position[k]);
+                box->low[k] = std::min(box->low[k], vertex.position[k]);
+                box->high[k] = std::max(box->high[k], vertex.position[k]);
             }
         }
     }
 }
 
-bool mesh_outside(const Mesh& mesh) {
-    clip_rows(g_xf[0x1018] & 0x3F);
+bool mesh_outside(const Mesh& mesh, bool indexed) {
     uint32_t outside = 0xF;
-    for (uint32_t corner = 0; outside && corner < 8; corner++) {
-        float v[3];
-        for (uint32_t k = 0; k < 3; k++) {
-            v[k] = corner & (1u << k) ? mesh.high[k] : mesh.low[k];
+    for (const MeshBox& box : mesh.boxes) {
+        clip_rows(indexed ? box.matrix : g_xf[0x1018] & 0x3F);
+        for (uint32_t corner = 0; outside && corner < 8; corner++) {
+            float v[3];
+            for (uint32_t k = 0; k < 3; k++) {
+                v[k] = corner & (1u << k) ? box.high[k] : box.low[k];
+            }
+            float x = g_clip.x[0] * v[0] + g_clip.x[1] * v[1] + g_clip.x[2] * v[2] + g_clip.x[3];
+            float y = g_clip.y[0] * v[0] + g_clip.y[1] * v[1] + g_clip.y[2] * v[2] + g_clip.y[3];
+            float w = g_clip.w[0] * v[0] + g_clip.w[1] * v[1] + g_clip.w[2] * v[2] + g_clip.w[3];
+            outside &= outcode(x, y, w);
         }
-        float x = g_clip.x[0] * v[0] + g_clip.x[1] * v[1] + g_clip.x[2] * v[2] + g_clip.x[3];
-        float y = g_clip.y[0] * v[0] + g_clip.y[1] * v[1] + g_clip.y[2] * v[2] + g_clip.y[3];
-        float w = g_clip.w[0] * v[0] + g_clip.w[1] * v[1] + g_clip.w[2] * v[2] + g_clip.w[3];
-        outside &= outcode(x, y, w);
     }
     return outside != 0;
+}
+
+bool same_direction(const float a[3][3], const float b[3][3]) {
+    float ab = 0.0f;
+    float aa = 0.0f;
+    float bb = 0.0f;
+    for (uint32_t row = 0; row < 3; row++) {
+        for (uint32_t k = 0; k < 3; k++) {
+            ab += a[row][k] * b[row][k];
+            aa += a[row][k] * a[row][k];
+            bb += b[row][k] * b[row][k];
+        }
+    }
+    return ab > 0.0f && ab * ab >= 0.9999f * aa * bb;
+}
+
+void normal_rows(uint32_t matrix, float rows[3][3]) {
+    for (uint32_t row = 0; row < 3; row++) {
+        for (uint32_t k = 0; k < 3; k++) {
+            rows[row][k] = xf_float(0x400 + (matrix & 31) * 3 + row * 3 + k);
+        }
+    }
+}
+
+void plain_rows(uint32_t matrix, float rows[3][3]) {
+    for (uint32_t row = 0; row < 3; row++) {
+        for (uint32_t k = 0; k < 3; k++) {
+            rows[row][k] = xf_float(matrix * 4 + row * 4 + k);
+        }
+    }
+}
+
+bool model_lights(render::ModelDraw& draw, uint32_t channel) {
+    const uint32_t color = g_xf[0x100E + channel];
+    const uint32_t alpha = g_xf[0x1010 + channel];
+    draw.lit = (color & 2) != 0;
+    if (alpha & 2) {
+        return false;
+    }
+    if (!draw.lit) {
+        return true;
+    }
+    const uint32_t mask = ((color >> 2) & 15) | (((color >> 11) & 15) << 4);
+    if ((color & 0x40) || ((color >> 7) & 3) != 2 || ((color >> 9) & 3) != 3 || __builtin_popcount(mask) > 3) {
+        return false;
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        draw.ambient[i] = static_cast<float>((g_xf[0x100A + channel] >> (24 - 8 * i)) & 0xFF) / 255.0f;
+    }
+    draw.ambient[3] = 1.0f;
+    std::memset(draw.lights, 0, sizeof draw.lights);
+    uint32_t used = 0;
+    for (uint32_t n = 0; n < 8; n++) {
+        if (!(mask & (1u << n))) {
+            continue;
+        }
+        const uint32_t base = 0x600 + n * 16;
+        float (*light)[4] = draw.lights + 4 * used++;
+        const uint32_t vectors[4] = {base + 10, base + 13, base + 4, base + 7};
+        for (uint32_t v = 0; v < 4; v++) {
+            for (uint32_t k = 0; k < 3; k++) {
+                light[v][k] = xf_float(vectors[v] + k);
+            }
+        }
+        if (light[3][0] == 0.0f && light[3][1] == 0.0f && light[3][2] == 0.0f) {
+            return false;
+        }
+        for (uint32_t i = 0; i < 3; i++) {
+            light[i][3] = static_cast<float>((g_xf[base + 3] >> (24 - 8 * i)) & 0xFF) / 255.0f;
+        }
+    }
+    for (; used < 3; used++) {
+        draw.lights[4 * used][2] = 1.0f;
+        draw.lights[4 * used + 3][0] = 1.0f;
+    }
+    return true;
+}
+
+bool model_bones(render::ModelDraw& draw, const Mesh& mesh, bool indexed, const uint32_t coords[3], uint32_t normals) {
+    draw.bone_rows = indexed ? 0 : 6;
+    draw.pick[3] = indexed ? 0.0f : 3.0f;
+    for (uint32_t u = 0; u < 3; u++) {
+        draw.pick[u] = normals & (1u << u) ? 1.0f : 0.0f;
+    }
+    for (const MeshBox& box : mesh.boxes) {
+        const uint32_t matrix = indexed ? box.matrix : g_xf[0x1018] & 0x3F;
+        float normal[3][3];
+        normal_rows(matrix, normal);
+        if (indexed) {
+            matrix_rows(matrix * 4, draw.bones + matrix);
+            draw.bone_rows = std::max(draw.bone_rows, matrix + 3);
+            float plain[3][3];
+            plain_rows(matrix, plain);
+            if ((draw.lit || normals) && !same_direction(plain, normal)) {
+                return false;
+            }
+        } else {
+            matrix_rows(matrix * 4, draw.bones);
+            for (uint32_t row = 0; row < 3; row++) {
+                std::memcpy(draw.bones[3 + row], normal[row], sizeof normal[row]);
+                draw.bones[3 + row][3] = 0.0f;
+            }
+        }
+        for (uint32_t u = 0; u < 3; u++) {
+            if (!(normals & (1u << u))) {
+                continue;
+            }
+            const int32_t offset = mesh.texture_offset[coords[u]];
+            float texture[3][3];
+            plain_rows(indexed ? static_cast<uint32_t>(static_cast<int32_t>(matrix) + offset) & 0x3F : g_default_texture_matrix[coords[u]], texture);
+            if (offset == kMixedOffset || !same_direction(texture, normal)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool model_inputs(const Layout& layout, const uint32_t coords[3], uint32_t& normals) {
+    normals = 0;
+    for (uint32_t u = 0; u < 3; u++) {
+        if (coords[u] >= g_texgen.count) {
+            continue;
+        }
+        const TexGenUnit& unit = g_texgen.unit[coords[u]];
+        const bool turned = g_texgen.dual && ((unit.post >> 8) & 1);
+        const bool own_matrix = (layout.texture_matrices & (1u << coords[u])) != 0;
+        if (unit.source == 1) {
+            if (!turned || !unit.projected || !unit.abc1) {
+                return false;
+            }
+            normals |= 1u << u;
+        } else if (turned || own_matrix || (unit.source != 0 && (unit.source < 5 || unit.source >= 13))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+uint8_t* model_vertices(const DrawJob& job, const uint32_t coords[3], uint32_t channel, uint32_t inputs, bool model, uint8_t* out) {
+    const Layout& layout = *job.layout;
+    Vertex vertex;
+    begin_vertex(vertex);
+    const uint8_t* stream = job.data;
+    for (uint32_t i = 0; i < job.count; i++) {
+        decode_vertex(layout, stream, vertex);
+        std::memcpy(out, vertex.position, 12);
+        const uint32_t k = channel & 1;
+        std::memcpy(out + 12, g_colors.from_vertex[k][0] ? vertex.color[k] : g_colors.material[k], 3);
+        out[15] = g_colors.from_vertex[k][1] ? vertex.color[k][3] : g_colors.material[k][3];
+        out += 16;
+        for (uint32_t u = 0; u < 3; u++) {
+            if (inputs & (1u << u)) {
+                std::memcpy(out, vertex.texture[g_texgen.unit[coords[u]].source - 5], 8);
+                out += 8;
+            }
+        }
+        if (model) {
+            std::memcpy(out, vertex.normal, 12);
+            const uint8_t bone[4] = {static_cast<uint8_t>(layout.position_matrix ? vertex.position_matrix : 0), 0, 0, 0};
+            std::memcpy(out + 12, bone, 4);
+            out += 16;
+        }
+    }
+    return out;
 }
 
 uint64_t mesh_state(const KeptList& list) {
@@ -2261,7 +2473,7 @@ uint64_t mesh_state(const KeptList& list) {
 
 bool draw_mesh(uint32_t count) {
     const Layout* layout = g_run[0].layout;
-    if (!g_run[0].in_list || g_colors.lit || layout->position_matrix || layout->texture_matrices || layout->position.mode == kNone) {
+    if (!g_run[0].in_list || layout->position.mode == kNone) {
         return false;
     }
     uint32_t vertices = 0;
@@ -2310,7 +2522,11 @@ bool draw_mesh(uint32_t count) {
         mesh.state = mesh_state(*list);
         mesh.checked = g_kept_frame + (reinterpret_cast<uintptr_t>(list) >> 5) % kMeshCheckFrames;
     }
-    if (mesh_outside(mesh)) {
+    const bool indexed = layout->position_matrix;
+    if (indexed && !mesh.bones_fit) {
+        return false;
+    }
+    if (mesh_outside(mesh, indexed)) {
         return true;
     }
     uint32_t coords[3];
@@ -2318,14 +2534,30 @@ bool draw_mesh(uint32_t count) {
     if (!render::mesh_begin(coords, channel)) {
         return true;
     }
-    if (!raw_inputs(coords)) {
+    uint32_t normals = 0;
+    if (!model_inputs(*layout, coords, normals)) {
         return false;
     }
-    uint64_t config = 1 | (channel & 1) << 1;
+    static render::ModelDraw draw;
+    if (!model_lights(draw, channel & 1)) {
+        return false;
+    }
+    const bool model = draw.lit || normals != 0 || indexed;
+    if (model) {
+        for (uint32_t u = 0; u < 3; u++) {
+            if (indexed && coords[u] < g_texgen.count && g_texgen.unit[coords[u]].source == 0) {
+                return false;
+            }
+        }
+        if (!model_bones(draw, mesh, indexed, coords, normals)) {
+            return false;
+        }
+    }
+    uint64_t config = 1 | (channel & 1) << 1 | (model ? 4 : 0);
     uint32_t inputs = 0;
     for (uint32_t u = 0; u < 3; u++) {
         uint32_t source = coords[u] < g_texgen.count ? g_texgen.unit[coords[u]].source : 0;
-        inputs |= source != 0 ? 1u << u : 0;
+        inputs |= source >= 5 ? 1u << u : 0;
         config |= static_cast<uint64_t>(source) << (8 + 8 * u);
     }
     render::RawMesh* raw = nullptr;
@@ -2338,7 +2570,7 @@ bool draw_mesh(uint32_t count) {
         raw = &mesh.raw[mesh.next];
         mesh.config[mesh.next] = config;
         mesh.next = (mesh.next + 1) % kMeshVariants;
-        if (!render::mesh_store(*raw, vertices, indices, inputs)) {
+        if (!render::mesh_store(*raw, vertices, indices, inputs, model)) {
             raw->generation = 0;
             render::reset_kept();
             return false;
@@ -2347,17 +2579,24 @@ bool draw_mesh(uint32_t count) {
         uint16_t* triangles = raw->indices;
         uint32_t base = 0;
         for (uint32_t i = 0; i < count; i++) {
-            out = raw_vertices(g_run[i], coords, channel, inputs, out);
+            out = model_vertices(g_run[i], coords, channel, inputs, model, out);
             triangles += render::raw_triangles((g_run[i].command >> 3) & 7, base, g_run[i].count, triangles);
             base += g_run[i].count;
         }
         render::mesh_finish(*raw, vertices);
         g_kept_stored++;
     }
-    render::RawDraw draw;
-    draw.count = vertices;
-    raw_matrices(draw, coords);
-    render::mesh_draw(draw, *raw);
+    draw.base.count = vertices;
+    if (model) {
+        static constexpr float kIdentity[3][4] = {{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}};
+        raw_matrices(draw.base, coords, kIdentity, normals);
+        render::mesh_draw_model(draw, *raw);
+    } else {
+        float view[3][4];
+        matrix_rows((g_xf[0x1018] & 0x3F) * 4, view);
+        raw_matrices(draw.base, coords, view);
+        render::mesh_draw(draw.base, *raw);
+    }
     g_kept_drawn++;
     return true;
 }
