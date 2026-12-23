@@ -602,7 +602,7 @@ void restart_frame() {
     C3D_RenderTargetSetOutput(nullptr, GFX_TOP, GFX_LEFT, 0);
     C3D_FrameEnd(0);
     C3D_RenderTargetSetOutput(g_target, GFX_TOP, GFX_LEFT, kDisplayTransfer);
-    C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+    C3D_FrameBegin(0);
     C3D_FrameDrawOn(g_target);
     g_used = 0;
     g_flushed = 0;
@@ -976,7 +976,7 @@ bool begin_frame() {
         return false;
     }
     if (!g_in_frame) {
-        C3D_FrameBegin(C3D_FRAME_SYNCDRAW);
+        C3D_FrameBegin(0);
         if (g_flush_textures) {
             drop_textures();
             g_flush_textures = false;

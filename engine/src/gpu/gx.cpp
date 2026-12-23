@@ -1563,6 +1563,9 @@ struct KeptList {
 
 std::unordered_map<uint64_t, KeptList> g_kept;
 uint64_t g_kept_frame = 0;
+#ifdef __3DS__
+std::vector<DrawJob>* g_list_jobs = nullptr;
+#endif
 uint32_t g_kept_drawn = 0;
 uint32_t g_kept_decoded = 0;
 uint32_t g_kept_stored = 0;
@@ -2670,6 +2673,11 @@ void draw_primitive(uint8_t command, const uint8_t* data, uint32_t count, const 
         return;
     }
     g_run.push_back({data, &layout, count, command, g_in_list});
+#ifdef __3DS__
+    if (g_list_jobs) {
+        g_list_jobs->push_back(g_run.back());
+    }
+#endif
     if (g_run.size() == kRunLimit) {
         flush_run();
     }
@@ -2899,9 +2907,14 @@ uint64_t g_register_serial = 0;
 
 void load_bp(uint32_t word) {
     flush_run();
-    g_register_serial++;
     uint32_t reg = word >> 24;
     uint32_t value = word & 0xFFFFFF;
+#ifdef __3DS__
+    const bool action = (reg >= 0x45 && reg <= 0x67) || reg == kBpMask || (reg >= 0xE0 && reg <= 0xE7);
+    g_register_serial += action || g_bp_mask != 0xFFFFFF || g_bp[reg] != value;
+#else
+    g_register_serial++;
+#endif
     g_stats.bp_writes++;
     note_register(0, reg, value);
     if (reg == kBpMask) {
@@ -2965,11 +2978,31 @@ void write_xf(uint32_t address, uint32_t value) {
         flush_run();
         if (address >= 0x1000) {
             note_register(2, address, value);
+#ifdef __3DS__
+            g_register_serial += g_xf[address] != value;
+#else
             g_register_serial++;
+#endif
         } else if (address < render::kPaletteRows * 4 || (address >= render::kNormalWords && address < render::kNormalWords + render::kNormalRows * 4)) {
             g_palette_serial++;
         }
         g_xf[address] = value;
+    }
+}
+
+void write_xf_block(uint32_t address, uint32_t count, const uint8_t* source) {
+    if (address + count > 0x1000) {
+        for (uint32_t i = 0; i < count; i++) {
+            write_xf(address + i, be32(source + 4 * i));
+        }
+        return;
+    }
+    flush_run();
+    for (uint32_t i = 0; i < count; i++) {
+        g_xf[address + i] = be32(source + 4 * i);
+    }
+    if (address < render::kPaletteRows * 4 || (address < render::kNormalWords + render::kNormalRows * 4 && address + count > render::kNormalWords)) {
+        g_palette_serial++;
     }
 }
 
@@ -2979,18 +3012,105 @@ void indexed_xf_load(uint8_t command, uint32_t word) {
     uint32_t count = ((word >> 12) & 15) + 1;
     uint32_t address = word & 0xFFF;
     const uint8_t* source = array_element_live(array, index);
-    for (uint32_t i = 0; i < count; i++) {
-        write_xf(address + i, be32(source + 4 * i));
-    }
+    write_xf_block(address, count, source);
 }
 
 size_t parse(const uint8_t* data, size_t size, bool list);
+
+#ifdef __3DS__
+constexpr uint64_t kListCheckFrames = 8;
+constexpr size_t kKnownListLimit = 8192;
+
+struct KnownList {
+    uint64_t state = 0;
+    uint64_t content = 0;
+    uint64_t sample = 0;
+    uint64_t frame = 0;
+    uint64_t check = 0;
+    uint32_t vertices = 0;
+    bool plain = false;
+    std::vector<DrawJob> jobs;
+};
+
+std::unordered_map<uint64_t, KnownList> g_known_lists;
+uint32_t g_list_commands = 0;
+
+uint64_t list_state() {
+    return mix(render::hash_bytes(reinterpret_cast<const uint8_t*>(g_vat), sizeof g_vat), (static_cast<uint64_t>(g_vcd_high) << 32) | g_vcd_low);
+}
+
+uint64_t list_sample(const uint8_t* data, uint32_t length) {
+    uint64_t hash = 0;
+    for (uint32_t i = 0; i < 4 && length >= 4; i++) {
+        uint32_t word;
+        std::memcpy(&word, data + (static_cast<uint64_t>(length - 4) * i / 3), 4);
+        hash = mix(hash, word);
+    }
+    return hash;
+}
+
+void call_known_list(uint32_t address, uint32_t length) {
+    const uint8_t* data = host(address);
+    if (g_known_lists.size() > kKnownListLimit) {
+        g_known_lists.clear();
+    }
+    KnownList& known = g_known_lists[(static_cast<uint64_t>(address) << 32) | length];
+    const bool skipped = !g_render_enabled || g_drawing_skipped.load(std::memory_order_relaxed);
+    const uint64_t state = list_state();
+    const uint64_t sample = list_sample(data, length);
+    if (known.plain && known.state == state && known.sample == sample && g_kept_frame < known.check) {
+        if (skipped) {
+            return;
+        }
+        make_layout(known.jobs[0].command & 7);
+        for (size_t first = 0; first < known.jobs.size();) {
+            size_t end = std::min<size_t>(known.jobs.size(), first + kRunLimit - g_run.size());
+            g_run.insert(g_run.end(), known.jobs.begin() + first, known.jobs.begin() + end);
+            first = end;
+            if (g_run.size() == kRunLimit) {
+                flush_run();
+            }
+        }
+        g_stats.draws += known.jobs.size();
+        g_stats.vertices += known.vertices;
+        return;
+    }
+    const uint32_t commands = g_list_commands;
+    const uint32_t vertices = g_stats.vertices;
+    if (known.frame == g_kept_frame || skipped) {
+        parse(data, length, true);
+        return;
+    }
+    known.jobs.clear();
+    g_list_jobs = &known.jobs;
+    parse(data, length, true);
+    g_list_jobs = nullptr;
+    const uint64_t content = render::hash_bytes(data, length);
+    bool plain = g_list_commands == commands && !known.jobs.empty();
+    for (const DrawJob& job : known.jobs) {
+        plain &= job.layout == known.jobs[0].layout;
+    }
+    known.plain = plain && known.content == content && known.state == state;
+    known.content = content;
+    known.state = state;
+    known.sample = sample;
+    known.frame = g_kept_frame;
+    known.check = g_kept_frame + 2 + (address >> 5) % kListCheckFrames;
+    known.vertices = static_cast<uint32_t>(g_stats.vertices) - vertices;
+    if (!plain) {
+        known.jobs = {};
+    }
+}
+#endif
 
 size_t parse_one(const uint8_t* data, size_t size, bool list) {
     uint8_t command = data[0];
     if (command == kCommandNop || command == kCommandMetrics || command == kCommandInvalidate) {
         return 1;
     }
+#ifdef __3DS__
+    g_list_commands += (command & kCommandDrawMask) == 0;
+#endif
     if (command == kCommandLoadCp) {
         if (size < 6) {
             return 0;
@@ -3007,9 +3127,7 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
         if (size < 5 + 4 * static_cast<size_t>(count)) {
             return 0;
         }
-        for (uint32_t i = 0; i < count; i++) {
-            write_xf((header & 0xFFFF) + i, be32(data + 5 + 4 * i));
-        }
+        write_xf_block(header & 0xFFFF, count, data + 5);
         g_stats.xf_words += count;
         return 5 + 4 * static_cast<size_t>(count);
     }
@@ -3035,7 +3153,11 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
         }
         if (!list) {
             g_in_list = true;
+#ifdef __3DS__
+            call_known_list(address, length);
+#else
             parse(host(address), length, true);
+#endif
             g_in_list = false;
         }
         return 9;
