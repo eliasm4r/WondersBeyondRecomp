@@ -253,7 +253,7 @@ bool g_log_draws = g_log_level != nullptr && g_log_level[0] == '2';
 int g_logged_draws = 0;
 bool g_right_anchor = false;
 int g_logged_prepared = 0;
-bool g_render_enabled = std::getenv("WP_NO_RENDER") == nullptr;
+bool g_render_enabled = true;
 bool g_log_fps = std::getenv("WP_LOG_FPS") != nullptr;
 int g_frames = 0;
 std::chrono::steady_clock::time_point g_fps_start = std::chrono::steady_clock::now();
@@ -2068,18 +2068,7 @@ void matrix_rows(uint32_t first, float rows[3][4]) {
     }
 }
 
-bool raw_draw(const DrawJob& job) {
-    const Layout& layout = *job.layout;
-    const uint32_t primitive = (job.command >> 3) & 7;
-    if (primitive >= 5 || g_colors.lit || layout.position_matrix || layout.texture_matrices || layout.position.mode == kNone) {
-        return false;
-    }
-    uint32_t coords[3];
-    uint32_t channel = 0;
-    render::RawVertex* out = render::raw_begin(job.count, coords, channel);
-    if (!out) {
-        return true;
-    }
+bool raw_inputs(const uint32_t coords[3]) {
     for (uint32_t u = 0; u < 3; u++) {
         if (coords[u] < g_texgen.count) {
             const TexGenUnit& unit = g_texgen.unit[coords[u]];
@@ -2089,9 +2078,10 @@ bool raw_draw(const DrawJob& job) {
             }
         }
     }
-    render::RawDraw draw;
-    draw.primitive = primitive;
-    draw.count = job.count;
+    return true;
+}
+
+void raw_matrices(render::RawDraw& draw, const uint32_t coords[3]) {
     draw.cull = (g_bp[0x00] >> 14) & 3;
     float m[3][4];
     matrix_rows((g_xf[0x1018] & 0x3F) * 4, m);
@@ -2150,32 +2140,227 @@ bool raw_draw(const DrawJob& job) {
             target[3] = keep_z ? c[row][3] : c[row][2] + c[row][3];
         }
     }
+}
+
+uint8_t* raw_vertices(const DrawJob& job, const uint32_t coords[3], uint32_t channel, uint32_t inputs, uint8_t* out) {
+    const Layout& layout = *job.layout;
     Vertex vertex;
     begin_vertex(vertex);
     const uint8_t* stream = job.data;
     for (uint32_t i = 0; i < job.count; i++) {
         decode_vertex(layout, stream, vertex);
-        render::RawVertex& raw = out[i];
-        raw.position[0] = vertex.position[0];
-        raw.position[1] = vertex.position[1];
-        raw.position[2] = vertex.position[2];
+        std::memcpy(out, vertex.position, 12);
         uint8_t colors[2][4];
         color_bytes(vertex, nullptr, colors);
-        std::memcpy(raw.color, colors[channel & 1], 4);
+        std::memcpy(out + 12, colors[channel & 1], 4);
+        out += 16;
         for (uint32_t u = 0; u < 3; u++) {
-            float* input = raw.input[u];
-            input[0] = input[1] = 0.0f;
+            if (!(inputs & (1u << u))) {
+                continue;
+            }
+            float input[2] = {0.0f, 0.0f};
             if (coords[u] < g_texgen.count && g_texgen.unit[coords[u]].source != 0) {
                 const uint32_t source = g_texgen.unit[coords[u]].source - 5;
                 input[0] = vertex.texture[source][0];
                 input[1] = vertex.texture[source][1];
             }
+            std::memcpy(out, input, sizeof input);
+            out += sizeof input;
         }
     }
+    return out;
+}
+
+bool raw_draw(const DrawJob& job) {
+    const Layout& layout = *job.layout;
+    const uint32_t primitive = (job.command >> 3) & 7;
+    if (primitive >= 5 || g_colors.lit || layout.position_matrix || layout.texture_matrices || layout.position.mode == kNone) {
+        return false;
+    }
+    uint32_t coords[3];
+    uint32_t channel = 0;
+    render::RawVertex* out = render::raw_begin(job.count, coords, channel);
+    if (!out) {
+        return true;
+    }
+    if (!raw_inputs(coords)) {
+        return false;
+    }
+    render::RawDraw draw;
+    draw.primitive = primitive;
+    draw.count = job.count;
+    raw_matrices(draw, coords);
+    raw_vertices(job, coords, channel, 7, reinterpret_cast<uint8_t*>(out));
     render::raw_end(draw);
     return true;
 }
 
+constexpr uint64_t kMeshCheckFrames = 8;
+constexpr uint32_t kMeshVariants = 2;
+
+struct Mesh {
+    uint64_t state = 0;
+    uint64_t checked = 0;
+    bool boxed = false;
+    float low[3];
+    float high[3];
+    uint32_t next = 0;
+    uint64_t config[kMeshVariants] = {};
+    render::RawMesh raw[kMeshVariants];
+};
+
+std::unordered_map<const KeptList*, Mesh> g_meshes;
+
+void measure_mesh(Mesh& mesh, uint32_t count) {
+    for (uint32_t k = 0; k < 3; k++) {
+        mesh.low[k] = 1e30f;
+        mesh.high[k] = -1e30f;
+    }
+    Vertex vertex;
+    for (uint32_t i = 0; i < count; i++) {
+        const uint8_t* stream = g_run[i].data;
+        begin_vertex(vertex);
+        for (uint32_t v = 0; v < g_run[i].count; v++) {
+            decode_vertex(*g_run[i].layout, stream, vertex);
+            for (uint32_t k = 0; k < 3; k++) {
+                mesh.low[k] = std::min(mesh.low[k], vertex.position[k]);
+                mesh.high[k] = std::max(mesh.high[k], vertex.position[k]);
+            }
+        }
+    }
+}
+
+bool mesh_outside(const Mesh& mesh) {
+    clip_rows(g_xf[0x1018] & 0x3F);
+    uint32_t outside = 0xF;
+    for (uint32_t corner = 0; outside && corner < 8; corner++) {
+        float v[3];
+        for (uint32_t k = 0; k < 3; k++) {
+            v[k] = corner & (1u << k) ? mesh.high[k] : mesh.low[k];
+        }
+        float x = g_clip.x[0] * v[0] + g_clip.x[1] * v[1] + g_clip.x[2] * v[2] + g_clip.x[3];
+        float y = g_clip.y[0] * v[0] + g_clip.y[1] * v[1] + g_clip.y[2] * v[2] + g_clip.y[3];
+        float w = g_clip.w[0] * v[0] + g_clip.w[1] * v[1] + g_clip.w[2] * v[2] + g_clip.w[3];
+        outside &= outcode(x, y, w);
+    }
+    return outside != 0;
+}
+
+uint64_t mesh_state(const KeptList& list) {
+    uint64_t hash = 0;
+    for (uint32_t a = 0; a < kKeptArrays; a++) {
+        if (list.arrays & (1u << a)) {
+            hash = mix(hash, (static_cast<uint64_t>(g_arrays[a].stride) << 32) | g_arrays[a].address);
+        }
+    }
+    for (uint32_t k = 0; k < 2; k++) {
+        hash = mix(hash, (static_cast<uint64_t>(g_xf[0x100C + k]) << 2) | (g_xf[0x100E + k] & 1) | ((g_xf[0x1010 + k] & 1) << 1));
+    }
+    return hash;
+}
+
+bool draw_mesh(uint32_t count) {
+    const Layout* layout = g_run[0].layout;
+    if (!g_run[0].in_list || g_colors.lit || layout->position_matrix || layout->texture_matrices || layout->position.mode == kNone) {
+        return false;
+    }
+    uint32_t vertices = 0;
+    uint32_t indices = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const DrawJob& job = g_run[i];
+        if (job.layout != layout || ((job.command >> 3) & 7) >= 5) {
+            return false;
+        }
+        vertices += job.count;
+        indices += index_count(job);
+    }
+    KeptList* list = vertices <= 0xFFFF ? find_kept(0, count, vertices, indices) : nullptr;
+    if (!list) {
+        return false;
+    }
+    Mesh& mesh = g_meshes[list];
+    uint64_t state = mesh_state(*list);
+    if (!mesh.boxed || mesh.state != state || g_kept_frame >= mesh.checked + kMeshCheckFrames) {
+        uint64_t content = 0;
+        if (!kept_content(*list, 0, count, vertices, content)) {
+            list->wake = g_kept_frame + kKeptSleepFrames;
+            return false;
+        }
+        if (!list->seen || list->content != content) {
+            if (list->seen && ++list->changes >= kKeptChanges) {
+                list->changes = kKeptChanges - 1;
+                list->wake = g_kept_frame + kKeptSleepFrames;
+            }
+            list->content = content;
+            list->seen = true;
+            mesh.boxed = false;
+            mesh.checked = g_kept_frame;
+            for (render::RawMesh& raw : mesh.raw) {
+                raw.generation = 0;
+            }
+            return false;
+        }
+        if (!mesh.boxed) {
+            if (mesh.checked == g_kept_frame) {
+                return false;
+            }
+            measure_mesh(mesh, count);
+            mesh.boxed = true;
+        }
+        mesh.state = mesh_state(*list);
+        mesh.checked = g_kept_frame + (reinterpret_cast<uintptr_t>(list) >> 5) % kMeshCheckFrames;
+    }
+    if (mesh_outside(mesh)) {
+        return true;
+    }
+    uint32_t coords[3];
+    uint32_t channel = 0;
+    if (!render::mesh_begin(coords, channel)) {
+        return true;
+    }
+    if (!raw_inputs(coords)) {
+        return false;
+    }
+    uint64_t config = 1 | (channel & 1) << 1;
+    uint32_t inputs = 0;
+    for (uint32_t u = 0; u < 3; u++) {
+        uint32_t source = coords[u] < g_texgen.count ? g_texgen.unit[coords[u]].source : 0;
+        inputs |= source != 0 ? 1u << u : 0;
+        config |= static_cast<uint64_t>(source) << (8 + 8 * u);
+    }
+    render::RawMesh* raw = nullptr;
+    for (uint32_t k = 0; k < kMeshVariants; k++) {
+        if (mesh.config[k] == config && render::mesh_held(mesh.raw[k])) {
+            raw = &mesh.raw[k];
+        }
+    }
+    if (!raw) {
+        raw = &mesh.raw[mesh.next];
+        mesh.config[mesh.next] = config;
+        mesh.next = (mesh.next + 1) % kMeshVariants;
+        if (!render::mesh_store(*raw, vertices, indices, inputs)) {
+            raw->generation = 0;
+            render::reset_kept();
+            return false;
+        }
+        uint8_t* out = raw->vertices;
+        uint16_t* triangles = raw->indices;
+        uint32_t base = 0;
+        for (uint32_t i = 0; i < count; i++) {
+            out = raw_vertices(g_run[i], coords, channel, inputs, out);
+            triangles += render::raw_triangles((g_run[i].command >> 3) & 7, base, g_run[i].count, triangles);
+            base += g_run[i].count;
+        }
+        render::mesh_finish(*raw, vertices);
+        g_kept_stored++;
+    }
+    render::RawDraw draw;
+    draw.count = vertices;
+    raw_matrices(draw, coords);
+    render::mesh_draw(draw, *raw);
+    g_kept_drawn++;
+    return true;
+}
 #endif
 
 void flush_run() {
@@ -2187,6 +2372,12 @@ void flush_run() {
     if (!g_log_draws && !g_capture && !render::interpolating()) {
         begin_vertex_arrays();
         begin_projection();
+        begin_colors();
+        begin_texture_coordinates();
+        if (draw_mesh(count)) {
+            g_run.clear();
+            return;
+        }
         g_clip.matrix = ~0u;
         g_run.erase(std::remove_if(g_run.begin(), g_run.end(), job_outside), g_run.end());
         count = static_cast<uint32_t>(g_run.size());
@@ -3096,6 +3287,7 @@ void enqueue(GpuItem item) {
     std::unique_lock<std::mutex> hold(g_gpu.lock);
     if (!g_gpu.started) {
         g_gpu.started = true;
+        g_render_enabled = std::getenv("WP_NO_RENDER") == nullptr;
 #ifdef WP_3DS
         if (!start_on_second_core(gpu_thread)) {
             std::thread(gpu_thread).detach();

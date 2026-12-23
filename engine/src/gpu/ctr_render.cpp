@@ -142,7 +142,12 @@ uint32_t g_raw_used = 0;
 uint32_t g_raw_flushed = 0;
 uint32_t g_index_used = 0;
 uint32_t g_index_flushed = 0;
-uint32_t g_raw_pending_start = 0;
+const uint16_t* g_raw_pending_start = nullptr;
+constexpr size_t kMeshPoolBytes = size_t{20} << 20;
+uint8_t* g_mesh_pool = nullptr;
+size_t g_mesh_used = 0;
+uint32_t g_mesh_generation = 1;
+const uint8_t* g_mesh_bound = nullptr;
 uint32_t g_raw_pending_count = 0;
 uint32_t g_raw_pending_state = 0;
 uint32_t g_cull = 0;
@@ -157,7 +162,7 @@ void flush_pending() {
         g_pending_count = 0;
     }
     if (g_raw_pending_count) {
-        C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(g_raw_pending_count), C3D_UNSIGNED_SHORT, g_raw_indices + g_raw_pending_start);
+        C3D_DrawElements(GPU_TRIANGLES, static_cast<int>(g_raw_pending_count), C3D_UNSIGNED_SHORT, g_raw_pending_start);
         g_raw_pending_count = 0;
     }
 }
@@ -1019,7 +1024,13 @@ bool draw_kept(const VertexRun&, const KeptRun&) {
     return false;
 }
 
-void reset_kept() {}
+void reset_kept() {
+    if (g_in_frame) {
+        restart_frame();
+    }
+    g_mesh_used = 0;
+    g_mesh_generation++;
+}
 
 void finish_frame() {}
 
@@ -1112,10 +1123,11 @@ bool prepare_state() {
 }
 
 void use_mode(bool raw) {
-    if (raw == g_raw_mode) {
+    if (raw == g_raw_mode && !g_mesh_bound) {
         return;
     }
     flush_pending();
+    g_mesh_bound = nullptr;
     C3D_BindProgram(raw ? &g_raw_program : &g_program);
     C3D_SetAttrInfo(raw ? &g_raw_attributes : &g_attributes);
     C3D_SetBufInfo(raw ? &g_raw_buffers : &g_buffers);
@@ -1144,23 +1156,15 @@ RawVertex* raw_begin(uint32_t count, uint32_t coords[3], uint32_t& channel) {
     return g_raw + g_raw_used;
 }
 
-void raw_end(const RawDraw& draw) {
-    g_batches++;
-    g_vertex_count += draw.count;
-    if (draw.cull == 3) {
-        return;
-    }
-    uint16_t* indices = g_raw_indices + g_index_used;
+uint32_t raw_triangles(uint32_t primitive, uint32_t base, uint32_t count, uint16_t* indices) {
     uint32_t n = 0;
-    const uint32_t base = g_raw_used;
-    const uint32_t count = draw.count;
     auto triangle = [&](uint32_t a, uint32_t b, uint32_t c) {
         indices[n] = static_cast<uint16_t>(base + a);
         indices[n + 1] = static_cast<uint16_t>(base + b);
         indices[n + 2] = static_cast<uint16_t>(base + c);
         n += 3;
     };
-    switch (draw.primitive) {
+    switch (primitive) {
     case 0:
     case 1:
         for (uint32_t i = 0; i + 3 < count; i += 4) {
@@ -1188,10 +1192,10 @@ void raw_end(const RawDraw& draw) {
         }
         break;
     }
-    if (n == 0) {
-        return;
-    }
-    use_mode(true);
+    return n;
+}
+
+void submit_raw(const RawDraw& draw, const uint16_t* indices, uint32_t n) {
     float uniforms[kRawUniforms][4];
     float y_scale = static_cast<float>(kEfbHeight) / g_view_height;
     float y_shift = 1.0f - (static_cast<float>(kEfbHeight) - 2.0f * g_view_y) / g_view_height;
@@ -1219,7 +1223,7 @@ void raw_end(const RawDraw& draw) {
     const uint32_t* bp = bp_registers();
     uint32_t state = (bp[0x40] & 0x1F) | ((bp[0x41] & 0xFFFF) << 8) | (draw.cull << 28);
     bool same_uniforms = g_uniforms_valid && std::memcmp(uniforms, g_uniforms, sizeof uniforms) == 0;
-    if (g_raw_pending_count && same_uniforms && state == g_raw_pending_state && g_raw_pending_start + g_raw_pending_count == g_index_used) {
+    if (g_raw_pending_count && same_uniforms && state == g_raw_pending_state && g_raw_pending_start + g_raw_pending_count == indices) {
         g_raw_pending_count += n;
     } else {
         flush_pending();
@@ -1237,11 +1241,110 @@ void raw_end(const RawDraw& draw) {
             g_uniforms_valid = true;
         }
         g_raw_pending_state = state;
-        g_raw_pending_start = g_index_used;
+        g_raw_pending_start = indices;
         g_raw_pending_count = n;
     }
-    g_raw_used += count;
+}
+
+void raw_end(const RawDraw& draw) {
+    g_batches++;
+    g_vertex_count += draw.count;
+    if (draw.cull == 3) {
+        return;
+    }
+    uint16_t* indices = g_raw_indices + g_index_used;
+    uint32_t n = raw_triangles(draw.primitive, g_raw_used, draw.count, indices);
+    if (n == 0) {
+        return;
+    }
+    use_mode(true);
+    submit_raw(draw, indices, n);
+    g_raw_used += draw.count;
     g_index_used += n;
+}
+
+bool mesh_begin(uint32_t coords[3], uint32_t& channel) {
+    if (!begin_frame() || !prepare_state()) {
+        return false;
+    }
+    for (int u = 0; u < 3; u++) {
+        coords[u] = g_translation.coords[u];
+    }
+    channel = g_translation.channel;
+    return true;
+}
+
+bool mesh_held(const RawMesh& mesh) {
+    return mesh.generation == g_mesh_generation;
+}
+
+bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inputs) {
+    static bool refused = false;
+    if (!g_mesh_pool && !refused) {
+        u32 address = 0;
+        refused = R_FAILED(svcControlMemory(&address, 0, 0, kMeshPoolBytes, MEMOP_ALLOC_LINEAR, static_cast<MemPerm>(MEMPERM_READ | MEMPERM_WRITE)));
+        g_mesh_pool = refused ? nullptr : reinterpret_cast<uint8_t*>(address);
+        log::write("video", refused ? "no memory for the models" : "models kept in video memory");
+    }
+    const uint32_t stride = 16 + 8 * static_cast<uint32_t>(__builtin_popcount(inputs));
+    const size_t vertex_bytes = (static_cast<size_t>(vertices) * stride + 15) & ~size_t{15};
+    const size_t bytes = (vertex_bytes + indices * sizeof(uint16_t) + 15) & ~size_t{15};
+    if (!g_mesh_pool || g_mesh_used + bytes > kMeshPoolBytes) {
+        return false;
+    }
+    mesh.vertices = g_mesh_pool + g_mesh_used;
+    mesh.indices = reinterpret_cast<uint16_t*>(mesh.vertices + vertex_bytes);
+    mesh.index_count = indices;
+    mesh.inputs = inputs;
+    mesh.stride = stride;
+    mesh.generation = g_mesh_generation;
+    g_mesh_used += bytes;
+    return true;
+}
+
+void mesh_finish(RawMesh& mesh, uint32_t vertices) {
+    GSPGPU_FlushDataCache(mesh.vertices, static_cast<size_t>(vertices) * mesh.stride);
+    GSPGPU_FlushDataCache(mesh.indices, mesh.index_count * sizeof(uint16_t));
+}
+
+void mesh_draw(const RawDraw& draw, const RawMesh& mesh) {
+    g_batches++;
+    g_vertex_count += draw.count;
+    if (draw.cull == 3 || mesh.index_count == 0) {
+        return;
+    }
+    if (!g_raw_mode) {
+        use_mode(true);
+    }
+    if (g_mesh_bound != mesh.vertices) {
+        flush_pending();
+        C3D_AttrInfo attributes;
+        AttrInfo_Init(&attributes);
+        AttrInfo_AddLoader(&attributes, 0, GPU_FLOAT, 3);
+        AttrInfo_AddLoader(&attributes, 1, GPU_UNSIGNED_BYTE, 4);
+        u64 order = 0x10;
+        int loaded = 2;
+        for (int u = 0; u < 3; u++) {
+            if (mesh.inputs & (1u << u)) {
+                AttrInfo_AddLoader(&attributes, 2 + u, GPU_FLOAT, 2);
+                order |= static_cast<u64>(loaded) << (4 * loaded);
+                loaded++;
+            }
+        }
+        for (int u = 0; u < 3; u++) {
+            if (!(mesh.inputs & (1u << u))) {
+                int fixed = AttrInfo_AddFixed(&attributes, 2 + u);
+                C3D_FixedAttribSet(fixed, 0.0f, 0.0f, 0.0f, 1.0f);
+            }
+        }
+        C3D_SetAttrInfo(&attributes);
+        C3D_BufInfo buffers;
+        BufInfo_Init(&buffers);
+        BufInfo_Add(&buffers, mesh.vertices, static_cast<ptrdiff_t>(mesh.stride), loaded, order);
+        C3D_SetBufInfo(&buffers);
+        g_mesh_bound = mesh.vertices;
+    }
+    submit_raw(draw, mesh.indices, mesh.index_count);
 }
 
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
