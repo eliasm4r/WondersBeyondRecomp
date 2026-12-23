@@ -435,7 +435,7 @@ struct RamRange {
     uint32_t size;
 };
 
-constexpr RamRange kRam[] = {{0x90000000u, 0x04000000u}, {0x80000000u, 0x01800000u}};
+constexpr RamRange kRam[] = {{kMem2Start, 0x04000000u}, {0x80000000u, 0x01800000u}};
 
 uint32_t archive_holding(const RamRange& range, uint32_t name) {
     for (uint32_t header = (name & ~3u) - 4; header > range.base && header + 0x40000 > name; header -= 4) {

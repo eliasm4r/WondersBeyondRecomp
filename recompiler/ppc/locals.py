@@ -108,6 +108,8 @@ CR_GET = re.compile(r"wp::cr_get\(c, (\d+)\)")
 CR_SET = re.compile(r"^wp::cr_set\(c, (\d+), (.*)\);$")
 COMPARE = re.compile(r"^wp::compare_(signed|unsigned|float)\(c, (\d), ([^,]+), ([^,]+)\);$")
 RECORD = re.compile(r"^wp::record\(c, ([^,]+)\);$")
+MEMORY = re.compile(r"\bwp::((?:rd|wr)(?:f32|f64|8|16|32))\(")
+BANK = re.compile(r"\b(r\d+) & 0x30000000u")
 MTCRF = re.compile(r"^wp::mtcrf\(c, (0x[0-9a-f]+), ([^,]+)\);$")
 CARRY_CALLS = re.compile(r"wp::(add_carry|add_extended|sub_carry|sub_extended|sraw)\(c, ")
 PAIRED = re.compile(r"^wp::(ps_\w+)\(c, (.*)\);$")
@@ -942,5 +944,6 @@ class Writer:
                 place, name = storage(register)
                 kind = "uint8_t" if register == CARRY else "uint32_t" if register < 32 or register >= CR else "double"
                 head.append(f"    [[maybe_unused]] {kind} {name} = {place if loaded else 0};")
+        body = [BANK.sub(r"wp::local::memory_bank(\1)", MEMORY.sub(r"wp::local::\1(", line)) for line in body]
         lines = [line.replace("@return;", (restore + " " if restore else "") + "return;") for line in body]
         return head + ["    " + line for line in lines] + ["}"]

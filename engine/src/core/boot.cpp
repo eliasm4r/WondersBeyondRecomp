@@ -13,8 +13,8 @@ namespace {
 constexpr uint32_t kMem1Size = 0x01800000;
 constexpr uint32_t kMem1End = 0x81800000;
 constexpr uint32_t kMem2Size = 0x04000000;
-constexpr uint32_t kMem2End = 0x93600000;
-constexpr uint32_t kMem2ArenaLow = 0x90000800;
+constexpr uint32_t kMem2End = kMem2Start + 0x03600000;
+constexpr uint32_t kMem2ArenaLow = kMem2Start + 0x800;
 constexpr uint32_t kIosHeapSize = 0x00020000;
 constexpr uint32_t kBi2Size = 0x2000;
 constexpr uint32_t kBusClock = 243000000;

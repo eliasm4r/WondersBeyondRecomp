@@ -527,7 +527,7 @@ constexpr uint32_t kThreadMutexOffset = 0x2F0;
 constexpr size_t kChainLength = 12;
 
 bool in_ram(uint32_t address) {
-    return (address & 3) == 0 && ((address >= 0x80000000 && address < 0x81800000) || (address >= 0x90000000 && address < 0x94000000));
+    return (address & 3) == 0 && ((address >= 0x80000000 && address < 0x81800000) || (address >= kMem2Start && address < kMem2Start + 0x04000000));
 }
 
 }

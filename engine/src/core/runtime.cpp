@@ -412,3 +412,39 @@ uint64_t time_base() {
 #endif
 
 }
+
+namespace wp::local {
+
+uint8_t rd8_outside(uint32_t address) {
+    return wp::rd8(address);
+}
+
+void wr8_outside(uint32_t address, uint8_t value) {
+    wp::wr8(address, value);
+}
+
+uint16_t rd16_outside(uint32_t address) {
+    return wp::rd16(address);
+}
+
+void wr16_outside(uint32_t address, uint16_t value) {
+    wp::wr16(address, value);
+}
+
+uint32_t rd32_outside(uint32_t address) {
+    return wp::rd32(address);
+}
+
+void wr32_outside(uint32_t address, uint32_t value) {
+    wp::wr32(address, value);
+}
+
+uint64_t rd64_outside(uint32_t address) {
+    return wp::rd64(address);
+}
+
+void wr64_outside(uint32_t address, uint64_t value) {
+    wp::wr64(address, value);
+}
+
+}

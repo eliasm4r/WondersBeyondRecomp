@@ -66,8 +66,17 @@ constexpr uint16_t kDmaState = 0x0200;
 constexpr uint32_t kAudioControl = 0xCD006C00;
 constexpr uint32_t kAudioDmaRate32k = 0x40;
 constexpr uint32_t kMem1Mask = 0x01FFFFFF;
-constexpr uint32_t kMem2Base = 0x10000000;
 constexpr uint32_t kMem2Mask = 0x03FFFFFF;
+
+uint32_t mem2_address(uint32_t address) {
+    return kMem2Offset + ((address >= kMem2Offset ? address - kMem2Offset : address) & kMem2Mask);
+}
+
+uint32_t memory_address(uint32_t address) {
+    address &= kAddressMask;
+    return address >= kMem2Offset ? mem2_address(address) : address & kMem1Mask;
+}
+
 constexpr double kDspClock = 729000000.0 / 6.0;
 constexpr double kMaxLag = 0.02;
 constexpr int kSlice = 512;
@@ -612,7 +621,7 @@ void start() {
 }
 
 void do_aram_dma() {
-    uint32_t main = g_aram_dma.main & 0x3FFFFFF;
+    uint32_t main = memory_address(g_aram_dma.main);
     uint32_t aram = g_aram_dma.aram & 0x3FFFFFF;
     uint32_t count = g_aram_dma.count & 0x7FFFFFFF;
     bool to_main = (g_aram_dma.count & 0x80000000u) != 0;
@@ -620,7 +629,7 @@ void do_aram_dma() {
         std::fprintf(stderr, "DSP aram dma %s main %08x aram %08x count %x\n", to_main ? "in" : "out", main, aram, count);
     }
     for (uint32_t i = 0; i < count; i++) {
-        uint8_t* aram_byte = host(kMem2Base | ((aram + i) & kMem2Mask));
+        uint8_t* aram_byte = host(mem2_address(aram + i));
         uint8_t* main_byte = host(main + i);
         if (to_main) {
             *main_byte = *aram_byte;
@@ -888,21 +897,18 @@ uint32_t pending_interrupt() {
 namespace DSP::Host {
 
 u8 ReadHostMemory(u32 address) {
-    if (address & wp::dsp::kMem2Base) {
-        return wp::rd8(wp::dsp::kMem2Base | (address & wp::dsp::kMem2Mask));
-    }
-    return wp::rd8(address & wp::dsp::kMem1Mask);
+    return wp::rd8(wp::dsp::memory_address(address));
 }
 
 void WriteHostMemory(u8 value, u32 address) {
     if (wp::dsp::g_write_log) {
-        wp::dsp::record_write(wp::dsp::kMem2Base | (address & wp::dsp::kMem2Mask), value);
+        wp::dsp::record_write(wp::dsp::mem2_address(address), value);
     }
-    wp::wr8(wp::dsp::kMem2Base | (address & wp::dsp::kMem2Mask), value);
+    wp::wr8(wp::dsp::mem2_address(address), value);
 }
 
 u32 dma_address(u32 address) {
-    return (address & wp::dsp::kMem2Base) ? wp::dsp::kMem2Base | (address & wp::dsp::kMem2Mask) : address & wp::dsp::kMem1Mask;
+    return wp::dsp::memory_address(address);
 }
 
 u32 dsp_words(const u16* pointer, u32 size) {

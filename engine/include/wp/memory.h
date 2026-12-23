@@ -4,6 +4,7 @@
 #include <cstring>
 
 #ifdef WP_3DS
+#define WP_COMPACT_MEMORY
 #define WP_MEMORY_INLINE [[gnu::always_inline]] inline
 #else
 #define WP_MEMORY_INLINE inline
@@ -14,17 +15,19 @@ namespace wp {
 constexpr uint32_t kAddressMask = 0x1FFFFFFF;
 constexpr uint32_t kLockedCacheBase = 0xE0000000;
 constexpr uint32_t kLockedCacheSize = 0x4000;
+#ifdef WP_COMPACT_MEMORY
+constexpr uint32_t kMem2Offset = 0x01800000;
+#else
+constexpr uint32_t kMem2Offset = 0x10000000;
+#endif
+constexpr uint32_t kMem2Start = 0x80000000 + kMem2Offset;
 #ifdef WP_3DS
 constexpr uint32_t kGuestMem1Size = 0x01800000;
 constexpr uint32_t kGuestMem2Size = 0x04000000;
 constexpr uint32_t kPhysicalSize = kGuestMem1Size + kGuestMem2Size;
 
 [[gnu::always_inline]] constexpr uint32_t offset(uint32_t address) {
-    uint32_t inside = address & 0x0FFFFFFF;
-    if (address & 0x10000000) {
-        inside += kGuestMem1Size;
-    }
-    return inside;
+    return address & 0x0FFFFFFF;
 }
 
 constexpr uint32_t kIoSize = 0x40000;
@@ -193,16 +196,24 @@ WP_MEMORY_INLINE void wrf64(uint32_t address, double value) {
     wr64(address, bits);
 }
 
+WP_MEMORY_INLINE uint8_t* cached(uint32_t address) {
+#ifdef WP_3DS
+    return reinterpret_cast<uint8_t*>(address + (kGuestBase - 0x80000000u));
+#else
+    return WP_GUEST_MEMORY + offset(address);
+#endif
+}
+
 template <typename T>
 WP_MEMORY_INLINE T ram_load(uint32_t address) {
     T value;
-    std::memcpy(&value, WP_GUEST_MEMORY + offset(address), sizeof value);
+    std::memcpy(&value, cached(address), sizeof value);
     return value;
 }
 
 template <typename T>
 WP_MEMORY_INLINE void ram_store(uint32_t address, T value) {
-    std::memcpy(WP_GUEST_MEMORY + offset(address), &value, sizeof value);
+    std::memcpy(cached(address), &value, sizeof value);
 }
 
 WP_MEMORY_INLINE uint8_t ram_rd8(uint32_t address) { return ram_load<uint8_t>(address); }
