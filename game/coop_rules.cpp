@@ -1,5 +1,6 @@
 #include "coop_rules.h"
 
+#include <algorithm>
 #include <cstring>
 
 namespace wp::game {
@@ -65,6 +66,12 @@ bool shared_step(uint32_t list, const std::string& name) {
     }
     bool chapter = name.size() > 7 && name.compare(0, 7, "Chapter") == 0 && name[7] >= '0' && name[7] <= '9';
     return chapter || (list == kCheckObject && name.compare(0, 2, "Tk") == 0);
+}
+
+int vote_result(std::vector<Vote> votes) {
+    std::sort(votes.begin(), votes.end(), [](const Vote& a, const Vote& b) { return a.place < b.place; });
+    auto count = [&](const Vote& vote) { return std::count_if(votes.begin(), votes.end(), [&](const Vote& other) { return other.answer == vote.answer; }); };
+    return std::max_element(votes.begin(), votes.end(), [&](const Vote& a, const Vote& b) { return count(a) < count(b); })->answer;
 }
 
 size_t event_to_drop(const std::vector<presence::Event>& events) {

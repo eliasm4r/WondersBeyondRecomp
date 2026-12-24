@@ -859,13 +859,16 @@ void set_buttons(uint32_t held) {
 
 uint32_t g_talk = 0;
 uint32_t g_boxes_read = 0;
+uint32_t g_answer = 0;
 
-void set_talk(uint32_t talk, uint32_t boxes_read) {
+void set_talk(uint32_t talk, uint32_t boxes_read, uint32_t answer) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_talk = talk;
     g_boxes_read = boxes_read;
+    g_answer = answer;
     g_pose.talk = talk;
     g_pose.boxes_read = boxes_read;
+    g_pose.answer = answer;
 }
 
 uint32_t g_story = 0;
@@ -904,6 +907,7 @@ void update(const std::array<float, 3>& position, uint32_t zone, const presence:
     g_pose.launch = g_launch;
     g_pose.talk = g_talk;
     g_pose.boxes_read = g_boxes_read;
+    g_pose.answer = g_answer;
     g_pose.story = g_story;
     g_pose.npcs = g_npcs;
     g_pose.color = own_color_index();

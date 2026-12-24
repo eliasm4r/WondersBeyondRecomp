@@ -2,6 +2,7 @@
 #include "achievements.h"
 #include "coop.h"
 #include "coop_menu.h"
+#include "coop_rules.h"
 #include "coop_steps.h"
 #include "coop_world.h"
 #include "modifiers.h"
@@ -498,7 +499,14 @@ constexpr uint32_t kWindowWaiting = 3;
 constexpr uint32_t kBubbleState = 0x0C;
 constexpr uint32_t kBubbleConfirmed = 0x1A;
 constexpr uint32_t kBubbleWritten = 3;
-constexpr uint32_t kBubbleBoxWritten = 5;
+constexpr uint32_t kBubbleQuestion = 5;
+constexpr uint32_t kBubbleQuiz = 9;
+constexpr uint32_t kQuestionAnswer = 0x28;
+constexpr uint32_t kQuizAnswer = 0x54;
+constexpr uint32_t kQuizAnswers = 3;
+constexpr uint32_t kSelectAnswer = 0x8016ffe0;
+constexpr uint32_t kWindowInput = 0x8016f110;
+constexpr uint32_t kInputDown = 0x4;
 
 enum Talk : uint32_t { kTalkNone = 0, kTalkAsking = 1, kTalkSpeaking = 2 };
 constexpr uint32_t kTalkMode = 3;
@@ -510,6 +518,7 @@ uint32_t g_ask_target = 0;
 std::array<float, 3> g_ask_place{};
 uint64_t g_talk_since = 0;
 uint32_t g_boxes_read = 0;
+uint32_t g_answer = 0;
 uint32_t g_box = 0;
 bool g_box_pressed = false;
 uint64_t g_box_step = 0;
@@ -535,6 +544,7 @@ void set_talk(Talk mode, uint32_t id) {
     g_talk_mode = mode;
     g_talk_id = id & ~kTalkMode;
     g_boxes_read = 0;
+    g_answer = 0;
     g_talk_since = g_hud_step;
     online::set_talk(mode == kTalkNone || g_alone ? 0 : g_talk_id | mode, 0);
 }
@@ -742,7 +752,45 @@ void coop_dialogue_label(const std::string& label) {
 
 namespace {
 
-void box_step(uint32_t bubble, bool written) {
+constexpr int kAnswerBias = 2;
+
+uint32_t answer_code(uint32_t box, int answer) {
+    return box << 4 | static_cast<uint32_t>(answer + kAnswerBias);
+}
+
+void share_answer(Cpu& c, uint32_t bubble, uint32_t state) {
+    std::vector<Vote> votes = {{coop_place(online::own_id()), static_cast<int>(g_answer & 0xf) - kAnswerBias}};
+    for (const presence::Peer& peer : online::peers()) {
+        if (peer.zone == disc::current_field() && same_talk(peer) && peer.pose.answer >> 4 == g_boxes_read) {
+            votes.push_back({coop_place(peer.id), static_cast<int>(peer.pose.answer & 0xf) - kAnswerBias});
+        }
+    }
+    int answer = vote_result(votes);
+    log::write("online", "question %u: own answer %d, %zu answers, everyone gets %d", g_boxes_read, votes[0].answer, votes.size(), answer);
+    Cpu kept = c;
+    constexpr uint32_t kFrame = 0x40;
+    c.r[1] -= kFrame;
+    wr32(c.r[1], kept.r[1]);
+    if (state == kBubbleQuestion && answer >= -1 && answer <= 1) {
+        c.r[3] = bubble;
+        c.r[4] = static_cast<uint32_t>(answer);
+        c.r[5] = 0;
+        call(c, kSelectAnswer);
+    }
+    for (uint32_t i = 0; state == kBubbleQuiz && i < kQuizAnswers && rd32(bubble + kQuizAnswer) != static_cast<uint32_t>(answer); i++) {
+        c.r[3] = bubble;
+        c.r[4] = 0;
+        c.r[5] = 0;
+        c.r[6] = kInputDown;
+        call(c, kWindowInput);
+    }
+    c = kept;
+}
+
+void box_step(Cpu& c, uint32_t bubble) {
+    uint32_t state = rd32(bubble + kBubbleState);
+    bool question = state == kBubbleQuestion || state == kBubbleQuiz;
+    bool written = state == kBubbleWritten || question;
     if (written) {
         if (g_talk_mode != kTalkSpeaking) {
             set_talk(kTalkSpeaking, g_dialogue_label);
@@ -763,7 +811,10 @@ void box_step(uint32_t bubble, bool written) {
         g_box_pressed = true;
         g_boxes_read++;
         log::write("online", "box %u read", g_boxes_read);
-        online::set_talk(g_alone ? 0 : g_talk_id | g_talk_mode, g_alone ? 0 : g_boxes_read);
+        if (question) {
+            g_answer = answer_code(g_boxes_read, static_cast<int>(rd32(bubble + (state == kBubbleQuiz ? kQuizAnswer : kQuestionAnswer))));
+        }
+        online::set_talk(g_alone ? 0 : g_talk_id | g_talk_mode, g_alone ? 0 : g_boxes_read, g_alone ? 0 : g_answer);
     }
     if (!written) {
         g_box = 0;
@@ -774,6 +825,9 @@ void box_step(uint32_t bubble, bool written) {
         return;
     }
     bool ready = scene_skipping() || everyone_here([](const presence::Peer& peer) { return !same_talk(peer) || peer.pose.boxes_read >= g_boxes_read; });
+    if (ready && question) {
+        share_answer(c, bubble, state);
+    }
     wr8(flag, static_cast<uint8_t>(ready ? rd8(flag) | 1 : rd8(flag) & ~1));
 }
 
@@ -787,8 +841,7 @@ void coop_message_window(uint32_t window) {
 }
 
 void message_bubble_step(Cpu& c, HleFunction original) {
-    uint32_t state = rd32(c.r[3] + kBubbleState);
-    box_step(c.r[3], state == kBubbleWritten || state == kBubbleBoxWritten);
+    box_step(c, c.r[3]);
     original(c);
 }
 

@@ -73,6 +73,7 @@ struct Pose {
     bool launch = false;
     uint32_t talk = 0;
     uint32_t boxes_read = 0;
+    uint32_t answer = 0;
     uint32_t story = 0;
     std::vector<Npc> npcs;
     uint32_t buttons = 0;

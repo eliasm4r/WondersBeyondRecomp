@@ -28,7 +28,7 @@ namespace wp::presence {
 
 namespace {
 
-constexpr uint32_t kMagic = 0x57425235;
+constexpr uint32_t kMagic = 0x57425236;
 constexpr uint32_t kGoodbye = 0x57425258;
 constexpr size_t kGoodbyeBytes = 8;
 constexpr size_t kVersionAt = 28;
@@ -52,7 +52,7 @@ constexpr size_t kButtonsAt = kEchoHoldAt + 4;
 constexpr size_t kInputFrameAt = kButtonsAt + 4;
 constexpr size_t kInputsAt = kInputFrameAt + 4;
 constexpr size_t kTalkAt = kInputsAt + 6 * kInputFrames;
-constexpr size_t kStoryAt = kTalkAt + 8;
+constexpr size_t kStoryAt = kTalkAt + 12;
 constexpr size_t kNpcsAt = kStoryAt + 4;
 constexpr size_t kNpcBytes = 20;
 constexpr size_t kPacketBytes = kNpcsAt + kMostNpcs * kNpcBytes;
@@ -73,7 +73,7 @@ constexpr uint32_t kEventKinds = 15;
 constexpr size_t kMaxOthers = 3;
 constexpr size_t kKeptEvents = kMostEvents * 4;
 constexpr double kPeerTimeout = 5.0;
-constexpr double kRejoinSilence = 0.5;
+constexpr double kRejoinSilence = 3.0;
 constexpr float kLargestCoordinate = 1e6f;
 constexpr int kMaxPacketsPerPump = 64;
 constexpr int kPortGuesses = 8;
@@ -156,6 +156,7 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.pose.input_frame = get32(data + kInputFrameAt);
     peer.pose.talk = get32(data + kTalkAt);
     peer.pose.boxes_read = get32(data + kTalkAt + 4);
+    peer.pose.answer = get32(data + kTalkAt + 8);
     peer.pose.story = get32(data + kStoryAt) >> 16;
     peer.pose.npcs.clear();
     for (size_t i = 0; i < std::min<size_t>(get32(data + kStoryAt) & 0xFFFF, kMostNpcs); i++) {
@@ -776,6 +777,7 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     put32(packet + kInputFrameAt, pose.input_frame);
     put32(packet + kTalkAt, pose.talk);
     put32(packet + kTalkAt + 4, pose.boxes_read);
+    put32(packet + kTalkAt + 8, pose.answer);
     size_t npcs = std::min(pose.npcs.size(), kMostNpcs);
     put32(packet + kStoryAt, pose.story << 16 | static_cast<uint32_t>(npcs));
     for (size_t i = 0; i < npcs; i++) {

@@ -377,6 +377,7 @@ void test_presence() {
     chunked.progress_hash = 77;
     chunked.talk = 0x1234567A;
     chunked.boxes_read = 3;
+    chunked.answer = 0x33;
     chunked.progress_chunk[0] = 9;
     chunked.progress_chunk[63] = 8;
     chunked.chat_serial = 4;
@@ -386,7 +387,7 @@ void test_presence() {
     bool saw_chunk = false;
     for (const auto& peer : host.peers()) {
         saw_chunk = saw_chunk || (peer.name == "First" && peer.pose.progress_index == 3 && peer.pose.progress_total == 5 && peer.pose.progress_hash == 77 && peer.pose.progress_chunk[0] == 9 &&
-                                  peer.pose.progress_chunk[63] == 8 && peer.pose.chat_serial == 4 && peer.pose.talk == 0x1234567A && peer.pose.boxes_read == 3);
+                                  peer.pose.progress_chunk[63] == 8 && peer.pose.chat_serial == 4 && peer.pose.talk == 0x1234567A && peer.pose.boxes_read == 3 && peer.pose.answer == 0x33);
     }
     CHECK(saw_chunk);
     wp::presence::Pose pose;
@@ -625,7 +626,7 @@ void test_presence_rejoin() {
         host.pump(now);
         other.pump(now);
     }
-    now += 1.0;
+    now += 3.5;
     Link again;
     CHECK(again.join("127.0.0.1", host.port(), "Guest"));
     exchange(&again, 10);
@@ -655,6 +656,14 @@ void test_presence_rejoin() {
         again.pump(now);
         twin.pump(now);
     }
+    CHECK(guests(host.peers(), seen_id) == 2);
+    twin.goodbye();
+    now += 1.0;
+    Link slow;
+    CHECK(slow.join("127.0.0.1", host.port(), "Guest"));
+    slow.send({5.0f, 0.0f, 0.0f});
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    host.pump(now);
     CHECK(guests(host.peers(), seen_id) == 2);
 }
 
@@ -781,6 +790,11 @@ void test_coop_rules() {
     events[2].kind = wp::game::kSharedStep;
     events[1].kind = 1;
     CHECK(wp::game::event_to_drop(events) == 1);
+    CHECK(wp::game::vote_result({{0, 1}, {1, 0}}) == 1);
+    CHECK(wp::game::vote_result({{1, 1}, {0, 0}}) == 0);
+    CHECK(wp::game::vote_result({{0, 1}, {1, 0}, {2, 0}}) == 0);
+    CHECK(wp::game::vote_result({{3, 1}, {2, 1}, {1, 0}, {0, 0}}) == 0);
+    CHECK(wp::game::vote_result({{0, -1}}) == -1);
     CHECK(wp::game::shared_step(1, "Chapter0530"));
     CHECK(wp::game::shared_step(7, "Chapter0540"));
     CHECK(wp::game::shared_step(2, "TkPochama00"));
