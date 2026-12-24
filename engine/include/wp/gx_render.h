@@ -153,6 +153,9 @@ enum CanvasKind : int { kInPicture = 0, kWorld = 1, kStretched = 2, kRightEdge =
 Canvas canvas();
 Canvas shared_canvas();
 void set_canvas_kind(int kind);
+#ifdef __3DS__
+void draw_on_bottom(bool bottom);
+#endif
 bool canvas_copy(uint32_t address);
 int64_t service_presents();
 uint32_t take_interpolated_frames();

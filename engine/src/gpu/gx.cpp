@@ -3045,6 +3045,9 @@ void load_cp(uint8_t reg, uint32_t value) {
     flush_run();
     if (reg == kCpRightAnchor) {
         g_right_anchor = value != 0;
+#ifdef __3DS__
+        render::draw_on_bottom(g_right_anchor);
+#endif
         return;
     }
     g_stats.cp_writes++;

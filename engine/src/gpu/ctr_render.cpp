@@ -48,6 +48,14 @@ bool g_ready = false;
 bool g_failed = false;
 bool g_in_frame = false;
 C3D_RenderTarget* g_target = nullptr;
+C3D_RenderTarget* g_bottom = nullptr;
+bool g_on_bottom = false;
+bool g_bottom_drawn = false;
+constexpr uint32_t kBottomColor = 0x12305AFF;
+constexpr float kBottomCenterX = 0.67f;
+constexpr float kBottomCenterY = -0.533f;
+constexpr float kBottomScaleY = 2.6f;
+constexpr float kBottomScaleX = kBottomScaleY * 400.0f / 320.0f;
 DVLB_s* g_shader_binary = nullptr;
 shaderProgram_s g_program;
 Vertex* g_vertices = nullptr;
@@ -607,10 +615,12 @@ void restart_frame() {
     flush_pending();
     flush_vertices();
     C3D_RenderTargetSetOutput(nullptr, GFX_TOP, GFX_LEFT, 0);
+    C3D_RenderTargetSetOutput(nullptr, GFX_BOTTOM, GFX_LEFT, 0);
     C3D_FrameEnd(0);
     C3D_RenderTargetSetOutput(g_target, GFX_TOP, GFX_LEFT, kDisplayTransfer);
+    C3D_RenderTargetSetOutput(g_bottom, GFX_BOTTOM, GFX_LEFT, kDisplayTransfer);
     C3D_FrameBegin(0);
-    C3D_FrameDrawOn(g_target);
+    C3D_FrameDrawOn(g_on_bottom ? g_bottom : g_target);
     g_used = 0;
     g_flushed = 0;
     reset_raw();
@@ -840,31 +850,24 @@ bool ready() {
         return g_ready;
     }
     gfxInitDefault();
-    gfxSetDoubleBuffering(GFX_BOTTOM, false);
-    {
-        u16 width = 0;
-        u16 height = 0;
-        u8* bottom = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, &width, &height);
-        std::memset(bottom, 0, static_cast<size_t>(width) * height * 3);
-        gfxFlushBuffers();
-        gfxScreenSwapBuffers(GFX_BOTTOM, false);
-    }
     if (!C3D_Init(C3D_DEFAULT_CMDBUF_SIZE * 2)) {
         log::write("video", "citro3d could not start");
         g_failed = true;
         return false;
     }
     g_target = C3D_RenderTargetCreate(240, 400, GPU_RB_RGBA8, GPU_RB_DEPTH24_STENCIL8);
+    g_bottom = C3D_RenderTargetCreate(240, 320, GPU_RB_RGBA8, GPU_RB_DEPTH16);
     g_vertices = static_cast<Vertex*>(linearAlloc(sizeof(Vertex) * kMaxVertices));
     g_staging = static_cast<uint8_t*>(linearAlloc(kStagingBytes));
     g_raw = static_cast<RawVertex*>(linearAlloc(sizeof(RawVertex) * kMaxRawVertices));
     g_raw_indices = static_cast<uint16_t*>(linearAlloc(sizeof(uint16_t) * kMaxRawIndices));
-    if (!g_target || !g_vertices || !g_staging || !g_raw || !g_raw_indices) {
+    if (!g_target || !g_bottom || !g_vertices || !g_staging || !g_raw || !g_raw_indices) {
         log::write("video", "no linear memory for the 3DS renderer");
         g_failed = true;
         return false;
     }
     C3D_RenderTargetSetOutput(g_target, GFX_TOP, GFX_LEFT, kDisplayTransfer);
+    C3D_RenderTargetSetOutput(g_bottom, GFX_BOTTOM, GFX_LEFT, kDisplayTransfer);
     g_shader_binary = DVLB_ParseFile(const_cast<u32*>(reinterpret_cast<const u32*>(wp_3ds_shader_shbin)), wp_3ds_shader_shbin_size);
     shaderProgramInit(&g_program);
     shaderProgramSetVsh(&g_program, &g_shader_binary->DVLE[0]);
@@ -989,7 +992,10 @@ bool begin_frame() {
             g_flush_textures = false;
         }
         C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
-        C3D_FrameDrawOn(g_target);
+        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, g_bottom_drawn ? kBottomColor : 0x000000FF, 0);
+        g_bottom_drawn = g_on_bottom;
+        C3D_FrameDrawOn(g_bottom);
+        C3D_FrameDrawOn(g_on_bottom ? g_bottom : g_target);
         g_used = 0;
         reset_raw();
         g_queued = 0;
@@ -1072,6 +1078,18 @@ Canvas shared_canvas() {
 }
 
 void set_canvas_kind(int) {}
+
+void draw_on_bottom(bool bottom) {
+    if (bottom == g_on_bottom) {
+        return;
+    }
+    g_on_bottom = bottom;
+    if (g_in_frame) {
+        flush_pending();
+        C3D_FrameDrawOn(bottom ? g_bottom : g_target);
+        g_bottom_drawn |= bottom;
+    }
+}
 
 bool canvas_copy(uint32_t) {
     return false;
@@ -1233,6 +1251,10 @@ void raw_uniforms(const RawDraw& draw, float uniforms[kRawUniforms][4]) {
         uniforms[1][k] = draw.rows[1][k] * y_scale + draw.rows[3][k] * y_shift;
         uniforms[2][k] = draw.rows[2][k];
         uniforms[3][k] = draw.rows[3][k];
+        if (g_on_bottom) {
+            uniforms[0][k] = (uniforms[0][k] - kBottomCenterX * uniforms[3][k]) * kBottomScaleX;
+            uniforms[1][k] = (uniforms[1][k] - kBottomCenterY * uniforms[3][k]) * kBottomScaleY;
+        }
     }
     for (int u = 0; u < 3; u++) {
         float (*unit)[4] = uniforms + 4 + 8 * u;
@@ -1465,6 +1487,10 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
         out[i] = {{in.x, in.y * y_scale + in.w * y_shift, in.z, in.w},
                   {in.color[channel][0], in.color[channel][1], in.color[channel][2], in.color[channel][3]},
                   {{in.uv[c0][0] / q0, in.uv[c0][1] / q0}, {in.uv[c1][0] / q1, in.uv[c1][1] / q1}, {in.uv[c2][0] / q2, in.uv[c2][1] / q2}}};
+        if (g_on_bottom) {
+            out[i].position[0] = (out[i].position[0] - kBottomCenterX * in.w) * kBottomScaleX;
+            out[i].position[1] = (out[i].position[1] - kBottomCenterY * in.w) * kBottomScaleY;
+        }
         for (int u = 0; u < 3; u++) {
             if (const CopyTexture* copy = copies[u]) {
                 float s = out[i].uv[u][0];
@@ -1488,6 +1514,26 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     g_used += count;
 }
 
+void write_picture(const char* path, const uint8_t* shown, uint32_t width) {
+    if (std::FILE* file = std::fopen(path, "wb")) {
+        const uint32_t size = 54 + width * 240 * 3;
+        uint8_t header[54] = {'B', 'M'};
+        const uint32_t fields[][2] = {{2, size}, {10, 54}, {14, 40}, {18, width}, {22, 240}, {26, 1 | 24 << 16}, {34, width * 240 * 3}};
+        for (const auto& field : fields) {
+            std::memcpy(header + field[0], &field[1], 4);
+        }
+        std::fwrite(header, 1, sizeof header, file);
+        std::vector<uint8_t> row(width * 3);
+        for (int r = 0; r < 240; ++r) {
+            for (uint32_t x = 0; x < width; ++x) {
+                std::memcpy(&row[x * 3], shown + (x * 240 + r) * 3, 3);
+            }
+            std::fwrite(row.data(), 1, row.size(), file);
+        }
+        std::fclose(file);
+    }
+}
+
 void copy_to_framebuffer(int, int y, int, int height, bool, const CopyFilter&) {
     g_texture_copied = false;
     if (height > 0 && y >= 0 && y + height <= kEfbHeight) {
@@ -1499,33 +1545,20 @@ void copy_to_framebuffer(int, int y, int, int height, bool, const CopyFilter&) {
         flush_vertices();
         static u64 checked = 0;
         u8* shown = nullptr;
+        u8* shown_below = nullptr;
         if (svcGetSystemTick() - checked > SYSCLOCK_ARM11) {
             checked = svcGetSystemTick();
             if (std::remove("sdmc:/pokepark2/shot.txt") == 0) {
                 shown = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+                shown_below = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
             }
         }
         C3D_FrameEnd(0);
         g_in_frame = false;
         if (shown) {
             gspWaitForPPF();
-            if (std::FILE* file = std::fopen("sdmc:/pokepark2/shot.bmp", "wb")) {
-                const uint32_t size = 54 + 400 * 240 * 3;
-                uint8_t header[54] = {'B', 'M'};
-                const uint32_t fields[][2] = {{2, size}, {10, 54}, {14, 40}, {18, 400}, {22, 240}, {26, 1 | 24 << 16}, {34, 400 * 240 * 3}};
-                for (const auto& field : fields) {
-                    std::memcpy(header + field[0], &field[1], 4);
-                }
-                std::fwrite(header, 1, sizeof header, file);
-                std::vector<uint8_t> row(400 * 3);
-                for (int r = 0; r < 240; ++r) {
-                    for (int x = 0; x < 400; ++x) {
-                        std::memcpy(&row[x * 3], shown + (x * 240 + r) * 3, 3);
-                    }
-                    std::fwrite(row.data(), 1, row.size(), file);
-                }
-                std::fclose(file);
-            }
+            write_picture("sdmc:/pokepark2/shot_bottom.bmp", shown_below, 320);
+            write_picture("sdmc:/pokepark2/shot.bmp", shown, 400);
         }
     }
 }
