@@ -429,4 +429,17 @@ void draw_done(Cpu& c, HleFunction original) {
     original(c);
 }
 
+void timer_period(Cpu& c, HleFunction original) {
+    [[maybe_unused]] const bool picture = c.r[4] == 1;
+    original(c);
+#ifdef WP_3DS
+    if (picture) {
+        constexpr uint32_t kLatePictures = 2;
+        const uint64_t period = (static_cast<uint64_t>(c.r[3]) << 32 | c.r[4]) * kLatePictures;
+        c.r[3] = static_cast<uint32_t>(period >> 32);
+        c.r[4] = static_cast<uint32_t>(period);
+    }
+#endif
+}
+
 }

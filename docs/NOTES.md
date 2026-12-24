@@ -1920,4 +1920,5 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 - Writes to the graphics pipe go through a 2 KB buffer; the pipe registers are looked at again only after one of them is written. An interrupt saves the registers, not the 4 KB of special registers.
 - Do not profile through the debugger of the emulator: it stops at system calls and favours 60 Hz work (it showed the sound at 54 % when it was 5 %). Time each function inside the game instead.
 - The game waited for the end of each picture before preparing the next one. On 3DS it only marks that point and waits when it is about to rebuild the view matrices, which exist twice: `build_views` and `draw_done` in `game/native_code.cpp`.
+- The game drops the next picture as soon as one lap runs three logic steps instead of two. A lap that is a few milliseconds late is enough, which cost about five pictures per second; on 3DS it now takes more than four steps (`timer_period`).
 - Queued commands are limited to 4 MB, and each buffer reserves the size of the previous one, not its capacity: hundreds of small messages with 40 KB buffers filled the heap.
