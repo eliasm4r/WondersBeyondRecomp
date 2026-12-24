@@ -749,6 +749,16 @@ void test_coop_rules() {
     CHECK(wp::game::event_to_drop(events) == 2);
     events[2].kind = wp::game::kSharedWin;
     CHECK(wp::game::event_to_drop(events) == 0);
+    events[2].kind = wp::game::kSharedStep;
+    events[1].kind = 1;
+    CHECK(wp::game::event_to_drop(events) == 1);
+    CHECK(wp::game::shared_step(1, "Chapter0530"));
+    CHECK(wp::game::shared_step(7, "Chapter0540"));
+    CHECK(wp::game::shared_step(2, "TkPochama00"));
+    CHECK(!wp::game::shared_step(0, "Chapter0100"));
+    CHECK(!wp::game::shared_step(1, "ChapterDemo"));
+    CHECK(!wp::game::shared_step(1, "TkPochama00"));
+    CHECK(!wp::game::shared_step(2, "GkTreasure"));
 }
 
 void test_achievement_rules() {

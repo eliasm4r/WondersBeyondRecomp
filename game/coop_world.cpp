@@ -2,6 +2,7 @@
 #include "attractions.h"
 #include "coop.h"
 #include "coop_rules.h"
+#include "coop_steps.h"
 #include "modifiers.h"
 #include "puppets.h"
 
@@ -66,9 +67,10 @@ constexpr int kNpcFresh = 30;
 constexpr float kNpcClose = 0.15f;
 constexpr float kNpcFar = 12.0f;
 constexpr float kNpcCatchUp = 0.25f;
-constexpr float kPlaceGap = 2.6f;
-constexpr float kPlaceStep = 0.2f;
-constexpr float kPlaceMoved = 1.0f;
+constexpr float kPlaceSide = 2.2f;
+constexpr float kPlaceBack = 2.4f;
+constexpr float kPlaceStep = 0.07f;
+constexpr float kPlaceHeight = 1.5f;
 
 struct Table {
     uint32_t index;
@@ -161,7 +163,7 @@ struct Win {
 };
 std::vector<Win> g_wins;
 
-constexpr int kHitPatience = 60;
+constexpr int kHitPatience = 300;
 struct Hit {
     presence::Event event;
     uint32_t damage = 0;
@@ -293,7 +295,7 @@ void npc_frame(Cpu& c, bool park) {
     std::vector<presence::Peer> peers = online::peers();
     peers.erase(std::remove_if(peers.begin(), peers.end(), [&](const presence::Peer& peer) { return peer.zone != zone || peer.pose.story != chapter; }), peers.end());
     send_npcs(c, chapter);
-    if (!peers.empty() && !coop_in_scene() && !coop_alone()) {
+    if (!peers.empty() && !coop_in_scene() && !coop_alone() && !script_running(c)) {
         follow_npcs(c, peers);
     } else {
         g_followed.clear();
@@ -318,40 +320,73 @@ void win_frame(Cpu& c) {
     }
 }
 
+struct Seat {
+    size_t rank = 0;
+    bool led = false;
+    std::array<float, 3> place{};
+    float heading = 0.0f;
+};
+
+Seat own_seat() {
+    Seat seat;
+    uint32_t own = coop_place(online::own_id());
+    uint32_t first = own;
+    for (const presence::Peer& peer : online::peers()) {
+        if (peer.zone != disc::current_field() || !coop_talks_with(peer)) {
+            continue;
+        }
+        uint32_t place = coop_place(peer.id);
+        seat.rank += place < own ? 1 : 0;
+        if (place < first) {
+            first = place;
+            seat.led = true;
+            seat.place = peer.position;
+            seat.heading = peer.pose.rotation[1];
+        }
+    }
+    return seat;
+}
+
 void place_frame(Cpu& c, bool park) {
     static bool placed = false;
     static float share = 0.0f;
-    static std::array<float, 2> base{};
-    static std::array<float, 2> written{};
+    static std::array<float, 3> origin{};
     uint32_t hero = controlled_accessor();
-    uint32_t place = coop_place(online::own_id());
-    if (!park || !coop_on() || !coop_talking() || coop_alone() || coop_players_here() < 2 || hero == 0) {
+    bool starting = step_running() && step_just_shared();
+    if (!park || !coop_on() || !(coop_talking() || starting) || coop_alone() || coop_players_here() < 2 || hero == 0) {
+        placed = false;
+        return;
+    }
+    Seat seat = own_seat();
+    if (!seat.led) {
         placed = false;
         return;
     }
     Call guest(c);
     uint32_t posture = guest.method(hero, kPostureSlot);
     uint32_t position = guest.method(posture, kPositionSlot);
-    float heading = rdf32(guest.method(posture, kRotationSlot) + 4) / 57.29578f;
-    std::array<float, 2> now = {rdf32(position), rdf32(position + 8)};
+    uint32_t rotation = guest.method(posture, kRotationSlot);
+    std::array<float, 3> now = {rdf32(position), rdf32(position + 4), rdf32(position + 8)};
     if (!placed) {
         placed = true;
         share = 0.0f;
-        base = now;
-    } else {
-        std::array<float, 2> moved = {now[0] - written[0], now[1] - written[1]};
-        bool small = std::hypot(moved[0], moved[1]) < kPlaceMoved;
-        base = small ? std::array<float, 2>{base[0] + moved[0], base[1] + moved[1]} : now;
+        origin = now;
     }
-    share = std::min(1.0f, share + kPlaceStep / kPlaceGap);
-    float side = place == 1 ? kPlaceGap : place == 2 ? -kPlaceGap : 0.0f;
-    float back = place >= 3 ? kPlaceGap : 0.0f;
-    float ahead_x = std::sin(heading);
-    float ahead_z = std::cos(heading);
-    written = {base[0] + (-ahead_z * side - ahead_x * back) * share, base[1] + (ahead_x * side - ahead_z * back) * share};
-    wrf32(position, written[0]);
-    wrf32(position + 8, written[1]);
-    show_player_at({written[0], rdf32(position + 4), written[1]});
+    share = std::min(1.0f, share + kPlaceStep);
+    float side = seat.rank == 1 ? kPlaceSide : seat.rank == 2 ? -kPlaceSide : 0.0f;
+    float back = seat.rank >= 3 ? 2.0f * kPlaceSide : kPlaceBack;
+    float ahead_x = std::sin(seat.heading / 57.29578f);
+    float ahead_z = std::cos(seat.heading / 57.29578f);
+    std::array<float, 2> goal = {seat.place[0] - ahead_z * side - ahead_x * back, seat.place[2] + ahead_x * side - ahead_z * back};
+    std::array<float, 3> spot = {origin[0] + (goal[0] - origin[0]) * share, now[1], origin[2] + (goal[1] - origin[2]) * share};
+    if (std::fabs(now[1] - seat.place[1]) > kPlaceHeight) {
+        spot[1] = seat.place[1];
+    }
+    for (uint32_t i = 0; i < 3; i++) {
+        wrf32(position + 4 * i, spot[i]);
+    }
+    wrf32(rotation + 4, seat.heading);
+    show_player_at(spot);
 }
 
 }
@@ -445,12 +480,17 @@ void apply_shared_hit(Cpu& c, const presence::Event& event) {
         log::write("online", "a player hit %08x, which is not here", event.id);
         return;
     }
+    log::write("online", "a hit on %08x arrives", event.id);
     g_hits.push_back({event, guest.method(guest.run(kAccessor, object), kDamageSlot), kHitPatience});
+}
+
+bool hits_waiting() {
+    return !g_hits.empty();
 }
 
 void hit_step(Cpu& c, HleFunction original) {
     uint32_t damage = c.r[3];
-    uint32_t hero = g_hits.empty() ? 0 : controlled_accessor();
+    uint32_t hero = g_hits.empty() || script_running(c) ? 0 : controlled_accessor();
     auto hit = std::find_if(g_hits.begin(), g_hits.end(), [&](const Hit& entry) { return entry.damage == damage; });
     if (hero != 0 && hit != g_hits.end()) {
         presence::Event event = hit->event;
@@ -502,7 +542,14 @@ void coop_world_frame(Cpu& c, bool park) {
         g_wins.clear();
         g_hits.clear();
     }
-    g_hits.erase(std::remove_if(g_hits.begin(), g_hits.end(), [](Hit& hit) { return --hit.left < 0; }), g_hits.end());
+    if (!script_running(c)) {
+        g_hits.erase(std::remove_if(g_hits.begin(), g_hits.end(), [](Hit& hit) {
+            if (--hit.left == 0) {
+                log::write("online", "a player hit %08x, which never read it", hit.event.id);
+            }
+            return hit.left <= 0;
+        }), g_hits.end());
+    }
     win_frame(c);
     npc_frame(c, park);
     place_frame(c, park);

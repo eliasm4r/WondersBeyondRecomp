@@ -52,7 +52,11 @@ constexpr uint32_t kToastText = rgba(196, 204, 222);
 constexpr uint32_t kSparkle = rgba(255, 236, 170);
 constexpr double kPi = 3.14159265358979323846;
 
-enum class Motion { Still, Timed, Busy, Toast, Sign };
+constexpr uint32_t kPortraitReady = 0xFFFFFFFF;
+constexpr uint32_t kPortraitAway = 0xB0707880;
+constexpr uint32_t kPortraitDark = 0xC0202428;
+
+enum class Motion { Still, Timed, Busy, Toast, Sign, Players };
 
 struct Entry {
     bool on = false;
@@ -78,6 +82,8 @@ uint64_t g_version = 0;
 Entry g_hint;
 Entry g_note;
 Entry g_sign;
+Entry g_players;
+std::vector<options::Image> g_portraits;
 bool g_sign_leaving = false;
 std::chrono::steady_clock::time_point g_sign_left{};
 Entry g_toast;
@@ -141,7 +147,75 @@ options::Image render_toast(const Entry& entry, int client_height) {
     return image;
 }
 
+options::Image render_players(const Entry& entry, int client_height) {
+    int size = std::max(28, client_height / 11);
+    int border = std::max(2, size / 18);
+    int gap = size / 6;
+    int count = static_cast<int>(entry.lines[0].size()) / 2;
+    int width = count * size + (count - 1) * gap;
+    canvas::Canvas canvas{width, size, std::vector<uint32_t>(static_cast<size_t>(width) * size, 0)};
+    std::vector<options::Image> portraits;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        portraits = g_portraits;
+    }
+    for (int i = 0; i < count; i++) {
+        size_t hero = static_cast<size_t>(entry.lines[0][2 * i] - '0');
+        bool ready = entry.lines[0][2 * i + 1] == '1';
+        int left = i * (size + gap);
+        canvas.fill_round(left, 0, left + size, size, size / 4, ready ? kPortraitReady : kPortraitAway);
+        canvas.fill_round(left + border, border, left + size - border, size - border, size / 4 - border, kPortraitDark);
+        if (hero >= portraits.size()) {
+            continue;
+        }
+        const options::Image& portrait = portraits[hero];
+        int inner = size - 2 * border;
+        float round = static_cast<float>(size / 4 - border);
+        int scale_w = static_cast<int>(portrait.width);
+        int scale_h = static_cast<int>(portrait.height);
+        for (int y = 0; y < inner; y++) {
+            for (int x = 0; x < inner; x++) {
+                float corner_x = std::max({round - x - 0.5f, x + 0.5f - (inner - round), 0.0f});
+                float corner_y = std::max({round - y - 0.5f, y + 0.5f - (inner - round), 0.0f});
+                float inside = std::clamp(round + 0.5f - std::hypot(corner_x, corner_y), 0.0f, 1.0f);
+                float at_x = (x + 0.5f) * scale_w / inner - 0.5f;
+                float at_y = (y + 0.5f) * scale_h / inner - 0.5f;
+                float sum[4] = {};
+                for (int corner = 0; corner < 4; corner++) {
+                    int px = static_cast<int>(std::floor(at_x)) + (corner & 1);
+                    int py = static_cast<int>(std::floor(at_y)) + (corner >> 1);
+                    float weight = (1.0f - std::fabs(at_x - px)) * (1.0f - std::fabs(at_y - py));
+                    uint32_t color = portrait.pixels[static_cast<size_t>(std::clamp(py, 0, scale_h - 1)) * scale_w + std::clamp(px, 0, scale_w - 1)];
+                    float alpha = weight * (color >> 24);
+                    sum[0] += alpha;
+                    sum[1] += alpha * (color >> 16 & 0xFF);
+                    sum[2] += alpha * (color >> 8 & 0xFF);
+                    sum[3] += alpha * (color & 0xFF);
+                }
+                if (sum[0] < 1.0f) {
+                    continue;
+                }
+                uint32_t r = static_cast<uint32_t>(sum[1] / sum[0]);
+                uint32_t g = static_cast<uint32_t>(sum[2] / sum[0]);
+                uint32_t b = static_cast<uint32_t>(sum[3] / sum[0]);
+                if (!ready) {
+                    r = g = b = (r * 3 + g * 6 + b) / 10 * 45 / 100;
+                }
+                canvas.blend(left + border + x, border + y, 0xFF000000u | r << 16 | g << 8 | b, static_cast<unsigned>(std::min(255.0f, sum[0]) * inside));
+            }
+        }
+    }
+    options::Image image;
+    image.width = static_cast<uint32_t>(width);
+    image.height = static_cast<uint32_t>(size);
+    image.pixels = std::move(canvas.pixels);
+    return image;
+}
+
 options::Image render(const Entry& entry, int client_height) {
+    if (entry.motion == Motion::Players) {
+        return render_players(entry, client_height);
+    }
     if (entry.motion == Motion::Toast) {
         return render_toast(entry, client_height);
     }
@@ -199,7 +273,7 @@ options::Image render(const Entry& entry, int client_height) {
 }
 
 const Entry& shown() {
-    return g_hint.on ? g_hint : g_toast.on ? g_toast : g_sign.on ? g_sign : g_note;
+    return g_hint.on ? g_hint : g_toast.on ? g_toast : g_sign.on ? g_sign : g_players.on ? g_players : g_note;
 }
 
 void refresh(std::unique_lock<std::mutex>& lock) {
@@ -264,7 +338,7 @@ bool next_toast() {
 }
 
 bool advance(Entry& entry) {
-    if (!entry.on || entry.motion == Motion::Still || entry.motion == Motion::Toast) {
+    if (!entry.on || entry.motion == Motion::Still || entry.motion == Motion::Toast || entry.motion == Motion::Players) {
         return false;
     }
     double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - entry.started).count();
@@ -367,6 +441,38 @@ void clear_sign() {
     g_sign_left = std::chrono::steady_clock::now();
 }
 
+Entry players_entry(const std::vector<Player>& players) {
+    Entry entry;
+    entry.on = !players.empty();
+    entry.motion = Motion::Players;
+    std::string line;
+    for (const Player& player : players) {
+        line += static_cast<char>('0' + std::min<uint32_t>(player.hero, 9));
+        line += player.ready ? '1' : '0';
+    }
+    entry.lines = {line};
+    return entry;
+}
+
+void set_portraits(std::vector<options::Image> portraits) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_portraits = std::move(portraits);
+}
+
+void players(const std::vector<Player>& players) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    Entry entry = players_entry(players);
+    if (entry == g_players || (!entry.on && !g_players.on)) {
+        return;
+    }
+    g_players = std::move(entry);
+    refresh(lock);
+}
+
+options::Image players_preview(const std::vector<Player>& players, int client_height) {
+    return render_players(players_entry(players), client_height);
+}
+
 void clear_note() {
     std::unique_lock<std::mutex> lock(g_mutex);
     if (!g_note.on) {
@@ -450,6 +556,9 @@ options::Rect place(int client_width, int client_height, int width, int height) 
     result.x = client_width - margin - result.width;
     result.y = client_height - margin - result.height;
     std::lock_guard<std::mutex> lock(g_mutex);
+    if (g_visible && g_drawn.motion == Motion::Players) {
+        result.x = margin;
+    }
     if (g_visible && g_drawn.motion == Motion::Sign) {
         result.y = client_height - result.height * 4 / 5;
         double enter = std::clamp(age(g_sign) / kSignEnterSeconds, 0.0, 1.0) - 1.0;

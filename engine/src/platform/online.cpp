@@ -800,6 +800,18 @@ void set_skip(bool skip) {
     g_pose.skip = skip;
 }
 
+std::atomic<bool> g_holds{false};
+
+void set_holds(bool holds) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_holds = holds;
+    g_pose.holds = holds;
+}
+
+bool holds() {
+    return g_holds;
+}
+
 std::atomic<bool> g_ready{false};
 std::atomic<bool> g_launch{false};
 
@@ -887,6 +899,7 @@ void update(const std::array<float, 3>& position, uint32_t zone, const presence:
     g_pose = pose;
     g_pose.waiting = g_waiting;
     g_pose.skip = g_skip;
+    g_pose.holds = g_holds;
     g_pose.ready = g_ready;
     g_pose.launch = g_launch;
     g_pose.talk = g_talk;

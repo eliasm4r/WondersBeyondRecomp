@@ -87,3 +87,4 @@ address,name
 0x8009c810,HitTaken
 0x800bfd20,ChallengeStatus
 0x8009c580,HitStep
+0x80050f80,StepStart

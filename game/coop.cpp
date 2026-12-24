@@ -2,6 +2,7 @@
 #include "attractions.h"
 #include "achievement_rules.h"
 #include "coop_rules.h"
+#include "coop_steps.h"
 #include "coop_world.h"
 #include "modifiers.h"
 
@@ -44,9 +45,11 @@ void apply_hits(Cpu& c) {
             if (static_cast<int32_t>(event.serial - newest) > 0) {
                 newest = event.serial;
             }
-            if (known != g_hits_heard.end() && (event.kind == kSharedHit || event.kind == kSharedWin) && peer.zone != 0 && peer.zone == disc::current_field() && static_cast<int32_t>(event.serial - last) > 0) {
+            if (known != g_hits_heard.end() && (event.kind == kSharedHit || event.kind == kSharedWin || event.kind == kSharedStep) && peer.zone != 0 && peer.zone == disc::current_field() && static_cast<int32_t>(event.serial - last) > 0) {
                 if (event.kind == kSharedHit) {
                     apply_shared_hit(c, event);
+                } else if (event.kind == kSharedStep) {
+                    apply_shared_step(event);
                 } else {
                     apply_shared_win(event);
                 }

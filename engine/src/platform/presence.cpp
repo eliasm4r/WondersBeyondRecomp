@@ -28,7 +28,7 @@ namespace wp::presence {
 
 namespace {
 
-constexpr uint32_t kMagic = 0x57425234;
+constexpr uint32_t kMagic = 0x57425235;
 constexpr uint32_t kGoodbye = 0x57425258;
 constexpr size_t kGoodbyeBytes = 8;
 constexpr size_t kVersionAt = 28;
@@ -63,12 +63,13 @@ constexpr uint32_t kWaitingShift = 3;
 constexpr uint32_t kFlagSkip = 0x20;
 constexpr uint32_t kFlagReady = 0x40;
 constexpr uint32_t kFlagLaunch = 0x80;
+constexpr uint32_t kFlagHolds = 0x10000;
 constexpr size_t kProgressBytes = 8 + kProgressChunk;
 constexpr uint32_t kColorShift = 8;
 constexpr int kLongestPing = 10000;
 constexpr size_t kEventWords = 15;
 constexpr size_t kEventBytes = kEventWords * 4;
-constexpr uint32_t kEventKinds = 14;
+constexpr uint32_t kEventKinds = 15;
 constexpr size_t kMaxOthers = 3;
 constexpr size_t kKeptEvents = kMostEvents * 4;
 constexpr double kPeerTimeout = 5.0;
@@ -145,6 +146,7 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.pose.skip = (get32(data + kFlagsAt) & kFlagSkip) != 0;
     peer.pose.ready = (get32(data + kFlagsAt) & kFlagReady) != 0;
     peer.pose.launch = (get32(data + kFlagsAt) & kFlagLaunch) != 0;
+    peer.pose.holds = (get32(data + kFlagsAt) & kFlagHolds) != 0;
     peer.pose.waiting = (get32(data + kFlagsAt) & kFlagWaiting) != 0 ? static_cast<uint8_t>(1 + ((get32(data + kFlagsAt) >> kWaitingShift) & 3)) : kNotWaiting;
     peer.clock = get32(data + kClockAt);
     peer.echo_id = get32(data + kEchoIdAt);
@@ -759,7 +761,7 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     put32(packet + kMotionSerialAt, pose.motion_serial);
     put32(packet + kSentAt, pose.sent_ms);
     std::memcpy(packet + kVersionAt, m_impl->version, kVersionBytes);
-    put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting != kNotWaiting ? kFlagWaiting | (static_cast<uint32_t>(pose.waiting - 1) & 3) << kWaitingShift : 0) | (progress ? kFlagProgress : 0) | (pose.skip ? kFlagSkip : 0) | (pose.ready ? kFlagReady : 0) | (pose.launch ? kFlagLaunch : 0) | ((pose.color & 0xFF) << kColorShift));
+    put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting != kNotWaiting ? kFlagWaiting | (static_cast<uint32_t>(pose.waiting - 1) & 3) << kWaitingShift : 0) | (progress ? kFlagProgress : 0) | (pose.skip ? kFlagSkip : 0) | (pose.ready ? kFlagReady : 0) | (pose.launch ? kFlagLaunch : 0) | (pose.holds ? kFlagHolds : 0) | ((pose.color & 0xFF) << kColorShift));
     put32(packet + kClockAt, static_cast<uint32_t>(m_impl->now * 1000.0));
     put32(packet + kButtonsAt, pose.buttons);
     put32(packet + kInputFrameAt, pose.input_frame);

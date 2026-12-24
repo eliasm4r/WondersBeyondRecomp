@@ -55,9 +55,20 @@ bool merge_items(uint8_t* mine, const uint8_t* theirs) {
 
 }
 
+bool shared_step(uint32_t list, const std::string& name) {
+    constexpr uint32_t kEnterZone = 0;
+    constexpr uint32_t kCheckObject = 2;
+    constexpr uint32_t kBackFromAttraction = 3;
+    if (list == kEnterZone || list == kBackFromAttraction) {
+        return false;
+    }
+    bool chapter = name.size() > 7 && name.compare(0, 7, "Chapter") == 0 && name[7] >= '0' && name[7] <= '9';
+    return chapter || (list == kCheckObject && name.compare(0, 2, "Tk") == 0);
+}
+
 size_t event_to_drop(const std::vector<presence::Event>& events) {
     for (size_t i = 0; i < events.size(); i++) {
-        if (events[i].kind != kSharedHit && events[i].kind != kAttractionResult && events[i].kind != kSharedWin) {
+        if (events[i].kind != kSharedHit && events[i].kind != kAttractionResult && events[i].kind != kSharedWin && events[i].kind != kSharedStep) {
             return i;
         }
     }

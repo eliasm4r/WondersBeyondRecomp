@@ -25,6 +25,8 @@ constexpr float kPictureHeight = 456.0f;
 constexpr float kNearest = 0.1f;
 constexpr uint32_t kBox = 0x9E080A0E;
 constexpr uint32_t kWhite = 0xFFFFFF;
+constexpr uint32_t kBubble = 0xFFFFFDF8;
+constexpr uint32_t kBubbleDots = 0xFF3B3531;
 constexpr uint32_t kChosen = 0xD8303A48;
 constexpr uint32_t kChosenText = 0xFFE066;
 constexpr uint32_t kHintText = 0xB8C0C8;
@@ -45,6 +47,7 @@ struct Label {
     int tip_y = 0;
     std::string name;
     uint32_t color = kWhite;
+    bool waiting = false;
 };
 
 struct Line {
@@ -244,6 +247,8 @@ options::Image render(options::Rect& placed, bool show_markers) {
     int padding = std::max(3, text_height / 2);
     int box_height = text_height * 5 / 4 + padding;
     int tip = std::max(3, text_height / 2);
+    int bubble_width = text_height * 5 / 2;
+    int bubble_height = text_height * 9 / 4;
     std::vector<Label> labels;
     int left = g_picture.x + g_picture.width;
     int top = g_picture.y + g_picture.height;
@@ -288,9 +293,10 @@ options::Image render(options::Rect& placed, bool show_markers) {
         label.tip_y = tip_y;
         label.name = marker.name;
         label.color = marker.color;
-        left = std::min(left, label.left);
-        top = std::min(top, label.top);
-        right = std::max(right, label.right);
+        label.waiting = marker.waiting;
+        left = std::min({left, label.left, label.tip_x - bubble_width / 2});
+        top = std::min(top, label.top - (marker.waiting ? bubble_height : 0));
+        right = std::max({right, label.right, label.tip_x + bubble_width / 2});
         bottom = std::max(bottom, tip_y);
         labels.push_back(std::move(label));
     }
@@ -399,6 +405,21 @@ options::Image render(options::Rect& placed, bool show_markers) {
         int box_right = label.right - left;
         int box_top = label.top - top;
         int box_bottom = label.bottom - top;
+        if (label.waiting) {
+            int middle = label.tip_x - left;
+            int end = label.name.empty() ? label.tip_y - top : box_top;
+            int low = end - tip;
+            int high = end - bubble_height;
+            canvas.fill_round(middle - bubble_width / 2, high, middle + bubble_width / 2, low, (low - high) / 2, kBubble);
+            float point = static_cast<float>(middle);
+            canvas.fill_polygon({{point - tip, static_cast<float>(low - 1)}, {point + tip, static_cast<float>(low - 1)}, {point, static_cast<float>(end)}}, kBubble);
+            for (int i = -1; i <= 1; i++) {
+                canvas.circle(point + i * text_height * 0.6f, (low + high) * 0.5f, text_height * 0.19f, kBubbleDots);
+            }
+        }
+        if (label.name.empty()) {
+            continue;
+        }
         float x = static_cast<float>(std::clamp(label.tip_x - left, box_left + tip, std::max(box_left + tip, box_right - tip)));
         canvas.fill_round(box_left, box_top, box_right, box_bottom, std::max(3, box_height / 3), kBox);
         canvas.fill_polygon({{x - tip, static_cast<float>(box_bottom)}, {x + tip, static_cast<float>(box_bottom)}, {x, static_cast<float>(label.tip_y - top)}}, kBox);

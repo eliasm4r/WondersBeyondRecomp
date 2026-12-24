@@ -109,6 +109,7 @@ constexpr float kModelOff = 3.0f;
 constexpr float kSceneCrowd = 3.0f;
 constexpr float kSceneGap = 3.5f;
 constexpr float kSceneStepBack = 1.0f;
+constexpr uint32_t kReplacedReason = 6;
 constexpr float kPushReach = 2.2f;
 constexpr float kPushHeight = 2.0f;
 constexpr float kPushShare = 0.5f;
@@ -242,6 +243,10 @@ uint32_t g_places_accessor = 0;
 uint32_t g_places_model = 0;
 uint32_t g_places_resource = 0;
 uint32_t g_places_node = 0;
+uint32_t g_scene_pikachu = 0;
+uint32_t g_scene_pikachu_table = 0;
+bool g_pikachu_replaced = false;
+std::vector<uint32_t> g_scene_order;
 std::array<bool, kSceneNames.size()> g_scene_actors{};
 int g_places_idle = 0;
 constexpr int kPlacesPatience = 120;
@@ -419,7 +424,7 @@ void replay(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t accesso
         if (static_cast<int32_t>(event.serial - newest) > 0) {
             newest = event.serial;
         }
-        if (event.kind == kSharedHit || event.kind == kAttractionResult || event.kind == kSharedWin) {
+        if (event.kind == kSharedHit || event.kind == kAttractionResult || event.kind == kSharedWin || event.kind == kSharedStep) {
             continue;
         }
         if (event.kind == 10) {
@@ -671,17 +676,42 @@ std::vector<presence::Peer> scene_players(std::vector<presence::Peer> players) {
     own.id = online::own_id();
     online::own_state(own.name, own.pose.character, own.zone);
     players.push_back(own);
+    std::sort(players.begin(), players.end(), [](const presence::Peer& a, const presence::Peer& b) { return coop_place(a.id) < coop_place(b.id); });
+    g_pikachu_replaced = std::none_of(players.begin(), players.end(), [](const presence::Peer& player) { return player.pose.character == 0; });
     players.erase(std::remove_if(players.begin(), players.end(), [](const presence::Peer& player) { return player.pose.character >= kSceneNames.size() || g_scene_actors[player.pose.character]; }), players.end());
+    g_pikachu_replaced = g_pikachu_replaced && !players.empty();
+    g_scene_order.clear();
     for (presence::Peer& player : players) {
         player.position = g_scene_place;
+        g_scene_order.push_back(player.id);
     }
     return players;
 }
 
-presence::Snapshot beside_scene_hero(size_t slot) {
-    float side = (slot % 2 == 0 ? 1.0f : -1.0f) * kSceneGap * static_cast<float>(1 + slot / 2);
+void show_scene_pikachu(Cpu& c, bool starting = false) {
+    if (g_scene_pikachu == 0) {
+        return;
+    }
+    uint32_t model = rd32(g_scene_pikachu) == g_scene_pikachu_table ? method(c, g_scene_pikachu, kModelSlot) : 0;
+    if (model < kFirstPointer) {
+        g_scene_pikachu = 0;
+        return;
+    }
+    bool shown = !(g_pikachu_replaced && (g_scene_shown || starting));
+    if (((rd8(model + kHideReasons) >> kReplacedReason & 1) == 0) != shown) {
+        guest(c, rd32(rd32(model) + kShowForReason), model, shown ? 1 : 0, kReplacedReason);
+        log::write("online", shown ? "Pikachu is shown in the scene" : "a player takes the place of Pikachu in the scene");
+    }
+}
+
+presence::Snapshot beside_scene_hero(uint32_t player) {
+    size_t slot = static_cast<size_t>(std::find(g_scene_order.begin(), g_scene_order.end(), player) - g_scene_order.begin());
+    bool leads = g_pikachu_replaced && slot == 0;
+    slot -= g_pikachu_replaced && !leads ? 1 : 0;
+    float side = leads ? 0.0f : (slot % 2 == 0 ? 1.0f : -1.0f) * kSceneGap * static_cast<float>(1 + slot / 2);
+    float behind = leads ? 0.0f : kSceneStepBack;
     presence::Snapshot shown;
-    shown.position = {g_scene_place[0] - g_scene_way[2] * side - g_scene_way[0] * kSceneStepBack, g_scene_place[1], g_scene_place[2] + g_scene_way[0] * side - g_scene_way[2] * kSceneStepBack};
+    shown.position = {g_scene_place[0] - g_scene_way[2] * side - g_scene_way[0] * behind, g_scene_place[1], g_scene_place[2] + g_scene_way[0] * side - g_scene_way[2] * behind};
     shown.rotation = {0.0f, std::atan2(g_scene_way[0], g_scene_way[2]) * 57.29578f, 0.0f};
     return shown;
 }
@@ -717,7 +747,7 @@ void follow(Cpu& c, Puppet& puppet, const presence::Peer& peer, uint32_t frame) 
     float hero_dx = shown.position[0] - hero[0];
     float hero_dz = shown.position[2] - hero[2];
     if (g_scene_shown) {
-        shown = beside_scene_hero(coop_place(puppet.peer));
+        shown = beside_scene_hero(puppet.peer);
     } else if (coop_talking() && coop_in_scene() && peer.pose.waiting == presence::kWaitingScene && hero_dx * hero_dx + hero_dz * hero_dz < kSceneCrowd * kSceneCrowd && ground_axes(right, back)) {
         const auto& peers = online::peers();
         int slot = static_cast<int>(std::count_if(peers.begin(), peers.end(), [&](const presence::Peer& other) { return other.id < peer.id; }));
@@ -945,7 +975,10 @@ void step(Cpu& c, bool active, uint32_t frame) {
     peers.erase(std::remove_if(peers.begin(), peers.end(), [&](const presence::Peer& peer) { return peer.zone == 0 || peer.zone != zone || peer.pose.character >= kHeroSpecies.size() || (!g_scene_shown && peer.position == std::array<float, 3>{}); }), peers.end());
     if (g_scene_shown && !peers.empty()) {
         peers = scene_players(std::move(peers));
+    } else {
+        g_scene_order.clear();
     }
+    show_scene_pikachu(c);
     for (auto puppet = g_puppets.begin(); puppet != g_puppets.end();) {
         auto peer = std::find_if(peers.begin(), peers.end(), [&](const presence::Peer& entry) { return entry.id == puppet->peer; });
         bool stale = !alive(*puppet);
@@ -1171,12 +1204,30 @@ void puppets_scene_change(Cpu& c) {
     c.ctr = saved.ctr;
 }
 
-void puppets_scene_motion(uint32_t accessor, uint32_t name) {
+void puppets_scene_motion(Cpu& c, uint32_t accessor, uint32_t name) {
     if (name == 0 || rd8(name) != 'C' || rd8(name + 1) != 'h') {
         return;
     }
-    if (guest_text(name, 64).find("PokePos") != std::string::npos) {
+    std::string text = guest_text(name, 64);
+    if (text.find("PokePos") != std::string::npos) {
         g_places_accessor = accessor;
+    } else if (text.find(kSceneHero) != std::string::npos) {
+        g_scene_pikachu = accessor;
+        g_scene_pikachu_table = rd32(accessor);
+        if (!online::running() || (g_places_accessor == 0 && g_places_model == 0)) {
+            return;
+        }
+        std::string own_name;
+        uint32_t own_hero = 0;
+        uint32_t zone = 0;
+        online::own_state(own_name, own_hero, zone);
+        std::vector<presence::Peer> peers = online::peers();
+        g_pikachu_replaced = own_hero != 0 && std::none_of(peers.begin(), peers.end(), [&](const presence::Peer& peer) { return peer.zone == zone && peer.pose.character == 0; });
+        Cpu saved = c;
+        c.r[1] -= kFrameSize;
+        wr32(c.r[1], saved.r[1]);
+        show_scene_pikachu(c, true);
+        c = saved;
     }
 }
 
@@ -1219,6 +1270,7 @@ void puppets_frame(Cpu& c, bool park, bool active) {
         g_starting_shots.clear();
         g_places_accessor = 0;
         g_places_model = 0;
+        g_scene_pikachu = 0;
         g_scene_shown = false;
         g_zone = 0;
         return;

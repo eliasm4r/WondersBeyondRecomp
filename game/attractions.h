@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <vector>
 
 #include "wp/cpu.h"
 #include "wp/hle.h"
@@ -32,6 +33,11 @@ bool coop_going_to_park();
 void layout_draw(Cpu& c, HleFunction original);
 void music_play(Cpu& c, HleFunction original);
 bool coop_waiting();
+void coop_step_talk(uint32_t id);
+void show_players(const std::vector<uint32_t>& away);
+void show_waiting(const std::vector<uint32_t>& away);
+void clear_waiting();
+void find_portraits();
 bool coop_in_scene();
 bool coop_skip_ready(bool wanted, bool skipping);
 void coop_dialogue_label(const std::string& label);

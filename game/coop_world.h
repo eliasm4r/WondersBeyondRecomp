@@ -16,5 +16,6 @@ void apply_shared_win(const presence::Event& event);
 bool hits_pokemon(Cpu& c);
 void coop_world_frame(Cpu& c, bool park);
 uint32_t coop_place(uint32_t id);
+bool hits_waiting();
 
 }

@@ -305,13 +305,11 @@ void publish_player() {
             if (!puppets_position(peer.id, at) && at == std::array<float, 3>{}) {
                 continue;
             }
-            static const char* const kWaitingTags[] = {nullptr, "online.tag.exit", "online.tag.scene", "online.tag.attraction", "online.tag.challenge"};
-            std::string label = peer.name;
-            if (peer.pose.waiting < std::size(kWaitingTags) && kWaitingTags[peer.pose.waiting]) {
-                label += std::string(" (") + ui::label(kWaitingTags[peer.pose.waiting]) + ")";
-            }
-            markers.push_back({{at[0], at[1] + kMarkerHeight, at[2]}, label, online::player_color(peer.id)});
+            markers.push_back({{at[0], at[1] + kMarkerHeight, at[2]}, peer.name, online::player_color(peer.id), peer.pose.holds});
         }
+    }
+    if (online::holds()) {
+        markers.push_back({{g_controlled_position[0], g_controlled_position[1] + kMarkerHeight, g_controlled_position[2]}, "", 0, true});
     }
     ghosts::View view;
     for (uint32_t i = 0; i < view.size(); i++) {
@@ -942,7 +940,7 @@ void player_move(Cpu& c, HleFunction original) {
 }
 
 void motion_start(Cpu& c, HleFunction original) {
-    puppets_scene_motion(c.r[4], c.r[6]);
+    puppets_scene_motion(c, c.r[4], c.r[6]);
     swim_like_oshawott(c);
     if (c.r[8] == kWholeBody && puppets_blocks_motion(c.r[4])) {
         c.r[8] = 0;
