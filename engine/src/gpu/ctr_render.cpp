@@ -389,6 +389,8 @@ void video_combiners() {
 
 void translate_tev(const bool present[3]) {
     flush_pending();
+    constexpr uint32_t kKeepColor = 0x08FFF0;
+    constexpr uint32_t kKeepAlpha = 0x08FF80;
     static constexpr uint32_t kFractions[8] = {255, 223, 191, 159, 128, 96, 64, 32};
     static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS};
     const uint32_t* bp = bp_registers();
@@ -437,7 +439,8 @@ void translate_tev(const bool present[3]) {
         Kind tex = Kind::One;
         if (order & 0x40) {
             int map = static_cast<int>(order & 7);
-            for (int u = 0; u < 3; u++) {
+            bool held = false;
+            for (int u = 0; u < 3 && !held; u++) {
                 if (translation.units[u] < 0) {
                     translation.units[u] = map;
                     translation.coords[u] = (order >> 3) & 7;
@@ -446,8 +449,12 @@ void translate_tev(const bool present[3]) {
                     if (present[u]) {
                         tex = u == 0 ? Kind::Texture0 : u == 1 ? Kind::Texture1 : Kind::Texture2;
                     }
-                    break;
+                    held = true;
                 }
+            }
+            if (!held) {
+                ce = kKeepColor;
+                ae = kKeepAlpha;
             }
         }
         uint32_t chan = (order >> 7) & 7;
