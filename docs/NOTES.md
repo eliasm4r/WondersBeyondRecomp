@@ -1912,3 +1912,8 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 - Frames restart (with a wait for the GPU) once 12 GX queue units are used; 16 froze the title and 26 hung on boot.
 - With the graphics thread freed, the game thread is the limit: about 29 game steps a second at about 26 ms each, 35 ms of render traversal per drawn frame, and 2.6 ms of CRI sound server at 60 Hz.
 - No gain: fast MEM1 accessors for r1, r2 and r13, and running the sound server at 30 Hz.
+- The 3DS needs the code made with `recomp.py --locals` (`WP_DOL_CODE`): registers live in local variables, and MEM2 follows MEM1 so a guest address becomes a host address with one addition.
+- Display lists that do not change are decoded once into a 20 MB linear pool and drawn in one call; `model.v.pica` applies their joints and lights. Content is checked every 8 to 16 frames. Colors of channels that are off are ignored: they keep the value of the previous model.
+- `DrawModelShape` (0x80261F40, the NW4R material and shape loader) skips a rigid shape outside the view. The box comes from the graphics thread (`gx::shape_box`), expires after 80 frames and is ignored one frame in 32, so a list whose memory is reused comes back by itself. When a skipped call would have loaded the material, the next call loses its "same material" flag.
+- `GlowDraw` (0x8006CCD0, 19 screen copies a frame) is skipped.
+- Queued commands are limited to 4 MB, and each buffer reserves the size of the previous one, not its capacity: hundreds of small messages with 40 KB buffers filled the heap.

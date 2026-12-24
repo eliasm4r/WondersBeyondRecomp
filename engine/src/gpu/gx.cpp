@@ -61,7 +61,11 @@ namespace wp::gx {
 namespace {
 
 constexpr size_t kFlushThreshold = 1u << 20;
+#ifdef __3DS__
+constexpr size_t kMaxQueuedBytes = size_t{4} << 20;
+#else
 constexpr size_t kMaxQueuedBytes = size_t{64} << 20;
+#endif
 std::atomic<size_t> g_queued_bytes{0};
 std::atomic<bool> g_screen_hidden{false};
 std::atomic<bool> g_drawing_skipped{false};
@@ -1750,8 +1754,37 @@ bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertice
     return true;
 }
 
+#ifdef __3DS__
+constexpr uint32_t kMeshVariants = 2;
+constexpr size_t kKeptLists = 4096;
+constexpr uint32_t kBoneRows = 30;
+
+struct MeshBox {
+    uint32_t matrix;
+    float low[3];
+    float high[3];
+};
+
+struct Mesh {
+    uint64_t state = 0;
+    uint64_t checked = 0;
+    bool boxed = false;
+    bool bones_fit = false;
+    int32_t texture_offset[kTexCoordCount] = {};
+    std::vector<MeshBox> boxes;
+    uint32_t next = 0;
+    uint64_t config[kMeshVariants] = {};
+    render::RawMesh raw[kMeshVariants];
+};
+
+std::unordered_map<const KeptList*, Mesh> g_meshes;
+#endif
+
 void forget_kept() {
     g_kept.clear();
+#ifdef __3DS__
+    g_meshes.clear();
+#endif
     g_kept_held = 0;
     render::reset_kept();
 }
@@ -2258,30 +2291,7 @@ bool raw_draw(const DrawJob& job) {
 }
 
 constexpr uint64_t kMeshCheckFrames = 8;
-constexpr uint32_t kMeshVariants = 2;
-constexpr uint32_t kBoneRows = 30;
-
-struct MeshBox {
-    uint32_t matrix;
-    float low[3];
-    float high[3];
-};
-
-struct Mesh {
-    uint64_t state = 0;
-    uint64_t checked = 0;
-    bool boxed = false;
-    bool bones_fit = false;
-    int32_t texture_offset[kTexCoordCount] = {};
-    std::vector<MeshBox> boxes;
-    uint32_t next = 0;
-    uint64_t config[kMeshVariants] = {};
-    render::RawMesh raw[kMeshVariants];
-};
-
 constexpr int32_t kMixedOffset = 1000;
-
-std::unordered_map<const KeptList*, Mesh> g_meshes;
 
 void measure_mesh(Mesh& mesh, uint32_t count) {
     mesh.boxes.clear();
@@ -2531,6 +2541,9 @@ bool draw_mesh(uint32_t count) {
         vertices += job.count;
         indices += index_count(job);
     }
+    if (g_kept.size() > kKeptLists) {
+        forget_kept();
+    }
     KeptList* list = vertices <= 0xFFFF ? find_kept(0, count, vertices, indices) : nullptr;
     if (!list) {
         return false;
@@ -2619,8 +2632,7 @@ bool draw_mesh(uint32_t count) {
         mesh.config[mesh.next] = config;
         mesh.next = (mesh.next + 1) % kMeshVariants;
         if (!render::mesh_store(*raw, vertices, indices, inputs, model)) {
-            raw->generation = 0;
-            render::reset_kept();
+            forget_kept();
             return false;
         }
         uint8_t* out = raw->vertices;
@@ -3065,7 +3077,7 @@ size_t parse(const uint8_t* data, size_t size, bool list);
 
 #ifdef __3DS__
 constexpr uint64_t kListCheckFrames = 8;
-constexpr size_t kKnownListLimit = 8192;
+constexpr size_t kKnownListLimit = 4096;
 
 struct KnownList {
     uint64_t state = 0;
@@ -3753,7 +3765,7 @@ void process() {
     }
     GpuItem item;
     item.bytes.swap(g_fifo);
-    g_fifo.reserve(item.bytes.capacity());
+    g_fifo.reserve(item.bytes.size());
     enqueue(std::move(item));
 }
 
