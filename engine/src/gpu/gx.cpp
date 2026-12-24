@@ -3368,7 +3368,75 @@ void mark_right_anchor(bool on) {
     push(on ? 1 : 0, 4);
 }
 
+#ifdef __3DS__
+namespace {
+
+uint8_t g_staged[2048];
+size_t g_staged_bytes = 0;
+bool g_plain_pipe = false;
+bool g_token_next = false;
+
+void take_staged() {
+    if (g_staged_bytes == 0) {
+        return;
+    }
+    g_fifo.insert(g_fifo.end(), g_staged, g_staged + g_staged_bytes);
+    g_staged_bytes = 0;
+}
+
+bool plain_pipe() {
+    uint32_t pi_base = register32(kPiFifoBase) & kFifoPhysicalMask;
+    uint32_t cp_base = cp_register(kCpFifoBaseLow) & kFifoPhysicalMask;
+    return (cp_base == 0 || pi_base == cp_base) && !linked_mode();
+}
+
+template <typename T> void stage(T value, T stored) {
+    if (!g_plain_pipe) {
+        g_plain_pipe = plain_pipe();
+        if (!g_plain_pipe) {
+            push(value, sizeof value);
+            return;
+        }
+    }
+    std::memcpy(g_staged + g_staged_bytes, &stored, sizeof stored);
+    g_staged_bytes += sizeof stored;
+    if (g_staged_bytes > sizeof g_staged - sizeof(uint32_t)) {
+        take_staged();
+        if (g_fifo.size() >= kFlushThreshold) {
+            process();
+        }
+    }
+}
+
+}
+
+void push8(uint8_t value) {
+    g_token_next = value == 0x61;
+    stage(value, value);
+}
+
+void push16(uint16_t value) {
+    g_token_next = false;
+    stage(value, __builtin_bswap16(value));
+}
+
+void push32(uint32_t value) {
+    if (g_token_next && (value >> 24) == kBpTokenInterrupt) {
+        g_token_sent = value & 0xFFFF;
+    }
+    g_token_next = false;
+    stage(value, __builtin_bswap32(value));
+}
+
+void pipe_changed() {
+    g_plain_pipe = false;
+}
+#endif
+
 void push(uint64_t value, unsigned bytes) {
+#ifdef __3DS__
+    take_staged();
+#endif
     uint64_t swapped = __builtin_bswap64(value << (8 * (8 - bytes)));
     const uint8_t* data = reinterpret_cast<const uint8_t*>(&swapped);
     if (record_display_list(data, bytes)) {
@@ -3755,6 +3823,9 @@ void process() {
         g_cpu_clock = current_thread_clock();
         g_cpu_clock_known = true;
     }
+#ifdef __3DS__
+    take_staged();
+#endif
     if (g_fifo.empty()) {
         return;
     }

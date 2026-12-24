@@ -86,7 +86,7 @@ class EmitterTests(unittest.TestCase):
     def test_load_and_store_update(self):
         self.assertEqual(
             lift(d_form(37, 1, 1, -32)),
-            ["ea = c.r[1] + 0xffffffe0u;", "wp::wr32(ea, c.r[1]);", "c.r[1] = ea;"],
+            ["ea = c.r[1] + 0xffffffe0u;", "wp::ram_wr32(ea, c.r[1]);", "c.r[1] = ea;"],
         )
         self.assertEqual(lift(d_form(32, 5, 0, 0x10)), ["ea = 0x10u;", "c.r[5] = wp::rd32(ea);"])
 

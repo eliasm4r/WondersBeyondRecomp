@@ -1,5 +1,6 @@
 #include "wp/fast_clock.h"
 #include "wp/cpu.h"
+#include "wp/gx.h"
 #include "wp/profile.h"
 
 #ifndef WP_TRACE
@@ -420,6 +421,12 @@ uint8_t rd8_outside(uint32_t address) {
 }
 
 void wr8_outside(uint32_t address, uint8_t value) {
+#ifdef WP_3DS
+    if (address == kFifoAddress) {
+        gx::push8(value);
+        return;
+    }
+#endif
     wp::wr8(address, value);
 }
 
@@ -428,6 +435,12 @@ uint16_t rd16_outside(uint32_t address) {
 }
 
 void wr16_outside(uint32_t address, uint16_t value) {
+#ifdef WP_3DS
+    if (address == kFifoAddress) {
+        gx::push16(value);
+        return;
+    }
+#endif
     wp::wr16(address, value);
 }
 
@@ -436,6 +449,12 @@ uint32_t rd32_outside(uint32_t address) {
 }
 
 void wr32_outside(uint32_t address, uint32_t value) {
+#ifdef WP_3DS
+    if (address == kFifoAddress) {
+        gx::push32(value);
+        return;
+    }
+#endif
     wp::wr32(address, value);
 }
 

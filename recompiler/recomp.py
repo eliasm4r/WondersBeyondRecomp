@@ -45,6 +45,9 @@ def load_replacements(symbols_path, replacements_path):
     return {addresses[name]: name for name in names}
 
 
+NATIVE = "native:"
+
+
 def load_hooks(path):
     if not Path(path).exists():
         return {}
@@ -78,6 +81,18 @@ def hooked_name(address):
 
 
 def render_hook(start, name):
+    if name.startswith(NATIVE):
+        function = f"wp::native::{name[len(NATIVE):]}"
+        return [
+            f"void {hooked_name(start)}(wp::Cpu& c);",
+            f"namespace wp::native {{ void {name[len(NATIVE):]}(wp::Cpu& c, wp::HleFunction original); }}",
+            "",
+            f"void {function_name(start)}(wp::Cpu& c) {{",
+            f"    WP_ENTER({u32(start)});",
+            f"    {function}(c, {hooked_name(start)});",
+            "}",
+            "",
+        ]
     return [
         f"void {hooked_name(start)}(wp::Cpu& c);",
         "",
@@ -250,6 +265,7 @@ def main():
     parser.add_argument("--module-targets", default=str(current.module_targets))
     parser.add_argument("--replacements", default=str(current.analysis / "hle_functions.csv"))
     parser.add_argument("--hooks", default=str(current.analysis / "hook_functions.csv"))
+    parser.add_argument("--natives", default=str(current.analysis / "native_functions.csv"))
     parser.add_argument("--output", default=str(current.dol_code))
     parser.add_argument("--locals", action="store_true", help="keep registers in local variables and pass only the live ones between functions")
     args = parser.parse_args()
@@ -257,6 +273,8 @@ def main():
     dol = dol_module.load(args.dol)
     replacements = load_replacements(args.symbols, args.replacements)
     hooks = load_hooks(args.hooks)
+    if args.locals:
+        hooks.update({address: NATIVE + name for address, name in load_hooks(args.natives).items()})
     names = load_names([args.dolphin_symbols, args.symbols])
     save_context = next((address for address, name in names.items() if name == "OSSaveContext"), None)
     set_jump = next((address for address, name in names.items() if name == "setjmp"), None)

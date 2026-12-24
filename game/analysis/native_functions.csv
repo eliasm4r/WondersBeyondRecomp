@@ -1,0 +1,12 @@
+address,name
+0x802a2300,copy_matrix
+0x8027d990,copy_matrix44
+0x8027d3a0,copy_matrix33
+0x802a2340,multiply_matrix
+0x802a2410,multiply_matrices
+0x8027d640,move_matrix
+0x8027d5e0,scale_matrix
+0x8027d6f0,rotate_matrix
+0x80255d20,normal_matrix33
+0x80255e10,normal_matrix34
+0x802b95d0,reverb

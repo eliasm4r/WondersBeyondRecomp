@@ -8,6 +8,12 @@
 namespace wp::gx {
 
 void push(uint64_t value, unsigned bytes);
+#ifdef __3DS__
+void push8(uint8_t value);
+void push16(uint16_t value);
+void push32(uint32_t value);
+void pipe_changed();
+#endif
 void mark_right_anchor(bool on);
 void process();
 void profile_current_thread(const char* path);

@@ -736,6 +736,13 @@ void update_prompts() {
     if (g_fonts.empty() && g_pictures.empty()) {
         return;
     }
+#ifdef WP_3DS
+    constexpr uint32_t kCheckEvery = 30;
+    static uint32_t calls = 0;
+    if (!g_drawn.empty() && ++calls % kCheckEvery != 0) {
+        return;
+    }
+#endif
     g_fonts.erase(std::remove_if(g_fonts.begin(), g_fonts.end(), [](const Font& font) { return !still_loaded(font); }), g_fonts.end());
     g_pictures.erase(std::remove_if(g_pictures.begin(), g_pictures.end(), [](const Picture& picture) { return !picture_here(picture); }), g_pictures.end());
     std::array<Prompt, kButtons> prompts;
