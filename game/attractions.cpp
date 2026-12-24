@@ -1491,7 +1491,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         call(c, kEndScene);
     }
     static auto next_join = std::chrono::steady_clock::now();
-    if (park && !g_exit_held && !g_in_story && !g_called_to_stay && !coop_talking() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
+    if (park && !g_exit_held && !g_in_story && !g_called_to_stay && !coop_talking() && !step_waiting() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
         next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         if (uint32_t zone = coop_zone_to_join(c)) {
             log::write("online", "going to zone %04u where the other players are", zone);

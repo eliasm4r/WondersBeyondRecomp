@@ -33,6 +33,8 @@ constexpr uint32_t kFrame = 0x100;
 constexpr uint32_t kTogether = 1;
 constexpr float kNear = 25.0f;
 constexpr int kPatience = 600;
+constexpr int kHitsFirst = 300;
+constexpr int kSameStart = 45;
 constexpr int kSharedSteps = 180;
 constexpr int kAskAgain = 10;
 constexpr int kStepSettles = 5;
@@ -40,6 +42,7 @@ constexpr uint32_t kAnyEntry = 0xffffffffu;
 
 struct Pending {
     presence::Event event;
+    uint32_t zone = 0;
     int left = 0;
 };
 std::vector<Pending> g_pending;
@@ -152,10 +155,6 @@ void ask_again(Cpu& c, uint32_t manager) {
     if (!g_asked.on) {
         return;
     }
-    if (disc::current_field() != g_asked.zone) {
-        stop_asking();
-        return;
-    }
     if (!g_asked.placed) {
         g_asked.placed = true;
         g_asked.place = hero_position();
@@ -181,16 +180,17 @@ void ask_again(Cpu& c, uint32_t manager) {
 
 bool start_pending(Cpu& c, uint32_t manager, const presence::Event& event) {
     uint32_t entry = entry_of(manager, event.a, event.b);
-    if (entry == 0 || hash_of(text_at(rd32(entry))) != event.id) {
+    std::string name = entry != 0 ? text_at(rd32(entry)) : std::string();
+    if (hash_of(name) != event.id || !shared_step(event.a, name)) {
         log::write("online", "a player started step %u/%u, which is not here", event.a, event.b);
         return true;
     }
     g_repeating = true;
-    bool started = dispatch(c, manager, event.a, event.c, event.b);
+    bool started = dispatch(c, manager, event.a, rd32(entry + kEntryTarget), event.b);
     g_repeating = false;
     if (started) {
         note_started(event.id);
-        log::write("online", "step %s starts with the other players", text_at(rd32(entry)).c_str());
+        log::write("online", "step %s starts with the other players", name.c_str());
     }
     return started;
 }
@@ -199,6 +199,10 @@ bool start_pending(Cpu& c, uint32_t manager, const presence::Event& event) {
 
 bool step_running() {
     return g_running;
+}
+
+bool step_waiting() {
+    return !g_pending.empty();
 }
 
 bool script_running(Cpu& c) {
@@ -247,10 +251,11 @@ void step_start(Cpu& c, HleFunction original) {
 }
 
 void apply_shared_step(const presence::Event& event) {
-    if (event.id == g_last_step && (g_running || g_since_shared < kSharedSteps)) {
+    bool waiting = std::any_of(g_pending.begin(), g_pending.end(), [&](const Pending& pending) { return pending.event.id == event.id; });
+    if (waiting || (event.id == g_last_step && (g_running || g_since_shared < kSameStart))) {
         return;
     }
-    g_pending.push_back({event, kPatience});
+    g_pending.push_back({event, disc::current_field(), kPatience});
 }
 
 void coop_steps_frame(Cpu& c, bool park) {
@@ -262,6 +267,10 @@ void coop_steps_frame(Cpu& c, bool park) {
         return;
     }
     find_portraits();
+    if (disc::current_field() != g_asked.zone) {
+        stop_asking();
+    }
+    g_pending.erase(std::remove_if(g_pending.begin(), g_pending.end(), [](const Pending& pending) { return pending.zone != disc::current_field(); }), g_pending.end());
     uint32_t manager = rd32(c.r[13] + kManager);
     if (!park || manager < 0x80000000u) {
         return;
@@ -271,10 +280,24 @@ void coop_steps_frame(Cpu& c, bool park) {
         log::write("online", "the shared step is over");
     }
     ask_again(c, manager);
+    if (coop_alone()) {
+        g_pending.erase(std::remove_if(g_pending.begin(), g_pending.end(), [&](const Pending& pending) {
+            uint32_t entry = entry_of(manager, pending.event.a, pending.event.b);
+            return entry == 0 || text_at(rd32(entry)).compare(0, 2, "Tk") == 0;
+        }), g_pending.end());
+    }
     for (auto pending = g_pending.begin(); pending != g_pending.end();) {
+        bool busy = rd32(manager + kRunningCount) != 0 || coop_alone();
+        if (busy) {
+            break;
+        }
         uint32_t entry = entry_of(manager, pending->event.a, pending->event.b);
-        bool free = !hits_waiting() && rd32(manager + kRunningCount) == 0 && (entry == 0 || in_chapter(c, entry));
-        bool done = --pending->left < 0 || (free && start_pending(c, manager, pending->event));
+        bool hits = hits_waiting() && pending->left > kPatience - kHitsFirst;
+        bool done = !hits && (entry == 0 || in_chapter(c, entry)) && start_pending(c, manager, pending->event);
+        if (!done && --pending->left < 0) {
+            log::write("online", "step %u/%u of another player never started here", pending->event.a, pending->event.b);
+            done = true;
+        }
         pending = done ? g_pending.erase(pending) : pending + 1;
     }
 }

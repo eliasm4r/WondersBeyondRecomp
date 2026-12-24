@@ -89,6 +89,10 @@ void coop_frame(Cpu& c, bool share) {
             continue;
         }
         save.resize(kSaveDataSize);
+        if (!plausible_save(save.data())) {
+            log::write("online", "story progress with an impossible chapter %u is ignored", save_chapter(save.data()));
+            continue;
+        }
         auto kept = std::find_if(g_received.begin(), g_received.end(), [&](const auto& entry) { return entry.first == id; });
         if (kept == g_received.end() || save_chapter(kept->second.data()) != save_chapter(save.data())) {
             log::write("online", "story progress received from a player (chapter %u)", save_chapter(save.data()));

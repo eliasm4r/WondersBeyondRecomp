@@ -386,6 +386,17 @@ struct Link::Impl {
         sendto(socket, reinterpret_cast<const char*>(data), static_cast<int>(length), 0, reinterpret_cast<const sockaddr*>(&to), address_size(to));
     }
 
+    void broadcast(const uint8_t* data, size_t length, uint32_t except, bool relayed) const {
+        for (const Client& client : clients) {
+            bool through_relay = client.address.ss_family == AF_UNSPEC;
+            if (client.id == except || (through_relay && relayed)) {
+                continue;
+            }
+            relayed = relayed || through_relay;
+            transmit(data, length, client.address);
+        }
+    }
+
     void prepare(const std::string& text) {
         std::random_device random;
         do {
@@ -448,9 +459,7 @@ void Link::goodbye() {
     put32(packet, kGoodbye);
     put32(packet + 4, m_impl->id);
     if (m_impl->hosting) {
-        for (const Client& client : m_impl->clients) {
-            m_impl->transmit(packet, sizeof packet, client.address);
-        }
+        m_impl->broadcast(packet, sizeof packet, 0, false);
     } else if (m_impl->has_server) {
         m_impl->transmit(packet, sizeof packet, m_impl->server);
     }
@@ -815,9 +824,7 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     }
     std::memcpy(packet + kNameAt, m_impl->name, kNameBytes);
     if (m_impl->hosting) {
-        for (const Client& client : m_impl->clients) {
-            m_impl->transmit(packet, length, client.address);
-        }
+        m_impl->broadcast(packet, length, 0, false);
     } else if (m_impl->has_server) {
         m_impl->transmit(packet, length, m_impl->server);
     }
@@ -874,11 +881,7 @@ void Link::accept(const uint8_t* data, size_t size, const void* source, bool rel
                 return;
             }
             m_impl->clients.erase(client);
-            for (const Client& other : m_impl->clients) {
-                if (!(relayed && other.address.ss_family == AF_UNSPEC)) {
-                    m_impl->transmit(data, size, other.address);
-                }
-            }
+            m_impl->broadcast(data, size, leaving, relayed);
         } else if (!m_impl->has_server || !same_address(m_impl->server, from)) {
             return;
         }
@@ -947,11 +950,7 @@ void Link::accept(const uint8_t* data, size_t size, const void* source, bool rel
         return;
     }
     if (m_impl->hosting) {
-        for (const Client& client : m_impl->clients) {
-            if (client.id != incoming.id && !(relayed && client.address.ss_family == AF_UNSPEC)) {
-                m_impl->transmit(data, size, client.address);
-            }
-        }
+        m_impl->broadcast(data, size, incoming.id, relayed);
     }
     incoming.seen = now;
     incoming.ping_ms = peer != m_peers.end() ? peer->ping_ms : -1;

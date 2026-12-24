@@ -71,6 +71,7 @@ constexpr float kPlaceSide = 2.2f;
 constexpr float kPlaceBack = 2.4f;
 constexpr float kPlaceStep = 0.07f;
 constexpr float kPlaceHeight = 1.5f;
+constexpr float kPlaceJump = 12.0f;
 
 struct Table {
     uint32_t index;
@@ -378,6 +379,9 @@ void place_frame(Cpu& c, bool park) {
     float ahead_x = std::sin(seat.heading / 57.29578f);
     float ahead_z = std::cos(seat.heading / 57.29578f);
     std::array<float, 2> goal = {seat.place[0] - ahead_z * side - ahead_x * back, seat.place[2] + ahead_x * side - ahead_z * back};
+    if (std::hypot(goal[0] - origin[0], goal[1] - origin[2]) > kPlaceJump) {
+        share = 1.0f;
+    }
     std::array<float, 3> spot = {origin[0] + (goal[0] - origin[0]) * share, now[1], origin[2] + (goal[1] - origin[2]) * share};
     if (std::fabs(now[1] - seat.place[1]) > kPlaceHeight) {
         spot[1] = seat.place[1];
@@ -471,7 +475,8 @@ void hit_taken(Cpu& c, HleFunction original) {
 }
 
 void apply_shared_hit(Cpu& c, const presence::Event& event) {
-    if (controlled_accessor() == 0 || puppets_number(event.id)) {
+    bool breakable = std::any_of(std::begin(kBreakable), std::end(kBreakable), [&](const Table& table) { return table.index == event.id >> 28; });
+    if (controlled_accessor() == 0 || !breakable || puppets_number(event.id)) {
         return;
     }
     Call guest(c);
@@ -497,6 +502,7 @@ void hit_step(Cpu& c, HleFunction original) {
         g_hits.erase(hit);
         Call guest(c);
         uint32_t own = guest.run(kNumberOf, hero);
+        uint32_t effect = puppets_effect_loaded(c, event.b) ? event.b : kNobody;
         uint32_t frame = c.r[1];
         wr32(frame + 0x8, kNobody);
         wr32(frame + 0xc, event.d);
@@ -508,7 +514,7 @@ void hit_step(Cpu& c, HleFunction original) {
         c.r[6] = frame + 0x40;
         c.r[7] = frame + 0x50;
         c.r[8] = 0;
-        c.r[9] = event.b;
+        c.r[9] = effect;
         c.r[10] = event.c;
         c.f[1] = event.f1;
         g_repeating_hit = true;

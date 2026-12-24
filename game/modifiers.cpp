@@ -132,6 +132,7 @@ constexpr uint32_t kShotAge = 0x20;
 constexpr uint32_t kShotEffectAge = 4;
 constexpr uint32_t kSoundOwner = 0x8;
 constexpr int kEventFrames = 20;
+constexpr int kStoryEventFrames = 150;
 uint32_t g_sound_module = 0;
 uint32_t g_effect_module = 0;
 std::array<float, 3> g_controlled_position{};
@@ -272,7 +273,7 @@ std::array<float, 3> hero_position() {
 
 std::vector<presence::Event> fresh_events() {
     g_event_frame++;
-    g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return g_event_frame - recent.frame > kEventFrames; }), g_recent.end());
+    g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return g_event_frame - recent.frame > (recent.event.kind == kSharedStep || recent.event.kind == kSharedWin ? kStoryEventFrames : kEventFrames); }), g_recent.end());
     std::vector<presence::Event> events;
     for (const RecentEvent& recent : g_recent) {
         events.push_back(recent.event);

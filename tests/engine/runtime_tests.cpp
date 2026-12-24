@@ -565,6 +565,32 @@ void test_text_entry() {
     CHECK(entry::take(out) == entry::Result::Done && out == "WBK7MQ2X");
 }
 
+void test_presence_relay() {
+    using wp::presence::Link;
+    Link host;
+    CHECK(host.open_room(true, 0, "Host"));
+    int sent = 0;
+    std::vector<std::vector<uint8_t>> packets;
+    host.use_relay([&](const uint8_t*, size_t) { sent++; });
+    std::vector<std::unique_ptr<Link>> guests;
+    for (const char* name : {"One", "Two", "Three"}) {
+        guests.push_back(std::make_unique<Link>());
+        CHECK(guests.back()->open_room(false, 0, name));
+        guests.back()->use_relay([&](const uint8_t* data, size_t size) { packets.emplace_back(data, data + size); });
+        guests.back()->send({1.0f, 0.0f, 0.0f});
+    }
+    for (const auto& packet : packets) {
+        host.relay_packet(packet.data(), packet.size());
+    }
+    CHECK(host.peers().size() == 3);
+    sent = 0;
+    host.send({2.0f, 0.0f, 0.0f});
+    CHECK(sent == 1);
+    sent = 0;
+    host.goodbye();
+    CHECK(sent == 1);
+}
+
 void test_presence_rejoin() {
     using wp::presence::Link;
     Link host;
@@ -732,6 +758,9 @@ void test_coop_rules() {
     CHECK(wp::game::merge_progress(mine.data(), behind.data()));
     CHECK(mine[0x28 + 8 * 5 + 1] == 100 && mine[0x10c0] == 0x80 && mine[0x1071 + 2 * 4 + 1] == 1);
     CHECK(mine[0x700] == 0 && wp::game::save_chapter(mine.data()) == 0x0c00);
+    CHECK(wp::game::plausible_save(mine.data()));
+    std::vector<uint8_t> absurd(0x14c0, 0xff);
+    CHECK(!wp::game::plausible_save(absurd.data()));
     std::vector<uint8_t> same = mine;
     CHECK(!wp::game::won_beyond(mine.data(), same.data()));
     same[0x28 + 8 * 9 + 1] = 99;
@@ -3759,6 +3788,7 @@ int main() {
     test_coop_rules();
     test_chat();
     test_text_entry();
+    test_presence_relay();
     test_presence_rejoin();
     test_presence_session();
     test_discord_invite();

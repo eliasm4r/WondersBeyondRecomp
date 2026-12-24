@@ -17,6 +17,7 @@ constexpr uint32_t kQuills = 0x10c0;
 constexpr uint32_t kQuillBytes = 8;
 constexpr uint32_t kHeroes = 0x14a8;
 constexpr uint16_t kFriendPoints = 100;
+constexpr uint16_t kLastChapter = 10999;
 
 uint16_t be16(const uint8_t* p) {
     return static_cast<uint16_t>(p[0] << 8 | p[1]);
@@ -77,6 +78,10 @@ size_t event_to_drop(const std::vector<presence::Event>& events) {
 
 uint16_t save_chapter(const uint8_t* save) {
     return be16(save);
+}
+
+bool plausible_save(const uint8_t* save) {
+    return save_chapter(save) <= kLastChapter;
 }
 
 bool won_beyond(const uint8_t* mine, const uint8_t* theirs) {

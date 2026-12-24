@@ -15,6 +15,7 @@ void apply_shared_step(const presence::Event& event);
 void coop_steps_frame(Cpu& c, bool park);
 bool step_just_shared();
 bool step_running();
+bool step_waiting();
 bool script_running(Cpu& c);
 
 }

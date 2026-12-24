@@ -1084,6 +1084,10 @@ bool puppets_number(uint32_t number) {
     return std::any_of(g_puppets.begin(), g_puppets.end(), [&](const Puppet& puppet) { return puppet.handle == number; });
 }
 
+bool puppets_effect_loaded(Cpu& c, uint32_t id) {
+    return effect_loaded(c, id);
+}
+
 bool puppets_shot_starting(uint32_t accessor) {
     return std::find(g_starting_shots.begin(), g_starting_shots.end(), accessor) != g_starting_shots.end() ||
            std::find(g_new_shots.begin(), g_new_shots.end(), accessor) != g_new_shots.end();
