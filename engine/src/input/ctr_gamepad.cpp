@@ -1,5 +1,6 @@
 #include "wp/gamepad.h"
 
+#include "wp/attraction.h"
 #include "wp/input.h"
 #include "wp/padmap.h"
 
@@ -15,6 +16,10 @@ namespace wp::gamepad {
 namespace {
 
 constexpr float kThreshold = 0.35f;
+constexpr float kAimDeadZone = 0.15f;
+constexpr float kAimSpeed = 1.6f;
+constexpr float kAimLimit = 0.98f;
+constexpr u64 kTouchShotDelay = SYSCLOCK_ARM11 / 12;
 constexpr char kSeparators[] = " ,;\t\r\n";
 
 bool g_started = false;
@@ -102,6 +107,48 @@ padmap::Pressed physical_state() {
 
 }
 
+namespace {
+
+void aim(State& state) {
+    static bool aiming = false;
+    static float x = 0.0f;
+    static float y = 0.0f;
+    static u64 last = 0;
+    static u64 touched = 0;
+    const u64 now = svcGetSystemTick();
+    const float dt = std::min(static_cast<float>(now - last) / SYSCLOCK_ARM11, 0.1f);
+    last = now;
+    if (attraction::mode() != attraction::Mode::Aim) {
+        aiming = false;
+        return;
+    }
+    if (!aiming) {
+        aiming = true;
+        x = y = 0.0f;
+    }
+    if (g_held & KEY_TOUCH) {
+        touchPosition touch;
+        hidTouchRead(&touch);
+        x = touch.px / 160.0f - 1.0f;
+        y = touch.py / 120.0f - 1.0f;
+        touched = touched ? touched : now;
+        state.buttons |= now - touched > kTouchShotDelay ? input::kButtonA : 0;
+    } else {
+        touched = 0;
+        const float dpad_x = ((g_held & KEY_DRIGHT) ? 1.0f : 0.0f) - ((g_held & KEY_DLEFT) ? 1.0f : 0.0f);
+        const float dpad_y = ((g_held & KEY_DDOWN) ? 1.0f : 0.0f) - ((g_held & KEY_DUP) ? 1.0f : 0.0f);
+        x += (dpad_x + (std::fabs(g_left_x) > kAimDeadZone ? g_left_x : 0.0f)) * kAimSpeed * dt;
+        y += (dpad_y + (std::fabs(g_left_y) > kAimDeadZone ? g_left_y : 0.0f)) * kAimSpeed * dt;
+    }
+    x = std::clamp(x, -kAimLimit, kAimLimit);
+    y = std::clamp(y, -kAimLimit, kAimLimit);
+    state.pointer_valid = true;
+    state.pointer_x = x;
+    state.pointer_y = y;
+}
+
+}
+
 bool connected(uint32_t slot) {
     return slot == 0;
 }
@@ -127,6 +174,7 @@ State poll(uint32_t slot, bool sideways) {
     }
     state.stick_x = g_left_x;
     state.stick_y = g_left_y;
+    aim(state);
     return state;
 }
 

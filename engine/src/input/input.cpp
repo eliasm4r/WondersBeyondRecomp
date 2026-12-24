@@ -327,7 +327,13 @@ Sample device_sample(uint32_t channel) {
         std::fputc(10, stderr);
     }
 #ifdef WP_3DS
-    return gamepad_sample(channel, sideways_grip());
+    result = gamepad_sample(channel, sideways_grip());
+    if (attraction::mode() == attraction::Mode::Aim && (result.buttons & (kButtonTwo | kButtonB))) {
+        result.buttons = (result.buttons & ~(kButtonTwo | kButtonB)) | kButtonA;
+    } else if (attraction::mode() == attraction::Mode::Shake) {
+        result.buttons = (result.buttons & ~(kButtonA | kButtonTwo)) | ((result.buttons & kButtonTwo) ? kButtonA : 0);
+    }
+    return result;
 #endif
     if (channel != 0) {
         return gamepad_sample(channel, sideways_grip());
