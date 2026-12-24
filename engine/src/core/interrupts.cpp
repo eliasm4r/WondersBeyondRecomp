@@ -61,7 +61,11 @@ std::chrono::microseconds retrace_period() {
 }
 
 Clock::time_point g_next_retrace = Clock::now() + kPalPeriod;
+#ifdef WP_3DS
+constexpr std::chrono::microseconds kDeviceInterval(2000);
+#else
 constexpr std::chrono::microseconds kDeviceInterval(500);
+#endif
 Clock::time_point g_next_device_update{};
 bool g_in_interrupt = false;
 

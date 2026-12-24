@@ -172,14 +172,16 @@ void mix_voice(uint32_t block, int32_t* left, int32_t* right, AuxMix* aux) {
     int32_t aux_left[kAuxBuses] = {};
     int32_t aux_right[kAuxBuses] = {};
     int32_t aux_surround[kAuxBuses] = {};
-    int32_t sends = 0;
+    int buses = 0;
     for (int b = 0; b < kAuxBuses; b++) {
         if (g_aux_in[b]) {
             aux_left[b] = rd16(block + kMixAuxLeft + 8 * b);
             aux_right[b] = rd16(block + kMixAuxLeft + 8 * b + 4);
             aux_surround[b] = rd16(block + kMixAuxSurround + 4 * b);
         }
-        sends |= aux_left[b] | aux_right[b] | aux_surround[b];
+        if (aux_left[b] | aux_right[b] | aux_surround[b]) {
+            buses = b + 1;
+        }
     }
     bool filter = rd16(block + kFilterOn) != 0;
     int32_t filter_history = static_cast<int16_t>(rd16(block + kFilterHistory));
@@ -193,7 +195,7 @@ void mix_voice(uint32_t block, int32_t* left, int32_t* right, AuxMix* aux) {
         }
         left[i] += (s * volume_left) >> 15;
         right[i] += (s * volume_right) >> 15;
-        for (int b = 0; sends && b < kAuxBuses; b++) {
+        for (int b = 0; b < buses; b++) {
             aux[b].left[i] += (s * aux_left[b]) >> 15;
             aux[b].right[i] += (s * aux_right[b]) >> 15;
             aux[b].surround[i] += (s * aux_surround[b]) >> 15;

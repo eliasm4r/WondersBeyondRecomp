@@ -13,6 +13,8 @@ void push8(uint8_t value);
 void push16(uint16_t value);
 void push32(uint32_t value);
 void pipe_changed();
+void mark_frame();
+bool frames_finished();
 #endif
 void mark_right_anchor(bool on);
 void process();

@@ -1,10 +1,12 @@
 #include <algorithm>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
 
 #include "wp/cpu.h"
+#include "wp/gx.h"
 #include "wp/hle.h"
 #include "wp/locals.h"
 
@@ -102,17 +104,65 @@ bool normal_matrix(uint32_t from, float* out) {
     return true;
 }
 
-void advance(uint32_t index, uint32_t length) {
-    uint32_t next = local::rd32(index) + 1;
-    local::wr32(index, static_cast<int32_t>(next) < static_cast<int32_t>(local::rd32(length)) ? next : 0);
+void set_light_register(uint32_t index, uint32_t value) {
+    constexpr uint8_t kLoadLighting = 0x10;
+    local::wr8(kFifoAddress, kLoadLighting);
+    local::wr16(kFifoAddress, 0);
+    local::wr16(kFifoAddress, static_cast<uint16_t>(index));
+    local::wr32(kFifoAddress, value);
 }
 
-float delayed(uint32_t slot, float gain, float input, float& before) {
-    before = load(slot);
-    float stored = input + before * gain;
-    save(slot, stored);
-    return stored;
+uint32_t with_lights(uint32_t control, uint32_t lights, bool from_register) {
+    constexpr uint32_t kLightBits = 0x783C;
+    control &= ~(kLightBits | (from_register ? 2u : 0u));
+    return control | ((lights << 2) & 0x3C) | ((lights << 7) & 0x7800);
 }
+
+class Delay {
+public:
+    Delay() = default;
+
+    Delay(uint32_t samples, uint32_t index, uint32_t length)
+        : first_(reinterpret_cast<uint32_t*>(host(samples))), at_(first_ + local::rd32(index)), end_(first_ + local::rd32(length)) {}
+
+    float read() const {
+        return std::bit_cast<float>(__builtin_bswap32(*at_));
+    }
+
+    void write(float value) {
+        *at_ = __builtin_bswap32(std::bit_cast<uint32_t>(value));
+    }
+
+    void advance() {
+        if (++at_ >= end_) {
+            at_ = first_;
+        }
+    }
+
+    float feed(float input, float gain) {
+        float before = read();
+        write(input + before * gain);
+        advance();
+        return before;
+    }
+
+    float all_pass(float input, float gain) {
+        float before = read();
+        float stored = input + before * gain;
+        write(stored);
+        advance();
+        return before - stored * gain;
+    }
+
+    uint32_t index() const {
+        return static_cast<uint32_t>(at_ - first_);
+    }
+
+private:
+    uint32_t* first_ = nullptr;
+    uint32_t* at_ = nullptr;
+    uint32_t* end_ = nullptr;
+};
 
 }
 
@@ -215,63 +265,168 @@ void reverb(Cpu& c, HleFunction original) {
     const float cross = load(constants - 0x5228) * load(state + 0x12C);
     const float bias = load(constants - 0x5234);
     const float level = load(state + 0x140);
-    uint32_t channel[3];
-    for (int i = 0; i < 3; i++) {
-        channel[i] = local::rd32(c.r[3] + i * 4);
-    }
     const bool predelay = local::rd32(state + 0x3C) != 0;
-    for (int sample = 0; sample < kSamples; sample++) {
-        float out[3];
-        for (uint32_t side = 0; side < 3; side++) {
-            float input = static_cast<float>(static_cast<int32_t>(local::rd32(channel[side])));
-            uint32_t line = local::rd32(state + side * 4);
-            float early = tap_gain[0] * load(line + local::rd32(state + 0x0C) * 4) + tap_gain[1] * load(line + local::rd32(state + 0x10) * 4);
-            uint32_t newest = line + local::rd32(state + 0x14) * 4;
-            early = tap_gain[2] * load(newest) + early;
-            save(newest, input);
+    int32_t* channel[3];
+    float out[3][kSamples];
+    for (uint32_t side = 0; side < 3; side++) {
+        channel[side] = reinterpret_cast<int32_t*>(host(local::rd32(c.r[3] + side * 4)));
+        const uint32_t line = local::rd32(state + side * 4);
+        Delay taps[3] = {{line, state + 0x0C, state + 0x18}, {line, state + 0x10, state + 0x18}, {line, state + 0x14, state + 0x18}};
+        Delay before_combs;
+        if (predelay) {
+            before_combs = {local::rd32(state + 0x2C + side * 4), state + 0x38, state + 0x3C};
+        }
+        Delay combs[3];
+        for (uint32_t i = 0; i < 3; i++) {
+            combs[i] = {local::rd32(state + 0x44 + side * 12 + i * 4), state + 0x68 + i * 4, state + 0x74 + i * 4};
+        }
+        Delay passes[2];
+        for (uint32_t i = 0; i < 2; i++) {
+            passes[i] = {local::rd32(state + 0x98 + side * 8 + i * 4), state + 0xB0 + i * 4, state + 0xB8 + i * 4};
+        }
+        const uint32_t position = state + 0xD4 + side * 4;
+        Delay last(local::rd32(state + 0xC8 + side * 4), position, state + 0xE0 + side * 4);
+        float smooth = load(state + 0xFC + side * 4);
+        for (int i = 0; i < kSamples; i++) {
+            float input = static_cast<float>(static_cast<int32_t>(__builtin_bswap32(static_cast<uint32_t>(channel[side][i]))));
+            float early = tap_gain[0] * taps[0].read() + tap_gain[1] * taps[1].read();
+            early = tap_gain[2] * taps[2].read() + early;
+            taps[2].write(input);
+            for (Delay& tap : taps) {
+                tap.advance();
+            }
             if (predelay) {
-                uint32_t slot = local::rd32(state + 0x2C + side * 4) + local::rd32(state + 0x38) * 4;
-                float older = load(slot);
-                save(slot, input);
+                float older = before_combs.read();
+                before_combs.write(input);
+                before_combs.advance();
                 input = older;
             }
             float sum = bias;
-            for (uint32_t comb = 0; comb < 3; comb++) {
-                float before;
-                delayed(local::rd32(state + 0x44 + side * 12 + comb * 4) + local::rd32(state + 0x68 + comb * 4) * 4, comb_gain[comb], input, before);
-                sum += before;
+            for (int k = 0; k < 3; k++) {
+                sum += combs[k].feed(input, comb_gain[k]);
             }
-            for (uint32_t pass = 0; pass < 2; pass++) {
-                float before;
-                float stored = delayed(local::rd32(state + 0x98 + side * 8 + pass * 4) + local::rd32(state + 0xB0 + pass * 4) * 4, pass_gain, sum, before);
-                sum = before - stored * pass_gain;
+            for (Delay& pass : passes) {
+                sum = pass.all_pass(sum, pass_gain);
             }
-            float smooth = open * sum + damping * load(state + 0xFC + side * 4);
-            save(state + 0xFC + side * 4, smooth);
-            uint32_t position = state + 0xD4 + side * 4;
-            float before;
-            float stored = delayed(local::rd32(state + 0xC8 + side * 4) + local::rd32(position) * 4, pass_gain, smooth, before);
-            advance(position, state + 0xE0 + side * 4);
-            out[side] = (before - stored * pass_gain) * wet + early;
+            smooth = open * sum + damping * smooth;
+            out[side][i] = last.all_pass(smooth, pass_gain) * wet + early;
         }
-        const float mixed[3] = {out[0] + (out[1] + out[2]) * cross, out[1] + (out[0] + out[2]) * cross, out[2] + (out[0] + out[1]) * cross};
-        for (int side = 0; side < 3; side++) {
-            local::wr32(channel[side], static_cast<uint32_t>(static_cast<int32_t>(mixed[side] * level)));
-            channel[side] += 4;
-        }
-        for (uint32_t index : {0x0Cu, 0x10u, 0x14u}) {
-            advance(state + index, state + 0x18);
-        }
-        if (predelay) {
-            advance(state + 0x38, state + 0x3C);
-        }
-        for (uint32_t comb = 0; comb < 3; comb++) {
-            advance(state + 0x68 + comb * 4, state + 0x74 + comb * 4);
-        }
-        for (uint32_t pass = 0; pass < 2; pass++) {
-            advance(state + 0xB0 + pass * 4, state + 0xB8 + pass * 4);
+        save(state + 0xFC + side * 4, smooth);
+        local::wr32(position, last.index());
+        if (side == 2) {
+            for (uint32_t i = 0; i < 3; i++) {
+                local::wr32(state + 0x0C + i * 4, taps[i].index());
+                local::wr32(state + 0x68 + i * 4, combs[i].index());
+            }
+            for (uint32_t i = 0; i < 2; i++) {
+                local::wr32(state + 0xB0 + i * 4, passes[i].index());
+            }
+            if (predelay) {
+                local::wr32(state + 0x38, before_combs.index());
+            }
         }
     }
+    for (int i = 0; i < kSamples; i++) {
+        const float a = out[0][i];
+        const float b = out[1][i];
+        const float s = out[2][i];
+        const float mixed[3] = {a + (b + s) * cross, b + (a + s) * cross, s + (a + b) * cross};
+        for (int side = 0; side < 3; side++) {
+            channel[side][i] = static_cast<int32_t>(__builtin_bswap32(static_cast<uint32_t>(static_cast<int32_t>(mixed[side] * level))));
+        }
+    }
+}
+
+void load_channels(Cpu& c, HleFunction) {
+    constexpr uint32_t kState = 0x804DF980;
+    constexpr uint32_t kSendChannels = 0x8025DD30;
+    const uint32_t channels = local::rd32(c.r[3]);
+    if (channels == 0) {
+        return;
+    }
+    const bool plain = c.r[9] != 0;
+    const uint32_t first = local::rd32(channels);
+    if (first & 0x3) {
+        set_light_register(0x100C, local::rd32(channels + 0x04));
+    }
+    if (first & 0xC) {
+        const float scale = load(c.r[2] - 0x5718);
+        const float round = load(c.r[2] - 0x571C);
+        uint32_t ambient = 0;
+        for (uint32_t i = 0; i < 4; i++) {
+            const int32_t product = local::rd8(c.r[8] + i) * local::rd8(channels + 0x08 + i);
+            ambient = ambient << 8 | (static_cast<uint32_t>(static_cast<int32_t>(round + scale * static_cast<float>(product))) & 0xFF);
+        }
+        set_light_register(0x100A, ambient);
+    }
+    if (first & 0x10) {
+        set_light_register(0x100E, with_lights(local::rd32(channels + 0x0C), c.r[4], plain));
+    }
+    if (first & 0x20) {
+        set_light_register(0x1010, with_lights(local::rd32(channels + 0x10), c.r[5], plain));
+    }
+    if (local::rd8(kState + 1) == 2) {
+        const uint32_t second = local::rd32(channels + 0x14);
+        if (second & 0x3) {
+            set_light_register(0x100D, local::rd32(channels + 0x18));
+        }
+        if (second & 0xC) {
+            set_light_register(0x100B, local::rd32(channels + 0x1C));
+        }
+        if (second & 0x10) {
+            set_light_register(0x100F, with_lights(local::rd32(channels + 0x20), c.r[6], plain));
+        }
+        if (second & 0x20) {
+            set_light_register(0x1011, with_lights(local::rd32(channels + 0x24), c.r[7], plain));
+        }
+    } else {
+        set_light_register(0x100F, 0);
+        set_light_register(0x1011, 0);
+    }
+    const uint32_t pending = local::rd32(kState + 8);
+    if ((pending & 4) && (pending & 3) != 3) {
+        for (uint32_t i = 0; i < 4; i++) {
+            c.r[3 + i] = local::rd8(kState + i);
+        }
+        c.r[7] = local::rd32(kState + 4);
+        call(c, kSendChannels);
+        local::wr32(kState + 8, local::rd32(kState + 8) | 3);
+    }
+}
+
+#ifdef WP_3DS
+namespace {
+
+bool g_building_views = false;
+
+}
+#endif
+
+void build_views(Cpu& c, HleFunction original) {
+#ifdef WP_3DS
+    constexpr std::chrono::milliseconds kLongestWait(200);
+    constexpr std::chrono::microseconds kStep(500);
+    const auto end = std::chrono::steady_clock::now() + kLongestWait;
+    while (!gx::frames_finished() && std::chrono::steady_clock::now() < end) {
+        poll_interrupts(c);
+        gx::wait_for_interrupt(kStep);
+    }
+    g_building_views = true;
+    original(c);
+    g_building_views = false;
+#else
+    original(c);
+#endif
+}
+
+void draw_done(Cpu& c, HleFunction original) {
+#ifdef WP_3DS
+    if (g_building_views) {
+        gx::mark_frame();
+        return;
+    }
+#endif
+    original(c);
 }
 
 }

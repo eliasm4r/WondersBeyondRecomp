@@ -2961,6 +2961,12 @@ void raise_interrupt() {
 #endif
 }
 
+#ifdef __3DS__
+constexpr uint32_t kFrameMark = 1;
+std::atomic<uint32_t> g_marks_sent{0};
+std::atomic<uint32_t> g_marks_reached{0};
+#endif
+
 uint64_t g_register_serial = 0;
 
 void load_bp(uint32_t word) {
@@ -2991,6 +2997,13 @@ void load_bp(uint32_t word) {
         g_finish_pending = true;
         raise_interrupt();
         render::finish_frame();
+#ifdef __3DS__
+    } else if (reg == kBpDrawDone && value == kFrameMark) {
+        render::finish_copies();
+        g_marks_reached++;
+        raise_interrupt();
+        render::finish_frame();
+#endif
     } else if (reg == kBpToken || reg == kBpTokenInterrupt) {
         render::finish_copies();
         g_token = value & 0xFFFF;
@@ -3426,6 +3439,17 @@ void push32(uint32_t value) {
     }
     g_token_next = false;
     stage(value, __builtin_bswap32(value));
+}
+
+void mark_frame() {
+    push8(0x61);
+    push32(kBpDrawDone << 24 | kFrameMark);
+    g_marks_sent++;
+    process();
+}
+
+bool frames_finished() {
+    return g_marks_reached.load() == g_marks_sent.load();
 }
 
 void pipe_changed() {

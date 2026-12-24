@@ -10,3 +10,6 @@ address,name
 0x80255d20,normal_matrix33
 0x80255e10,normal_matrix34
 0x802b95d0,reverb
+0x80260070,load_channels
+0x800315e0,build_views
+0x802a6c30,draw_done
