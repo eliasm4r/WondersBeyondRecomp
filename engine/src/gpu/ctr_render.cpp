@@ -598,7 +598,7 @@ void translate_tev(const bool present[3]) {
     }
     C3D_TexEnvBufUpdate(C3D_RGB, static_cast<int>(updates[0]));
     C3D_TexEnvBufUpdate(C3D_Alpha, static_cast<int>(updates[1]));
-    if (stages == 6 && bp[0xC0] == 0x00F8E2 && bp[0xC2] == 0x10F8E0 && translation.units[2] >= 0 && present[0] && present[1] && present[2]) {
+    if (stages >= 6 && bp[0xC0] == 0x00F8E2 && bp[0xC2] == 0x10F8E0 && translation.units[2] >= 0 && present[0] && present[1] && present[2]) {
         video_combiners();
     }
     uint32_t test = bp[0xF3];
@@ -1037,7 +1037,8 @@ void apply_state() {
     uint32_t& blend_word = g_blend_word;
     const uint32_t* bp = bp_registers();
     uint32_t depth = bp[0x40] & 0x1F;
-    uint32_t blend_mode = bp[0x41] & 0xFFFF;
+    const bool has_alpha = (bp[0x43] & 7) == 1;
+    uint32_t blend_mode = (bp[0x41] & (has_alpha ? 0xFFFF : 0xFFEF)) | (static_cast<uint32_t>(has_alpha) << 16);
     uint32_t mask = ((blend_mode & 8) ? (GPU_WRITE_RED | GPU_WRITE_GREEN | GPU_WRITE_BLUE) : 0) | ((blend_mode & 16) ? GPU_WRITE_ALPHA : 0) | ((depth & 0x11) == 0x11 ? GPU_WRITE_DEPTH : 0);
     uint32_t& state_word = g_state_word;
     if ((depth | (mask << 8)) != state_word) {
@@ -1046,7 +1047,7 @@ void apply_state() {
     }
     if (blend_mode != blend_word) {
         blend_word = blend_mode;
-        BlendState blend = blend_state(blend_mode, true, false, true);
+        BlendState blend = blend_state(blend_mode & 0xFFFF, has_alpha, false, true);
         if (blend.enable) {
             C3D_AlphaBlend(equation(blend.operation), equation(blend.alpha_operation), factor(blend.source), factor(blend.destination),
                            factor(blend.source_alpha), factor(blend.destination_alpha));
@@ -1653,7 +1654,7 @@ void copy_to_texture(uint32_t address, uint32_t, int x, int y, int width, int he
     address &= kAddressMask;
     g_copy_targets.insert(address);
     g_texture_copied = true;
-    if (depth || !g_in_frame) {
+    if (depth || !begin_frame()) {
         return;
     }
     float left = view_x(static_cast<float>(x));
@@ -1756,7 +1757,7 @@ void clear_rectangle(int x, int y, int width, int height) {
 
 void clear(int x, int y, int width, int height) {
     const uint32_t* bp = bp_registers();
-    g_clear_color = ((bp[0x4F] & 0xFF) << 24) | ((bp[0x50] >> 8 & 0xFF) << 16) | ((bp[0x50] & 0xFF) << 8) | ((bp[0x4F] >> 8) & 0xFF);
+    g_clear_color = ((bp[0x4F] & 0xFF) << 24) | ((bp[0x50] >> 8 & 0xFF) << 16) | ((bp[0x50] & 0xFF) << 8) | ((bp[0x43] & 7) == 1 ? (bp[0x4F] >> 8) & 0xFF : 0xFF);
     g_clear_depth = bp[0x51] & 0xFFFFFF;
     bool partial = g_texture_copied && (x > 0 || y > 0 || x + width < kEfbWidth - 8 || y + height < 448);
     g_texture_copied = false;
