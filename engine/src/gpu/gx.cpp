@@ -229,6 +229,9 @@ struct Vertex {
 
 std::vector<uint8_t> g_fifo;
 uint32_t g_vcd_low = 0;
+#ifdef __3DS__
+bool g_list_state_known = false;
+#endif
 uint32_t g_vcd_high = 0;
 uint32_t g_vat[3][8] = {};
 uint32_t g_array_base[kArrayCount] = {};
@@ -1617,7 +1620,7 @@ uint64_t mix(uint64_t hash, uint64_t value) {
     return hash ^ (hash >> 29);
 }
 
-KeptList* find_kept(uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices) {
+KeptList* find_kept(const DrawJob* jobs, uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices) {
     if (vertices < kKeptMinVertices) {
         return nullptr;
     }
@@ -1627,12 +1630,12 @@ KeptList* find_kept(uint32_t first, uint32_t end, uint32_t vertices, uint32_t in
     }
 #endif
     for (uint32_t i = first; i < end; i++) {
-        if (!g_run[i].in_list) {
+        if (!jobs[i].in_list) {
             return nullptr;
         }
     }
-    uint64_t words[8] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_run[first].data)),
-                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_run[end - 1].data)),
+    uint64_t words[8] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jobs[first].data)),
+                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(jobs[end - 1].data)),
                          end - first,
                          vertices,
                          indices,
@@ -1771,6 +1774,7 @@ struct Mesh {
     bool boxed = false;
     bool bones_fit = false;
     int32_t texture_offset[kTexCoordCount] = {};
+    uint32_t texture_matrix[kTexCoordCount] = {};
     std::vector<MeshBox> boxes;
     uint32_t next = 0;
     uint64_t config[kMeshVariants] = {};
@@ -1835,7 +1839,7 @@ void pack_run(uint32_t count, uint32_t helpers) {
                 }
                 run.matrix = g_xf[0x1018] & 0x3F;
             }
-            KeptList* list = keeping ? find_kept(first, end, vertices, indices) : nullptr;
+            KeptList* list = keeping ? find_kept(g_run.data(), first, end, vertices, indices) : nullptr;
             uint64_t content = 0;
             if (list && !kept_content(*list, first, end, vertices, content)) {
                 list->wake = g_kept_frame + kKeptSleepFrames;
@@ -2168,7 +2172,7 @@ bool raw_inputs(const uint32_t coords[3]) {
     return true;
 }
 
-void raw_matrices(render::RawDraw& draw, const uint32_t coords[3], const float m[3][4], uint32_t normals = 0) {
+void raw_matrices(render::RawDraw& draw, const uint32_t coords[3], const float m[3][4], uint32_t normals = 0, const uint32_t* texture_matrix = g_default_texture_matrix) {
     draw.cull = (g_bp[0x00] >> 14) & 3;
     const ProjectionState& p = g_projection;
     const float one[4] = {0.0f, 0.0f, 0.0f, 1.0f};
@@ -2204,7 +2208,7 @@ void raw_matrices(render::RawDraw& draw, const uint32_t coords[3], const float m
                 }
             }
         } else {
-            matrix_rows(g_default_texture_matrix[coords[u]] * 4, t);
+            matrix_rows(texture_matrix[coords[u]] * 4, t);
         }
         if (!unit.projected) {
             for (uint32_t k = 0; k < 4; k++) {
@@ -2292,6 +2296,7 @@ bool raw_draw(const DrawJob& job) {
 
 constexpr uint64_t kMeshCheckFrames = 8;
 constexpr int32_t kMixedOffset = 1000;
+constexpr uint32_t kMixedMatrix = 1000;
 
 void measure_mesh(Mesh& mesh, uint32_t count) {
     mesh.boxes.clear();
@@ -2309,6 +2314,7 @@ void measure_mesh(Mesh& mesh, uint32_t count) {
             for (uint32_t u = 0; u < kTexCoordCount; u++) {
                 int32_t offset = static_cast<int32_t>(vertex.texture_matrix[u]) - static_cast<int32_t>(matrix);
                 mesh.texture_offset[u] = first || mesh.texture_offset[u] == offset ? offset : kMixedOffset;
+                mesh.texture_matrix[u] = first || mesh.texture_matrix[u] == vertex.texture_matrix[u] ? vertex.texture_matrix[u] : kMixedMatrix;
             }
             first = false;
             MeshBox* box = nullptr;
@@ -2464,7 +2470,7 @@ bool model_bones(render::ModelDraw& draw, const Mesh& mesh, bool indexed, const 
     return true;
 }
 
-bool model_inputs(const Layout& layout, const uint32_t coords[3], uint32_t& normals) {
+bool model_inputs(const Layout& layout, const Mesh& mesh, const uint32_t coords[3], uint32_t& normals) {
     normals = 0;
     for (uint32_t u = 0; u < 3; u++) {
         if (coords[u] >= g_texgen.count) {
@@ -2472,13 +2478,13 @@ bool model_inputs(const Layout& layout, const uint32_t coords[3], uint32_t& norm
         }
         const TexGenUnit& unit = g_texgen.unit[coords[u]];
         const bool turned = g_texgen.dual && ((unit.post >> 8) & 1);
-        const bool own_matrix = (layout.texture_matrices & (1u << coords[u])) != 0;
+        const bool mixed = (layout.texture_matrices & (1u << coords[u])) != 0 && mesh.texture_matrix[coords[u]] == kMixedMatrix;
         if (unit.source == 1) {
             if (!turned || !unit.projected || !unit.abc1) {
                 return false;
             }
             normals |= 1u << u;
-        } else if (turned || own_matrix || (unit.source != 0 && (unit.source < 5 || unit.source >= 13))) {
+        } else if (turned || mixed || (unit.source != 0 && (unit.source < 5 || unit.source >= 13))) {
             return false;
         }
     }
@@ -2526,66 +2532,18 @@ uint64_t mesh_state(const KeptList& list) {
     return hash;
 }
 
-bool draw_mesh(uint32_t count) {
-    const Layout* layout = g_run[0].layout;
-    if (!g_run[0].in_list || layout->position.mode == kNone) {
-        return false;
-    }
-    uint32_t vertices = 0;
-    uint32_t indices = 0;
-    for (uint32_t i = 0; i < count; i++) {
-        const DrawJob& job = g_run[i];
-        if (job.layout != layout || ((job.command >> 3) & 7) >= 5) {
-            return false;
-        }
-        vertices += job.count;
-        indices += index_count(job);
-    }
-    if (g_kept.size() > kKeptLists) {
-        forget_kept();
-    }
-    KeptList* list = vertices <= 0xFFFF ? find_kept(0, count, vertices, indices) : nullptr;
-    if (!list) {
-        return false;
-    }
-    Mesh& mesh = g_meshes[list];
-    uint64_t state = mesh_state(*list);
-    if (!mesh.boxed || mesh.state != state || g_kept_frame >= mesh.checked + kMeshCheckFrames) {
-        uint64_t content = 0;
-        if (!kept_content(*list, 0, count, vertices, content)) {
-            list->wake = g_kept_frame + kKeptSleepFrames;
-            return false;
-        }
-        if (!list->seen || list->content != content) {
-            if (list->seen && ++list->changes >= kKeptChanges) {
-                list->changes = kKeptChanges - 1;
-                list->wake = g_kept_frame + kKeptSleepFrames;
-            }
-            list->content = content;
-            list->seen = true;
-            mesh.boxed = false;
-            mesh.checked = g_kept_frame;
-            for (render::RawMesh& raw : mesh.raw) {
-                raw.generation = 0;
-            }
-            return false;
-        }
-        if (!mesh.boxed) {
-            if (mesh.checked == g_kept_frame) {
-                return false;
-            }
-            measure_mesh(mesh, count);
-            mesh.boxed = true;
-        }
-        mesh.state = mesh_state(*list);
-        mesh.checked = g_kept_frame + (reinterpret_cast<uintptr_t>(list) >> 5) % kMeshCheckFrames;
-    }
-    const bool indexed = layout->position_matrix;
+bool mesh_checked(const Mesh& mesh, const KeptList& list) {
+    return mesh.boxed && mesh.state == mesh_state(list) && g_kept_frame < mesh.checked + kMeshCheckFrames;
+}
+
+bool draw_checked_mesh(const DrawJob* jobs, uint32_t count, Mesh& mesh, uint32_t vertices, uint32_t indices) {
+    const Layout& layout = *jobs[0].layout;
+    const bool indexed = layout.position_matrix;
     if (indexed && !mesh.bones_fit) {
         return false;
     }
     if (!indexed && count < kRunLimit && mesh.boxes.size() == 1) {
-        publish_box(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(g_run[0].data - 3)), mesh.boxes[0].low, mesh.boxes[0].high);
+        publish_box(static_cast<uint32_t>(reinterpret_cast<uintptr_t>(jobs[0].data - 3)), mesh.boxes[0].low, mesh.boxes[0].high);
     }
     if (mesh_outside(mesh, indexed)) {
         return true;
@@ -2596,7 +2554,7 @@ bool draw_mesh(uint32_t count) {
         return true;
     }
     uint32_t normals = 0;
-    if (!model_inputs(*layout, coords, normals)) {
+    if (!model_inputs(layout, mesh, coords, normals)) {
         return false;
     }
     static render::ModelDraw draw;
@@ -2639,26 +2597,86 @@ bool draw_mesh(uint32_t count) {
         uint16_t* triangles = raw->indices;
         uint32_t base = 0;
         for (uint32_t i = 0; i < count; i++) {
-            out = model_vertices(g_run[i], coords, channel, inputs, model, out);
-            triangles += render::raw_triangles((g_run[i].command >> 3) & 7, base, g_run[i].count, triangles);
-            base += g_run[i].count;
+            out = model_vertices(jobs[i], coords, channel, inputs, model, out);
+            triangles += render::raw_triangles((jobs[i].command >> 3) & 7, base, jobs[i].count, triangles);
+            base += jobs[i].count;
         }
         render::mesh_finish(*raw, vertices);
         g_kept_stored++;
     }
+    uint32_t texture_matrix[kTexCoordCount];
+    for (uint32_t u = 0; u < kTexCoordCount; u++) {
+        texture_matrix[u] = layout.texture_matrices & (1u << u) ? mesh.texture_matrix[u] : g_default_texture_matrix[u];
+    }
     draw.base.count = vertices;
     if (model) {
         static constexpr float kIdentity[3][4] = {{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}};
-        raw_matrices(draw.base, coords, kIdentity, normals);
+        raw_matrices(draw.base, coords, kIdentity, normals, texture_matrix);
         render::mesh_draw_model(draw, *raw);
     } else {
         float view[3][4];
         matrix_rows((g_xf[0x1018] & 0x3F) * 4, view);
-        raw_matrices(draw.base, coords, view);
+        raw_matrices(draw.base, coords, view, 0, texture_matrix);
         render::mesh_draw(draw.base, *raw);
     }
     g_kept_drawn++;
     return true;
+}
+
+bool draw_mesh(uint32_t count) {
+    const Layout* layout = g_run[0].layout;
+    if (!g_run[0].in_list || layout->position.mode == kNone) {
+        return false;
+    }
+    uint32_t vertices = 0;
+    uint32_t indices = 0;
+    for (uint32_t i = 0; i < count; i++) {
+        const DrawJob& job = g_run[i];
+        if (job.layout != layout || ((job.command >> 3) & 7) >= 5) {
+            return false;
+        }
+        vertices += job.count;
+        indices += index_count(job);
+    }
+    if (g_kept.size() > kKeptLists) {
+        forget_kept();
+    }
+    KeptList* list = vertices <= 0xFFFF ? find_kept(g_run.data(), 0, count, vertices, indices) : nullptr;
+    if (!list) {
+        return false;
+    }
+    Mesh& mesh = g_meshes[list];
+    if (!mesh_checked(mesh, *list)) {
+        uint64_t content = 0;
+        if (!kept_content(*list, 0, count, vertices, content)) {
+            list->wake = g_kept_frame + kKeptSleepFrames;
+            return false;
+        }
+        if (!list->seen || list->content != content) {
+            if (list->seen && ++list->changes >= kKeptChanges) {
+                list->changes = kKeptChanges - 1;
+                list->wake = g_kept_frame + kKeptSleepFrames;
+            }
+            list->content = content;
+            list->seen = true;
+            mesh.boxed = false;
+            mesh.checked = g_kept_frame;
+            for (render::RawMesh& raw : mesh.raw) {
+                raw.generation = 0;
+            }
+            return false;
+        }
+        if (!mesh.boxed) {
+            if (mesh.checked == g_kept_frame) {
+                return false;
+            }
+            measure_mesh(mesh, count);
+            mesh.boxed = true;
+        }
+        mesh.state = mesh_state(*list);
+        mesh.checked = g_kept_frame + (reinterpret_cast<uintptr_t>(list) >> 5) % kMeshCheckFrames;
+    }
+    return draw_checked_mesh(g_run.data(), count, mesh, vertices, indices);
 }
 #endif
 
@@ -3031,6 +3049,9 @@ void load_cp(uint8_t reg, uint32_t value) {
     }
     g_stats.cp_writes++;
     note_register(1, reg, value);
+#ifdef __3DS__
+    g_list_state_known &= reg < 0x50 || reg >= 0x98;
+#endif
     if (reg == 0x50) {
         g_vcd_low = value;
     } else if (reg == 0x60) {
@@ -3099,15 +3120,39 @@ struct KnownList {
     uint64_t frame = 0;
     uint64_t check = 0;
     uint32_t vertices = 0;
+    uint32_t indices = 0;
     bool plain = false;
     std::vector<DrawJob> jobs;
 };
 
 std::unordered_map<uint64_t, KnownList> g_known_lists;
+
+bool draw_known_mesh(const std::vector<DrawJob>& jobs, uint32_t vertices, uint32_t indices) {
+    const uint32_t count = static_cast<uint32_t>(jobs.size());
+    if (count > kRunLimit || vertices > 0xFFFF || jobs[0].layout->position.mode == kNone || g_log_draws || g_capture) {
+        return false;
+    }
+    begin_vertex_arrays();
+    begin_projection();
+    begin_colors();
+    begin_texture_coordinates();
+    KeptList* list = find_kept(jobs.data(), 0, count, vertices, indices);
+    if (!list) {
+        return false;
+    }
+    auto found = g_meshes.find(list);
+    return found != g_meshes.end() && mesh_checked(found->second, *list) && draw_checked_mesh(jobs.data(), count, found->second, vertices, indices);
+}
+
 uint32_t g_list_commands = 0;
 
 uint64_t list_state() {
-    return mix(render::hash_bytes(reinterpret_cast<const uint8_t*>(g_vat), sizeof g_vat), (static_cast<uint64_t>(g_vcd_high) << 32) | g_vcd_low);
+    static uint64_t state = 0;
+    if (!g_list_state_known) {
+        state = mix(render::hash_bytes(reinterpret_cast<const uint8_t*>(g_vat), sizeof g_vat), (static_cast<uint64_t>(g_vcd_high) << 32) | g_vcd_low);
+        g_list_state_known = true;
+    }
+    return state;
 }
 
 uint64_t list_sample(const uint8_t* data, uint32_t length) {
@@ -3133,7 +3178,13 @@ void call_known_list(uint32_t address, uint32_t length) {
         if (skipped) {
             return;
         }
+        g_stats.draws += known.jobs.size();
+        g_stats.vertices += known.vertices;
+        flush_run();
         make_layout(known.jobs[0].command & 7);
+        if (draw_known_mesh(known.jobs, known.vertices, known.indices)) {
+            return;
+        }
         for (size_t first = 0; first < known.jobs.size();) {
             size_t end = std::min<size_t>(known.jobs.size(), first + kRunLimit - g_run.size());
             g_run.insert(g_run.end(), known.jobs.begin() + first, known.jobs.begin() + end);
@@ -3142,8 +3193,6 @@ void call_known_list(uint32_t address, uint32_t length) {
                 flush_run();
             }
         }
-        g_stats.draws += known.jobs.size();
-        g_stats.vertices += known.vertices;
         return;
     }
     const uint32_t commands = g_list_commands;
@@ -3159,7 +3208,7 @@ void call_known_list(uint32_t address, uint32_t length) {
     const uint64_t content = render::hash_bytes(data, length);
     bool plain = g_list_commands == commands && !known.jobs.empty();
     for (const DrawJob& job : known.jobs) {
-        plain &= job.layout == known.jobs[0].layout;
+        plain &= job.layout == known.jobs[0].layout && ((job.command >> 3) & 7) < 5;
     }
     known.plain = plain && known.content == content && known.state == state;
     known.content = content;
@@ -3168,6 +3217,10 @@ void call_known_list(uint32_t address, uint32_t length) {
     known.frame = g_kept_frame;
     known.check = g_kept_frame + 2 + (address >> 5) % kListCheckFrames;
     known.vertices = static_cast<uint32_t>(g_stats.vertices) - vertices;
+    known.indices = 0;
+    for (const DrawJob& job : known.jobs) {
+        known.indices += index_count(job);
+    }
     if (!plain) {
         known.jobs = {};
     }
