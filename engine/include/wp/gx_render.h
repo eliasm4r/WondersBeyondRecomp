@@ -74,6 +74,7 @@ struct ModelDraw {
     float lights[12][4];
     float ambient[4];
     float pick[4];
+    float posed;
     uint32_t bone_rows;
     bool lit;
 };

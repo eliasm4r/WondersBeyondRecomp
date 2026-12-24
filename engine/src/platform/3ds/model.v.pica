@@ -4,6 +4,7 @@
 .fvec lights[12]
 .fvec ambient
 .fvec pick
+.fvec posed
 .bool lit
 
 .constf turn(1.0, -1.0, -1.0, 1.0)
@@ -125,10 +126,13 @@
         mul r13.xyz, r13.xyz, r12.xyz
     .end
     mov out_color, r13
-    add r14, r5, -in_position
+    add r15, r4, -in_position
+    mul r15, posed.xxxx, r15
+    add r15, in_position, r15
+    add r14, r5, -r15
 
     mul r2, pick.xxxx, r14
-    add r2, in_position, r2
+    add r2, r15, r2
     dp4 r1.x, units[0], in_uv
     dp4 r1.y, units[1], in_uv
     dp4 r1.z, units[2], in_uv
@@ -140,7 +144,7 @@
     dp3 out_uv.y, units[7], r1
 
     mul r2, pick.yyyy, r14
-    add r2, in_position, r2
+    add r2, r15, r2
     dp4 r1.x, units[8], in_uv1
     dp4 r1.y, units[9], in_uv1
     dp4 r1.z, units[10], in_uv1
@@ -152,7 +156,7 @@
     dp3 out_uv1.y, units[15], r1
 
     mul r2, pick.zzzz, r14
-    add r2, in_position, r2
+    add r2, r15, r2
     dp4 r1.x, units[16], in_uv2
     dp4 r1.y, units[17], in_uv2
     dp4 r1.z, units[18], in_uv2

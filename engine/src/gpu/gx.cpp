@@ -1546,6 +1546,10 @@ constexpr uint32_t kKeptSpareBytes = 8192;
 constexpr uint32_t kKeptSpareBytes = 0;
 #endif
 constexpr uint32_t kKeptChanges = 4;
+#ifdef __3DS__
+constexpr size_t kSamples = 64;
+constexpr size_t kSampleBytes = 32;
+#endif
 constexpr uint64_t kKeptSleepFrames = 64;
 constexpr size_t kKeptLimit = 1u << 15;
 constexpr uint32_t kKeptArrays = 12;
@@ -1730,6 +1734,19 @@ bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertice
             continue;
         }
         size_t bytes = static_cast<size_t>(range.last - range.first) * state.stride + range.size;
+#ifdef __3DS__
+        if (bytes > budget) {
+            if (static_cast<size_t>(wp::offset(state.address)) + offset + bytes + kArrayReadMargin > kPhysicalSize) {
+                return false;
+            }
+            hash = mix(hash, (static_cast<uint64_t>(state.stride) << 32) | state.address);
+            for (size_t i = 0; i < kSamples; i++) {
+                hash = mix(hash, render::hash_bytes(state.base + offset + (bytes - kSampleBytes) / (kSamples - 1) * i, kSampleBytes));
+            }
+            g_kept_checked += kSamples * kSampleBytes;
+            continue;
+        }
+#endif
         if (bytes > budget || static_cast<size_t>(wp::offset(state.address)) + offset + bytes + kArrayReadMargin > kPhysicalSize) {
             return false;
         }
@@ -2354,6 +2371,8 @@ bool mesh_outside(const Mesh& mesh, bool indexed) {
     return outside != 0;
 }
 
+constexpr float kSameDirection = 0.94f;
+
 bool same_direction(const float a[3][3], const float b[3][3]) {
     float ab = 0.0f;
     float aa = 0.0f;
@@ -2365,7 +2384,7 @@ bool same_direction(const float a[3][3], const float b[3][3]) {
             bb += b[row][k] * b[row][k];
         }
     }
-    return ab > 0.0f && ab * ab >= 0.9999f * aa * bb;
+    return ab > 0.0f && ab * ab >= kSameDirection * aa * bb;
 }
 
 void normal_rows(uint32_t matrix, float rows[3][3]) {
@@ -2470,20 +2489,24 @@ bool model_bones(render::ModelDraw& draw, const Mesh& mesh, bool indexed, const 
     return true;
 }
 
-bool model_inputs(const Layout& layout, const Mesh& mesh, const uint32_t coords[3], uint32_t& normals) {
+bool model_inputs(const Layout& layout, const Mesh& mesh, const uint32_t coords[3], uint32_t& normals, uint32_t& posed) {
     normals = 0;
+    posed = 0;
     for (uint32_t u = 0; u < 3; u++) {
         if (coords[u] >= g_texgen.count) {
             continue;
         }
         const TexGenUnit& unit = g_texgen.unit[coords[u]];
         const bool turned = g_texgen.dual && ((unit.post >> 8) & 1);
-        const bool mixed = (layout.texture_matrices & (1u << coords[u])) != 0 && mesh.texture_matrix[coords[u]] == kMixedMatrix;
+        const bool own_matrix = (layout.texture_matrices & (1u << coords[u])) != 0;
+        const bool mixed = own_matrix && mesh.texture_matrix[coords[u]] == kMixedMatrix;
         if (unit.source == 1) {
             if (!turned || !unit.projected || !unit.abc1) {
                 return false;
             }
             normals |= 1u << u;
+        } else if (unit.source == 0 && !turned && own_matrix && layout.position_matrix && mesh.texture_offset[coords[u]] == 0) {
+            posed |= 1u << u;
         } else if (turned || mixed || (unit.source != 0 && (unit.source < 5 || unit.source >= 13))) {
             return false;
         }
@@ -2554,7 +2577,8 @@ bool draw_checked_mesh(const DrawJob* jobs, uint32_t count, Mesh& mesh, uint32_t
         return true;
     }
     uint32_t normals = 0;
-    if (!model_inputs(layout, mesh, coords, normals)) {
+    uint32_t posed = 0;
+    if (!model_inputs(layout, mesh, coords, normals, posed)) {
         return false;
     }
     static render::ModelDraw draw;
@@ -2564,7 +2588,7 @@ bool draw_checked_mesh(const DrawJob* jobs, uint32_t count, Mesh& mesh, uint32_t
     const bool model = draw.lit || normals != 0 || indexed;
     if (model) {
         for (uint32_t u = 0; u < 3; u++) {
-            if (indexed && coords[u] < g_texgen.count && g_texgen.unit[coords[u]].source == 0) {
+            if (indexed && coords[u] < g_texgen.count && g_texgen.unit[coords[u]].source == 0 && !(posed & (1u << u))) {
                 return false;
             }
         }
@@ -2611,7 +2635,8 @@ bool draw_checked_mesh(const DrawJob* jobs, uint32_t count, Mesh& mesh, uint32_t
     draw.base.count = vertices;
     if (model) {
         static constexpr float kIdentity[3][4] = {{1.0f, 0.0f, 0.0f, 0.0f}, {0.0f, 1.0f, 0.0f, 0.0f}, {0.0f, 0.0f, 1.0f, 0.0f}};
-        raw_matrices(draw.base, coords, kIdentity, normals, texture_matrix);
+        draw.posed = posed != 0 ? 1.0f : 0.0f;
+        raw_matrices(draw.base, coords, kIdentity, normals | posed, texture_matrix);
         render::mesh_draw_model(draw, *raw);
     } else {
         float view[3][4];

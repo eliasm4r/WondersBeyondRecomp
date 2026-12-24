@@ -8,7 +8,7 @@
 #include "wp/memory.h"
 
 extern "C" {
-u32 __ctru_linear_heap_size = (98u << 20) - ((wp::kMemorySize + 0xFFFu) & ~0xFFFu);
+u32 __ctru_linear_heap_size = (105u << 20) - ((wp::kMemorySize + 0xFFFu) & ~0xFFFu);
 u32 __ctru_heap_size = 26u << 20;
 }
 #endif
