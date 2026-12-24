@@ -394,6 +394,71 @@ void load_channels(Cpu& c, HleFunction) {
     }
 }
 
+void load_texture_object(Cpu& c, HleFunction original) {
+    constexpr uint32_t kLoadBp = 0x61;
+    constexpr uint32_t kContext = 0x5388;
+    const uint32_t object = c.r[3];
+    const uint32_t region = c.r[4];
+    const uint32_t map = c.r[5];
+    if (!(local::rd8(object + 0x1F) & 2)) {
+        original(c);
+        return;
+    }
+    const struct {
+        uint32_t address;
+        uint32_t ids;
+    } registers[] = {{object, 0x3CD8}, {object + 4, 0x3CD0}, {object + 8, 0x3CC8}, {region, 0x3CC0}, {region + 4, 0x3CB8}, {object + 12, 0x3CB0}};
+    for (const auto& entry : registers) {
+        const uint32_t value = (local::rd32(entry.address) & 0xFFFFFF) | local::rd8(c.r[13] - entry.ids + map) << 24;
+        local::wr32(entry.address, value);
+        local::wr8(kFifoAddress, kLoadBp);
+        local::wr32(kFifoAddress, value);
+    }
+    const uint32_t context = local::rd32(c.r[2] - kContext);
+    local::wr32(context + map * 4 + 0x564, local::rd32(object + 8));
+    local::wr32(context + map * 4 + 0x584, local::rd32(object));
+    local::wr32(context + 0x5FC, local::rd32(context + 0x5FC) | 1);
+    local::wr16(context + 2, 0);
+}
+
+void load_textures(Cpu& c, HleFunction) {
+    constexpr uint32_t kLoaded = 0x804DFA00;
+    constexpr uint32_t kSizes = 0x804DF98C;
+    constexpr uint32_t kLoadTextureObject = 0x802A92E0;
+    constexpr uint32_t kWords = 8;
+    const uint32_t textures = local::rd32(c.r[3]);
+    if (textures == 0) {
+        return;
+    }
+    for (uint32_t i = 0; i < 8; i++) {
+        if (!(local::rd32(textures) & (1u << i))) {
+            continue;
+        }
+        const uint32_t object = textures + 4 + i * 32;
+        const uint32_t loaded = kLoaded + i * 32;
+        const uint32_t known = local::rd8(kLoaded + 0x100);
+        bool same = (known & (1u << i)) != 0;
+        for (uint32_t w = 0; same && w < kWords; w++) {
+            same = local::rd32(object + w * 4) == local::rd32(loaded + w * 4);
+        }
+        if (same) {
+            continue;
+        }
+        local::wr8(kLoaded + 0x100, static_cast<uint8_t>(known | (1u << i)));
+        for (uint32_t w = 0; w < kWords; w++) {
+            local::wr32(loaded + w * 4, local::rd32(object + w * 4));
+        }
+        c.r[3] = object;
+        c.r[4] = i;
+        call(c, kLoadTextureObject);
+        const uint32_t size = local::rd32(object + 8);
+        local::wr16(kSizes + i * 4 + 4, static_cast<uint16_t>((size & 0x3FF) + 1));
+        local::wr16(kSizes + i * 4 + 6, static_cast<uint16_t>(((size >> 10) & 0x3FF) + 1));
+        local::wr32(kSizes, (local::rd32(kSizes) | 2) & ~1u);
+    }
+    local::wr8(c.r[13] - 0x2F10, 1);
+}
+
 #ifdef WP_3DS
 namespace {
 
