@@ -127,6 +127,18 @@ std::string goal_name(int chapter) {
     return best;
 }
 
+void hide_goal_title(uint16_t* pixels) {
+    constexpr int kLeft = 166;
+    constexpr int kRight = 303;
+    constexpr int kTitleTop = 65;
+    constexpr int kBlankTop = 83;
+    constexpr int kRows = 17;
+    for (int y = 0; y < kRows; y++) {
+        const uint16_t* blank = pixels + (kBlankTop + y) * kWidth;
+        std::copy(blank + kLeft, blank + kRight, pixels + (kTitleTop + y) * kWidth + kLeft);
+    }
+}
+
 void draw_book(const State& state, uint16_t* pixels) {
     char name[16];
     std::snprintf(name, sizeof name, "Fd%04x", static_cast<unsigned>(state.zone & 0xffff));
@@ -134,9 +146,20 @@ void draw_book(const State& state, uint16_t* pixels) {
         std::snprintf(name, sizeof name, "Fd%02x", static_cast<unsigned>(state.zone >> 8 & 0xff));
         draw(name, pixels);
     }
-    draw(goal_name(state.chapter), pixels);
+    if (!draw(goal_name(state.chapter), pixels)) {
+        hide_goal_title(pixels);
+    }
     draw_number(state.berries, kBerriesY, pixels);
     draw_number(state.friends, kFriendsY, pixels);
+}
+
+void darken(int light, uint16_t* pixels) {
+    if (light >= kFullLight) {
+        return;
+    }
+    for (int i = 0; i < kWidth * kHeight; i++) {
+        pixels[i] = mix(0, pixels[i], light * 255 / kFullLight);
+    }
 }
 
 void draw_runners(int step, uint16_t* pixels) {
@@ -161,7 +184,7 @@ void draw_runners(int step, uint16_t* pixels) {
 
 bool State::operator==(const State& other) const {
     return screen == other.screen && zone == other.zone && chapter == other.chapter && berries == other.berries && friends == other.friends &&
-           skip == other.skip && step == other.step && fill == other.fill && band == other.band;
+           skip == other.skip && step == other.step && fill == other.fill && band == other.band && light == other.light;
 }
 
 bool open(const char* path) {
@@ -206,16 +229,22 @@ bool compose(const State& state, uint16_t* pixels) {
             return false;
         }
         draw_book(state, pixels);
+        darken(state.light, pixels);
         return true;
     case Screen::Loading:
         std::fill(pixels, pixels + kLoadingBand * kWidth, state.fill);
         std::fill(pixels + kLoadingBand * kWidth, pixels + kHeight * kWidth, state.band);
-        return draw("loading", pixels);
+        if (!draw("loading", pixels)) {
+            return false;
+        }
+        darken(state.light, pixels);
+        return true;
     case Screen::Dusk:
         if (!draw(state.skip ? "dusk_skip" : "dusk", pixels)) {
             return false;
         }
         draw_runners(state.step, pixels);
+        darken(state.light, pixels);
         return true;
     }
     return false;

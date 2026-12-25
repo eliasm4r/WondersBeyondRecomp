@@ -33,13 +33,15 @@ void add(std::string& head, std::string& body, uint32_t start, const char* name,
 }
 
 int main() {
-    constexpr uint32_t kCount = 6;
+    constexpr uint32_t kCount = 8;
     std::string head;
     std::string body;
     const uint32_t start = 8 + 32 * kCount;
     add(head, body, start, "book", 0, 0, bottom::kWidth, bottom::kHeight, 1);
     add(head, body, start, "Fd0301", 18, 19, 4, 4, 2);
     add(head, body, start, "Fd04", 18, 19, 4, 4, 3);
+    add(head, body, start, "Fd05", 200, 70, 4, 4, 7);
+    add(head, body, start, "loading", 100, 100, 4, 4, 0xffff);
     add(head, body, start, "GU_3000", 166, 82, 4, 4, 4);
     add(head, body, start, "GU_3060", 166, 82, 4, 4, 5);
     add(head, body, start, "GU_4000", 166, 82, 4, 4, 6);
@@ -66,6 +68,19 @@ int main() {
     bottom::compose(state, pixels.data());
     check(at(18, 19) == 3, "the area's name when the zone has none");
     check(at(166, 82) == 1, "no goal before the first one");
+    state.zone = 0x0501;
+    bottom::compose(state, pixels.data());
+    check(at(200, 70) == 1, "the goal's title is hidden without a goal");
+    state.chapter = 3070;
+    bottom::compose(state, pixels.data());
+    check(at(200, 70) == 7, "the goal's title stays with a goal");
+    state.screen = bottom::Screen::Loading;
+    state.fill = 0xf800;
+    bottom::compose(state, pixels.data());
+    check(at(0, 0) == 0xf800 && at(100, 100) == 0xffff, "loading at full light");
+    state.light = 0;
+    bottom::compose(state, pixels.data());
+    check(at(0, 0) == 0 && at(100, 100) == 0, "loading faded to black, word included");
     state.screen = bottom::Screen::Title;
     check(!bottom::compose(state, pixels.data()), "a missing picture is reported");
     check(bottom::touched_buttons(bottom::Screen::Book, 230, 175) == input::kButtonPlus, "touching Pad");

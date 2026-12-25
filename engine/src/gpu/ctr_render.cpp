@@ -6,6 +6,7 @@
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/native_movie.h"
+#include "wp/screenshot.h"
 
 #include <algorithm>
 #include <atomic>
@@ -1350,6 +1351,20 @@ bool set_bottom_picture(const uint16_t* pixels) {
     return true;
 }
 
+bool top_dark() {
+    constexpr uint8_t kDark = 12;
+    const uint8_t* shown = g_ready ? gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr) : nullptr;
+    for (uint32_t x = 20; shown && x < 400; x += 40) {
+        for (uint32_t y = 20; y < 240; y += 40) {
+            const uint8_t* c = shown + (x * 240 + y) * 3;
+            if (c[0] > kDark || c[1] > kDark || c[2] > kDark) {
+                return false;
+            }
+        }
+    }
+    return shown != nullptr;
+}
+
 bool top_colors(uint16_t& fill, uint16_t& band) {
     const uint8_t* shown = g_ready ? gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr) : nullptr;
     if (!shown) {
@@ -1359,7 +1374,7 @@ bool top_colors(uint16_t& fill, uint16_t& band) {
         const uint8_t* c = shown + (x * 240 + 239 - y) * 3;
         return static_cast<uint16_t>((c[2] >> 3) << 11 | (c[1] >> 2) << 5 | c[0] >> 3);
     };
-    fill = color(6, 120);
+    fill = color(6, 20);
     band = color(6, 236);
     return true;
 }
@@ -1853,7 +1868,44 @@ bool read_frame(std::vector<uint32_t>&, uint32_t&, uint32_t&) {
 
 void dump_copies(const char*) {}
 
-void copy_to_texture(uint32_t address, uint32_t, int x, int y, int width, int height, bool, uint32_t, bool, bool depth, bool, const CopyFilter&) {
+namespace {
+
+constexpr uint32_t kPhotoFormat = 6;
+constexpr uint32_t kPictureRows = 400;
+constexpr uint32_t kPictureColumns = 240;
+
+void write_photo(uint32_t address, uint32_t row_bytes, int left, int top) {
+    constexpr uint32_t kBlock = 4;
+    constexpr size_t kBytes = static_cast<size_t>(kPictureRows) * kPictureColumns * 4;
+    const uint32_t blocks_down = (screenshot::kPhotoHeight + kBlock - 1) / kBlock;
+    if (!guest_range_valid(address, static_cast<size_t>(row_bytes) * blocks_down)) {
+        return;
+    }
+    const uint8_t* picture = take_staging(kBytes);
+    make_room();
+    flush_pending();
+    flush_vertices();
+    C3D_SyncTextureCopy(static_cast<u32*>(g_target->frameBuf.colorBuf), 0, reinterpret_cast<u32*>(const_cast<uint8_t*>(picture)), 0, kBytes, GX_TRANSFER_RAW_COPY(1));
+    restart_frame();
+    GSPGPU_InvalidateDataCache(picture, kBytes);
+    for (uint32_t y = 0; y < screenshot::kPhotoHeight; y++) {
+        const float down = (view_y(static_cast<float>(top + static_cast<int>(y)) + 0.5f) + 1.0f) * 0.5f * kPictureColumns;
+        const uint32_t column = static_cast<uint32_t>(std::clamp(down, 0.0f, kPictureColumns - 1.0f));
+        for (uint32_t x = 0; x < screenshot::kPhotoWidth; x++) {
+            const float along = (view_x(static_cast<float>(left + static_cast<int>(x)) + 0.5f) + 1.0f) * 0.5f * kPictureRows;
+            const uint32_t row = static_cast<uint32_t>(std::clamp(along, 0.0f, kPictureRows - 1.0f));
+            const uint32_t tile = row / 8 * (kPictureColumns / 8) + column / 8;
+            const uint8_t* c = picture + (tile * 64 + morton(column & 7, row & 7)) * 4;
+            const uint8_t rgba[4] = {c[3], c[2], c[1], 0xFF};
+            encode_texel(host(address + y / kBlock * row_bytes + x / kBlock * 64), kPhotoFormat, y % kBlock * kBlock + x % kBlock, rgba);
+        }
+    }
+    log::write("copies", "photo written to memory at %08x", address);
+}
+
+}
+
+void copy_to_texture(uint32_t address, uint32_t stride, int x, int y, int width, int height, bool half, uint32_t format, bool, bool depth, bool, const CopyFilter&) {
     address &= kAddressMask;
     g_copy_targets.insert(address);
     g_texture_copied = true;
@@ -1917,6 +1969,15 @@ void copy_to_texture(uint32_t address, uint32_t, int x, int y, int width, int he
                         7680 * (last_tile - first_tile), GX_TRANSFER_RAW_COPY(1));
     g_queued += 2;
     unbind(&copy.tex);
+    if (!half && format == kPhotoFormat && width == static_cast<int>(screenshot::kPhotoWidth) && height == static_cast<int>(screenshot::kPhotoHeight)) {
+        constexpr uint32_t kRecurringFrames = 2;
+        static uint32_t taken = 0;
+        const bool recurring = g_frame - taken <= kRecurringFrames;
+        taken = g_frame;
+        if (!recurring) {
+            write_photo(address, stride * 32, x, y);
+        }
+    }
 }
 
 void invalidate_textures() {}

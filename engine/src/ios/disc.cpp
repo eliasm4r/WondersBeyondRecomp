@@ -283,6 +283,54 @@ std::string field_name(uint32_t field) {
     return found != g_names.end() ? found->second : "";
 }
 
+#ifdef __3DS__
+namespace {
+
+constexpr size_t kAheadBytes = 65536;
+
+struct Ahead {
+    std::FILE* file = nullptr;
+    uint64_t at = 0;
+    size_t length = 0;
+    uint64_t wanted = 0;
+    size_t next = 0;
+    std::vector<uint8_t> data = std::vector<uint8_t>(kAheadBytes);
+};
+
+std::mutex g_open_mutex;
+Ahead g_ahead;
+
+bool take_ahead(std::FILE* file, uint64_t at, uint8_t* output, size_t length) {
+    Ahead& ahead = g_ahead;
+    const bool found = ahead.file == file && at >= ahead.at && at + length <= ahead.at + ahead.length;
+    if (found) {
+        std::memcpy(output, ahead.data.data() + (at - ahead.at), length);
+    }
+    const bool follows = ahead.file == file && ahead.wanted == at;
+    ahead.file = file;
+    ahead.wanted = at + length;
+    ahead.next = follows && length >= kAheadBytes / 2 && length <= kAheadBytes ? length : 0;
+    if (!found) {
+        ahead.length = 0;
+    }
+    return found;
+}
+
+void read_ahead() {
+    std::lock_guard<std::mutex> lock(g_open_mutex);
+    Ahead& ahead = g_ahead;
+    if (!ahead.file || ahead.next == 0) {
+        return;
+    }
+    std::fseek(ahead.file, static_cast<long>(ahead.wanted), SEEK_SET);
+    ahead.at = ahead.wanted;
+    ahead.length = std::fread(ahead.data.data(), 1, ahead.next, ahead.file);
+    ahead.next = 0;
+}
+
+}
+#endif
+
 void read(uint64_t offset, uint32_t length, uint32_t destination) {
     static const bool logging = std::getenv("WP_LOG_DISC") != nullptr;
     uint8_t* output = host(destination);
@@ -315,7 +363,11 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
             }
         }
         constexpr size_t kMostOpenFiles = 64;
+#ifdef __3DS__
+        std::mutex& open_mutex = g_open_mutex;
+#else
         static std::mutex open_mutex;
+#endif
         static std::map<std::string, std::FILE*> open_files;
         std::lock_guard<std::mutex> open_lock(open_mutex);
         auto open = open_files.find(it->path);
@@ -325,6 +377,9 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
                     std::fclose(handle);
                 }
                 open_files.clear();
+#ifdef __3DS__
+                g_ahead.file = nullptr;
+#endif
                 open = open_files.end();
             }
             if (std::FILE* opened = std::fopen(it->path.c_str(), "rb")) {
@@ -337,8 +392,15 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
                          destination, it->path.c_str(), file ? "" : " (missing)");
         }
         if (file) {
-            std::fseek(file, static_cast<long>(start - it->offset), SEEK_SET);
-            std::fread(output + (start - offset), 1, static_cast<size_t>(stop - start), file);
+#ifdef __3DS__
+            const bool ready = take_ahead(file, start - it->offset, output + (start - offset), static_cast<size_t>(stop - start));
+#else
+            constexpr bool ready = false;
+#endif
+            if (!ready) {
+                std::fseek(file, static_cast<long>(start - it->offset), SEEK_SET);
+                std::fread(output + (start - offset), 1, static_cast<size_t>(stop - start), file);
+            }
         }
         double spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         log::write("disc", "read %u bytes from %s%s in %.2f ms", static_cast<uint32_t>(stop - start), it->path.c_str(), file ? "" : " (missing)", spent);
@@ -375,13 +437,20 @@ void reader_thread() {
             g_finished_reads.push_back(job.request);
         }
         g_reader_done.notify_all();
+#ifdef __3DS__
+        read_ahead();
+#endif
     }
 }
 
 }
 
 bool read_for(uint32_t request, uint64_t offset, uint32_t length, uint32_t destination) {
+#ifdef __3DS__
+    constexpr auto kLongestWait = std::chrono::milliseconds(1);
+#else
     constexpr auto kLongestWait = std::chrono::milliseconds(4);
+#endif
     static std::once_flag started;
     std::call_once(started, [] { std::thread(reader_thread).detach(); });
     std::unique_lock<std::mutex> lock(g_reader_mutex);

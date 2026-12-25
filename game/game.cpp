@@ -68,6 +68,7 @@ constexpr uint32_t kToTitle = 2;
 constexpr uint32_t kParkPrepareState = 0x804bb21c;
 constexpr uint32_t kParkPrepared = 2;
 constexpr uint32_t kInputAlarm = 0x804BA4D8;
+constexpr uint32_t kFrameAlarm = 0x804BA548;
 constexpr uint32_t kAlarmPeriod = 0x38;
 constexpr uint32_t kAlarmPending = 0x40;
 constexpr uint32_t kApplyAlarmPeriod = 0x8000efa0;
@@ -174,7 +175,6 @@ const Description& description() {
 // keep 30 fps while their file is being streamed.
 void retrace() {
     next_lookup_retrace();
-    constexpr uint32_t kFrameAlarm = 0x804BA548;
     constexpr uint32_t kPeriod = 0x38;
     constexpr uint32_t kPendingPeriod = 0x40;
     constexpr uint32_t kRunning = 0x6C;
@@ -1188,11 +1188,14 @@ constexpr uint32_t kMessageDone = 0;
 constexpr uint32_t kMessageFlags = 0x3A;
 constexpr uint8_t kMessageConfirmed = 0x04;
 constexpr uint64_t kSkipSpeed = 16;
+constexpr uint64_t kLoadingSpeed = 4;
+[[maybe_unused]] constexpr uint64_t kLoadingFrames = 2;
 constexpr uint32_t kSkipRetraceSpeed = 4;
 constexpr int64_t kSkipLongestMs = 180000;
 
 struct SceneSkip {
     bool armed = false;
+    bool fast = false;
     int64_t since = 0;
     bool charging = false;
     bool active = false;
@@ -1206,12 +1209,41 @@ struct SceneSkip {
 
 SceneSkip g_scene_skip;
 
-void set_input_period(Cpu& c, uint64_t period) {
-    write_u64(kInputAlarm + kAlarmPending, period);
+void set_alarm_period(Cpu& c, uint32_t alarm, uint64_t period) {
+    write_u64(alarm + kAlarmPending, period);
     uint32_t saved = c.r[3];
-    c.r[3] = kInputAlarm;
+    c.r[3] = alarm;
     call(c, kApplyAlarmPeriod);
     c.r[3] = saved;
+}
+
+void pace_scene(Cpu& c, uint64_t speed) {
+    SceneSkip& state = g_scene_skip;
+    const bool fast = speed > 1;
+    if (fast != state.fast) {
+        state.fast = fast;
+        set_retrace_speed(fast ? kSkipRetraceSpeed : 1);
+    }
+    const uint64_t period = read_u64(kInputAlarm + kAlarmPeriod);
+    if (fast && state.normal == 0) {
+        state.normal = period;
+    }
+    if (state.normal == 0) {
+        return;
+    }
+    const uint64_t wanted = state.normal / speed;
+    if (period != wanted) {
+        set_alarm_period(c, kInputAlarm, wanted);
+    }
+#ifdef WP_3DS
+    const uint64_t frame = state.normal * 2 / std::min(speed, kLoadingFrames);
+    if (read_u64(kFrameAlarm + kAlarmPeriod) != frame) {
+        set_alarm_period(c, kFrameAlarm, frame);
+    }
+#endif
+    if (!fast) {
+        state.normal = 0;
+    }
 }
 
 void message_update(Cpu& c, HleFunction original) {
@@ -1251,7 +1283,7 @@ void temp_pool_alloc(Cpu& c, HleFunction original) {
 
 }
 
-bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
+bool skip_scene(Cpu& c, bool scene, bool over, bool title, bool loading) {
     static const settings::LiveFlag enabled("game.skip_movies", "WP_SKIP_MOVIES");
     SceneSkip& state = g_scene_skip;
     int64_t now = steady_ms();
@@ -1275,6 +1307,9 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
             g_lone_movie = playing;
             movie_skip_step(kMoviePlayer, playing);
             if (playing) {
+                if (!state.active) {
+                    pace_scene(c, 1);
+                }
                 return false;
             }
         }
@@ -1320,7 +1355,6 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
         gx::set_veil(active ? 1.0f : 0.0f, active ? kVeilOut : kVeilIn);
         gx::set_screen_hidden(active);
         gx::set_drawing_skipped(active);
-        set_retrace_speed(active ? kSkipRetraceSpeed : 1);
         audio::set_silenced(active);
         log::write("game", active ? "cutscene skip" : "cutscene skip ends");
     }
@@ -1330,19 +1364,7 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
         state.confirming = confirming;
         input::set_auto_confirm(confirming, input::kButtonA | input::kButtonTwo);
     }
-    uint64_t period = read_u64(kInputAlarm + kAlarmPeriod);
-    if (active && state.normal == 0 && period != 0) {
-        state.normal = period;
-    }
-    if (state.normal != 0) {
-        uint64_t wanted = active ? state.normal / kSkipSpeed : state.normal;
-        if (period != wanted) {
-            set_input_period(c, wanted);
-        }
-        if (!active) {
-            state.normal = 0;
-        }
-    }
+    pace_scene(c, active ? kSkipSpeed : loading && movie != kMoviePlaying && !g_boot_fast ? kLoadingSpeed : 1);
     if (active) {
         hint::busy("hint.skipping_scene");
         state.hinted = true;

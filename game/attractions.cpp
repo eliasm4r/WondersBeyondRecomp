@@ -213,6 +213,65 @@ int friend_count(uint32_t save) {
     return friends;
 }
 
+int brightness(uint16_t color) {
+    return (color >> 11) * 2 + (color >> 5 & 63) + (color & 31) * 2;
+}
+
+int loading_light(uint16_t& fill, uint16_t& band) {
+    constexpr auto kSettled = std::chrono::milliseconds(1000);
+    static uint16_t full_fill = 0;
+    static uint16_t full_band = 0;
+    static std::chrono::steady_clock::time_point started{};
+    static std::chrono::steady_clock::time_point last{};
+    static bool settled = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - last > kSettled) {
+        started = now;
+        settled = false;
+    }
+    last = now;
+    if ((!settled && now - started > kSettled) || brightness(fill) > brightness(full_fill)) {
+        settled = now - started > kSettled;
+        full_fill = fill;
+        full_band = band;
+    }
+    const int full = std::max(1, brightness(full_fill));
+    const int light = std::min(bottom::kFullLight, (brightness(fill) * bottom::kFullLight + full / 2) / full);
+    fill = full_fill;
+    band = full_band;
+    return light;
+}
+
+enum class Arrival { Dark, Rising, Done };
+Arrival g_arrival = Arrival::Done;
+
+int arrival_light() {
+    constexpr auto kLongestDark = std::chrono::milliseconds(3000);
+    constexpr auto kRise = std::chrono::milliseconds(1000);
+    static std::chrono::steady_clock::time_point since{};
+    static bool waiting = false;
+    const auto now = std::chrono::steady_clock::now();
+    if (g_arrival == Arrival::Done) {
+        waiting = false;
+        return bottom::kFullLight;
+    }
+    if (g_arrival == Arrival::Dark) {
+        if (!waiting) {
+            waiting = true;
+            since = now;
+        }
+        if (gx::render::top_dark() && now - since < kLongestDark) {
+            return 0;
+        }
+        g_arrival = Arrival::Rising;
+        since = now;
+    }
+    if (now - since >= kRise) {
+        g_arrival = Arrival::Done;
+    }
+    return std::min(bottom::kFullLight, static_cast<int>((now - since) * bottom::kFullLight / kRise));
+}
+
 void show_bottom(Cpu& c, bool scene, bool loading) {
     constexpr uint32_t kSaveBerries = 0x1474;
     constexpr uint32_t kSaveZone = 0x14a6;
@@ -241,6 +300,7 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
         if (!gx::render::top_colors(state.fill, state.band)) {
             return;
         }
+        state.light = loading_light(state.fill, state.band);
     } else if (scene) {
         state.screen = bottom::Screen::Dusk;
         state.skip = skipping();
@@ -257,6 +317,11 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
         if (pressed(input::kButtonPlus, pad)) {
             gx::render::freeze_top_picture();
         }
+    }
+    if (state.screen == bottom::Screen::Loading) {
+        g_arrival = Arrival::Dark;
+    } else if (g_scene == kScenePark) {
+        state.light = arrival_light();
     }
     bottom::show(state);
 }
@@ -325,7 +390,12 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     }
     bool scene = park && !loading && !choice_shown && (framed || g_hud_step - g_map_step > kSceneHiddenSteps);
     bool over = !park || loading || choice_shown || (g_skipping_framed ? frame_gone : map_shown);
-    g_skipping = skip_scene(c, scene, over, g_scene == kSceneTitle);
+#ifdef __3DS__
+    const bool hurry = park && loading;
+#else
+    const bool hurry = false;
+#endif
+    g_skipping = skip_scene(c, scene, over, g_scene == kSceneTitle, hurry);
 #ifdef __3DS__
     show_bottom(c, scene || g_skipping, loading);
 #endif

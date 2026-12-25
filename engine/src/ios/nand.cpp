@@ -13,6 +13,7 @@
 #include <cwctype>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "wp/log.h"
@@ -44,12 +45,20 @@ constexpr uint8_t kLanguageItalian = 5;
 constexpr uint8_t kLanguageDutch = 6;
 constexpr uint32_t kGameIdAddress = 0x80000000;
 constexpr int kDefaultBackups = 5;
+constexpr const char* kTemporary = "/tmp/";
+#ifdef __3DS__
+constexpr bool kSharesTemporary = true;
+#else
+constexpr bool kSharesTemporary = false;
+#endif
 constexpr auto kBackupInterval = std::chrono::minutes(1);
 
 struct OpenFile {
-    std::FILE* file;
+    std::shared_ptr<std::FILE> file;
     fs::path path;
     bool written;
+    bool shared;
+    long position;
 };
 
 fs::path g_root;
@@ -60,6 +69,8 @@ fs::path g_backups;
 bool g_backup_pending = false;
 bool g_backed_up = false;
 std::chrono::steady_clock::time_point g_last_backup;
+
+std::map<std::string, std::shared_ptr<std::FILE>> g_shared;
 
 fs::path host_path(const std::string& path) {
     fs::path relative;
@@ -448,17 +459,27 @@ bool exists(const std::string& path) {
 
 int32_t open(const std::string& path, uint32_t mode) {
     fs::path target = host_path(path);
+    const bool shared = kSharesTemporary && path.rfind(kTemporary, 0) == 0;
+    if (auto found = shared ? g_shared.find(target.string()) : g_shared.end(); found != g_shared.end()) {
+        int32_t handle = g_next_handle++;
+        g_files[handle] = OpenFile{found->second, target, false, true, 0};
+        return handle;
+    }
     std::error_code error;
     if (!fs::is_regular_file(target, error)) {
         return kNotFound;
     }
-    const char* flags = (mode & kModeWrite) ? "r+b" : "rb";
+    const char* flags = shared || (mode & kModeWrite) ? "r+b" : "rb";
     std::FILE* file = std::fopen(target.string().c_str(), flags);
     if (!file) {
         return kNotFound;
     }
     int32_t handle = g_next_handle++;
-    g_files[handle] = OpenFile{file, target, false};
+    std::shared_ptr<std::FILE> owned(file, std::fclose);
+    if (shared) {
+        g_shared[target.string()] = owned;
+    }
+    g_files[handle] = OpenFile{owned, target, false, shared, 0};
     return handle;
 }
 
@@ -467,7 +488,13 @@ int32_t read(int32_t handle, uint32_t destination, uint32_t length) {
     if (it == g_files.end()) {
         return kInvalid;
     }
-    return static_cast<int32_t>(std::fread(host(destination), 1, length, it->second.file));
+    OpenFile& open = it->second;
+    if (open.shared) {
+        std::fseek(open.file.get(), open.position, SEEK_SET);
+    }
+    const size_t found = std::fread(host(destination), 1, length, open.file.get());
+    open.position += static_cast<long>(found);
+    return static_cast<int32_t>(found);
 }
 
 static bool changes(std::FILE* file, const uint8_t* data, uint32_t length) {
@@ -483,11 +510,15 @@ int32_t write(int32_t handle, uint32_t source, uint32_t length) {
     if (it == g_files.end()) {
         return kInvalid;
     }
-    if (it->second.path.filename().string().rfind("Pic", 0) == 0 && screenshot::photo_pending() && changes(it->second.file, host(source), length)) {
+    if (it->second.path.filename().string().rfind("Pic", 0) == 0 && screenshot::photo_pending() && changes(it->second.file.get(), host(source), length)) {
         screenshot::photo_stored();
     }
-    int32_t written = static_cast<int32_t>(std::fwrite(host(source), 1, length, it->second.file));
-    std::fflush(it->second.file);
+    if (it->second.shared) {
+        std::fseek(it->second.file.get(), it->second.position, SEEK_SET);
+    }
+    int32_t written = static_cast<int32_t>(std::fwrite(host(source), 1, length, it->second.file.get()));
+    it->second.position += written;
+    std::fflush(it->second.file.get());
     it->second.written = true;
     return written;
 }
@@ -498,10 +529,16 @@ int32_t seek(int32_t handle, int32_t offset, int32_t whence) {
         return kInvalid;
     }
     static const int kOrigins[] = {SEEK_SET, SEEK_CUR, SEEK_END};
-    if (whence < 0 || whence > 2 || std::fseek(it->second.file, offset, kOrigins[whence]) != 0) {
+    OpenFile& open = it->second;
+    if (whence == 1 && open.shared) {
+        offset += static_cast<int32_t>(open.position);
+        whence = 0;
+    }
+    if (whence < 0 || whence > 2 || std::fseek(open.file.get(), offset, kOrigins[whence]) != 0) {
         return kInvalid;
     }
-    return static_cast<int32_t>(std::ftell(it->second.file));
+    open.position = std::ftell(open.file.get());
+    return static_cast<int32_t>(open.position);
 }
 
 void close(int32_t handle) {
@@ -509,7 +546,6 @@ void close(int32_t handle) {
     if (it == g_files.end()) {
         return;
     }
-    std::fclose(it->second.file);
     bool saved = it->second.written && inside_save(it->second.path);
     g_files.erase(it);
     if (saved || g_backup_pending) {
@@ -521,6 +557,7 @@ void close(int32_t handle) {
 }
 
 int32_t create_file(const std::string& path) {
+    g_shared.clear();
     fs::path target = host_path(path);
     std::error_code error;
     if (fs::exists(target, error)) {
@@ -549,6 +586,7 @@ int32_t remove(const std::string& path) {
     if (host_path(path) == g_root) {
         return kInvalid;
     }
+    g_shared.clear();
     std::error_code error;
     return fs::remove_all(host_path(path), error) > 0 ? 0 : kNotFound;
 }
@@ -559,6 +597,7 @@ int32_t rename(const std::string& from, const std::string& to) {
     if (host_path(from) == g_root || target == g_root) {
         return kInvalid;
     }
+    g_shared.clear();
     fs::rename(host_path(from), target, error);
     if (error) {
         return kNotFound;
