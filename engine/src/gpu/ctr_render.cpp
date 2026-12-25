@@ -373,9 +373,40 @@ Part build_part(const Input& a, const Input& b, const Input& c, const Input& d, 
     return part;
 }
 
+struct SharedMaps {
+    uint8_t first[8];
+};
+
+SharedMaps shared_maps() {
+    const uint32_t* bp = bp_registers();
+    const uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
+    SharedMaps shared;
+    uint32_t used = 0;
+    for (uint32_t i = 0; i < stages; i++) {
+        const uint32_t order = bp[0x28 + i / 2] >> (12 * (i & 1));
+        used |= order & 0x40 ? 1u << (order & 7) : 0;
+    }
+    const bool crowded = __builtin_popcount(used) > 3;
+    auto same_image = [&](uint32_t a, uint32_t b) {
+        auto at = [](uint32_t base, uint32_t map) { return map < 4 ? base + map : base + 0x20 + map - 4; };
+        return bp[at(0x88, a)] == bp[at(0x88, b)] && bp[at(0x94, a)] == bp[at(0x94, b)];
+    };
+    for (uint32_t map = 0; map < 8; map++) {
+        shared.first[map] = static_cast<uint8_t>(map);
+        for (uint32_t earlier = 0; crowded && (used >> map & 1) && earlier < map; earlier++) {
+            if ((used >> earlier & 1) && same_image(earlier, map)) {
+                shared.first[map] = static_cast<uint8_t>(earlier);
+                break;
+            }
+        }
+    }
+    return shared;
+}
+
 void find_units(int units[3]) {
     const uint32_t* bp = bp_registers();
     uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
+    const SharedMaps shared = shared_maps();
     units[0] = units[1] = units[2] = -1;
     for (uint32_t i = 0; i < stages; i++) {
         uint32_t order_word = bp[0x28 + i / 2];
@@ -383,7 +414,7 @@ void find_units(int units[3]) {
         if (!(order & 0x40)) {
             continue;
         }
-        int map = static_cast<int>(order & 7);
+        int map = shared.first[order & 7];
         for (int u = 0; u < 3; u++) {
             if (units[u] < 0) {
                 units[u] = map;
@@ -437,6 +468,7 @@ void translate_tev(const bool present[3]) {
     const uint32_t* bp = bp_registers();
     const uint32_t* konst = konst_registers();
     const uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
+    const SharedMaps shared = shared_maps();
     Translation translation;
     uint32_t slot = 0;
     bool absent[4] = {};
@@ -494,7 +526,7 @@ void translate_tev(const bool present[3]) {
         Kind tex = Kind::One;
         bool missing = false;
         if (order & 0x40) {
-            int map = static_cast<int>(order & 7);
+            int map = shared.first[order & 7];
             bool held = false;
             for (int u = 0; u < 3 && !held; u++) {
                 if (translation.units[u] < 0) {
@@ -514,7 +546,7 @@ void translate_tev(const bool present[3]) {
         const uint32_t inputs[4] = {(ce >> 12) & 15, (ce >> 8) & 15, (ce >> 4) & 15, ce & 15};
         auto lost = [&](uint32_t sel) { return (missing && (sel == 8 || sel == 9)) || (sel < 8 && absent[sel >> 1]); };
         if (lost(inputs[0]) || lost(inputs[1]) || lost(inputs[2]) || lost(inputs[3])) {
-            uint32_t kept = kNothing;
+            uint32_t kept = inputs[0] == kNothing && inputs[3] != kNothing && !lost(inputs[3]) ? inputs[3] : kNothing;
             for (uint32_t sel : {inputs[0], inputs[1], inputs[2], inputs[3]}) {
                 if (kept == kNothing && sel != kNothing && !lost(sel)) {
                     kept = sel;
@@ -684,6 +716,10 @@ uint64_t tev_key(const bool present[3], const uint32_t intensity[3]) {
     }
     for (uint32_t i = 0; i < 8; i++) {
         mix(konst[i]);
+    }
+    const SharedMaps shared = shared_maps();
+    for (uint8_t map : shared.first) {
+        mix(map);
     }
     mix(static_cast<uint32_t>(present[0]) | (static_cast<uint32_t>(present[1]) << 1) | (static_cast<uint32_t>(present[2]) << 2) | (intensity[0] << 3) | (intensity[1] << 5) | (intensity[2] << 7));
     return hash;

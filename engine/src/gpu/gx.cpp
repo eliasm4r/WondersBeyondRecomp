@@ -3198,7 +3198,7 @@ void call_known_list(uint32_t address, uint32_t length) {
     if (g_known_lists.size() > kKnownListLimit) {
         g_known_lists.clear();
     }
-    KnownList& known = g_known_lists[(static_cast<uint64_t>(address) << 32) | length];
+    KnownList& known = g_known_lists[(static_cast<uint64_t>(length) << 32) | address];
     const bool skipped = !g_render_enabled || g_drawing_skipped.load(std::memory_order_relaxed);
     const uint64_t state = list_state();
     const uint64_t sample = list_sample(data, length);

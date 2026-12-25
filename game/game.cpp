@@ -1203,6 +1203,7 @@ struct SceneSkip {
     bool hinted = false;
     bool confirming = false;
     uint64_t normal = 0;
+    uint64_t speed = 1;
     uint64_t step = 0;
     uint64_t message_waits = 0;
 };
@@ -1220,6 +1221,7 @@ void set_alarm_period(Cpu& c, uint32_t alarm, uint64_t period) {
 void pace_scene(Cpu& c, uint64_t speed) {
     SceneSkip& state = g_scene_skip;
     const bool fast = speed > 1;
+    state.speed = speed;
     if (fast != state.fast) {
         state.fast = fast;
         set_retrace_speed(fast ? kSkipRetraceSpeed : 1);
@@ -1243,6 +1245,30 @@ void pace_scene(Cpu& c, uint64_t speed) {
 #endif
     if (!fast) {
         state.normal = 0;
+    }
+}
+
+void loading_pokemon_update(Cpu& c, HleFunction original) {
+    constexpr uint32_t kSetAnimationRate = 0x801629D0;
+    constexpr uint32_t kEveryAnimation = 0x3F;
+    constexpr uint32_t kLoadingModels = 0x04;
+    constexpr uint32_t kLoadingModelCount = 5;
+    static uint64_t applied = 1;
+    const uint32_t menu = c.r[3];
+    original(c);
+    const uint64_t speed = g_scene_skip.speed;
+    if (speed == 1 && applied == 1) {
+        return;
+    }
+    applied = speed;
+    for (uint32_t i = 0; i < kLoadingModelCount; i++) {
+        const uint32_t model = rd32(menu + kLoadingModels + 4 * i);
+        if (model != 0) {
+            c.r[3] = model;
+            c.r[4] = kEveryAnimation;
+            c.f[1] = 1.0 / static_cast<double>(speed);
+            call(c, kSetAnimationRate);
+        }
     }
 }
 
@@ -1572,7 +1598,7 @@ HookFunction hook(const char* name) {
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
                    {"DanceJudge", dance_judge}, {"KPADRead", kpad_read}, {"CullingFrustum", culling_frustum}, {"ReadUncompLZ", read_uncomp_lz}, {"MoviePlayerUpdate", movie_player_update}, {"TaskExecute", task_execute}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
-                   {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
+                   {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LoadingPokemonUpdate", loading_pokemon_update}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},
                    {"AudioSystemInit", audio_hardware_setup}, {"AudioRateConverterInit", audio_hardware_setup}, {"MixerDspInit", audio_hardware_setup},
                    {"DspCheckMailToDsp", dsp_mail_taken}, {"Checksum", checksum}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},
