@@ -69,13 +69,14 @@ constexpr ViewShape kViews[kViewCount] = {
 constexpr float kBottomStretch = 400.0f / 320.0f;
 constexpr uint32_t kPictureAcross = 256;
 constexpr uint32_t kPictureAlong = 512;
-constexpr float kPausedLight = 0.6f;
+constexpr uint32_t kBlur = 8;
 constexpr uint32_t kPictureIdleFrames = 2;
 uint32_t g_view = kTopView;
 C3D_Tex g_pictures[2]{};
 std::atomic<int> g_picture{-1};
 std::atomic<uint32_t> g_picture_frame{0};
 C3D_Tex g_frozen{};
+C3D_Tex g_blurred{};
 bool g_have_frozen = false;
 std::atomic<bool> g_freeze{false};
 uint32_t g_views_drawn = 0;
@@ -1095,8 +1096,8 @@ void apply_state() {
     }
 }
 
-bool make_picture(C3D_Tex& texture) {
-    if (!init_texture(&texture, kPictureAcross, kPictureAlong, GPU_RGB565, false)) {
+bool make_picture(C3D_Tex& texture, uint32_t across = kPictureAcross, uint32_t along = kPictureAlong) {
+    if (!init_texture(&texture, across, along, GPU_RGB565, false)) {
         texture.data = nullptr;
         return false;
     }
@@ -1105,9 +1106,9 @@ bool make_picture(C3D_Tex& texture) {
     return true;
 }
 
-uint32_t picture_texel(uint32_t x, uint32_t y) {
-    const uint32_t row = kPictureAlong - 1 - x;
-    return ((row / 8) * (kPictureAcross / 8) + y / 8) * 64 + morton(y & 7, row & 7);
+uint32_t picture_texel(uint32_t x, uint32_t y, uint32_t across = kPictureAcross, uint32_t along = kPictureAlong) {
+    const uint32_t row = along - 1 - x;
+    return ((row / 8) * (across / 8) + y / 8) * 64 + morton(y & 7, row & 7);
 }
 
 void make_pictures() {
@@ -1116,7 +1117,35 @@ void make_pictures() {
     }
 }
 
+void blur_top(const uint8_t* shown) {
+    constexpr uint32_t kAcross = kPictureAcross / kBlur;
+    constexpr uint32_t kAlong = kPictureAlong / kBlur;
+    if (!g_blurred.data && !make_picture(g_blurred, kAcross, kAlong)) {
+        return;
+    }
+    uint16_t* out = static_cast<uint16_t*>(g_blurred.data);
+    for (uint32_t x = 0; x < kAlong; x++) {
+        for (uint32_t y = 0; y < kAcross; y++) {
+            const uint32_t left = std::min(x, 400 / kBlur - 1) * kBlur;
+            const uint32_t top = std::min(y, 240 / kBlur - 1) * kBlur;
+            uint32_t sum[3] = {};
+            for (uint32_t i = 0; i < kBlur * kBlur; i++) {
+                const uint8_t* c = shown + ((left + i / kBlur) * 240 + 239 - top - i % kBlur) * 3;
+                for (int k = 0; k < 3; k++) {
+                    sum[k] += c[k];
+                }
+            }
+            for (uint32_t& value : sum) {
+                value /= kBlur * kBlur;
+            }
+            out[picture_texel(x, y, kAcross, kAlong)] = static_cast<uint16_t>((sum[2] >> 3) << 11 | (sum[1] >> 2) << 5 | sum[0] >> 3);
+        }
+    }
+    GSPGPU_FlushDataCache(g_blurred.data, g_blurred.size);
+}
+
 void freeze_top(const uint8_t* shown) {
+    blur_top(shown);
     if (!g_frozen.data && !make_picture(g_frozen)) {
         return;
     }
@@ -1131,7 +1160,7 @@ void freeze_top(const uint8_t* shown) {
     g_have_frozen = true;
 }
 
-void draw_picture(C3D_Tex& texture, C3D_RenderTarget* target, float width, float light) {
+void draw_picture(C3D_Tex& texture, C3D_RenderTarget* target, float width) {
     if (!texture.data) {
         return;
     }
@@ -1159,7 +1188,7 @@ void draw_picture(C3D_Tex& texture, C3D_RenderTarget* target, float width, float
     for (int i = 0; i < 6; i++) {
         const float x = corners[i][0];
         const float y = corners[i][1];
-        out[i] = {{x * 2.0f - 1.0f, 1.0f - y * 2.0f, 0.5f, 1.0f}, {light, light, light, 1.0f}, {{y * down, x * along}, {0.0f, 0.0f}, {0.0f, 0.0f}}};
+        out[i] = {{x * 2.0f - 1.0f, 1.0f - y * 2.0f, 0.5f, 1.0f}, {1.0f, 1.0f, 1.0f, 1.0f}, {{y * down, x * along}, {0.0f, 0.0f}, {0.0f, 0.0f}}};
     }
     C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(g_used), 6);
     g_used += 6;
@@ -1172,13 +1201,14 @@ void draw_pictures() {
     g_views_before = g_views_drawn;
     g_views_drawn = 0;
     const int picture = g_picture;
-    if (picture >= 0) {
-        draw_picture(g_pictures[picture], g_bottom, 320.0f, 1.0f);
-    }
-    const bool menu = (g_views_before & 1u << kMenuView) != 0;
     const bool pad = (g_views_before & 1u << kPadView) != 0;
-    if (g_have_frozen && (menu || pad)) {
-        draw_picture(g_frozen, g_target, 400.0f, pad ? kPausedLight : 1.0f);
+    if (pad && g_blurred.data) {
+        draw_picture(g_blurred, g_bottom, 400.0f);
+    } else if (picture >= 0) {
+        draw_picture(g_pictures[picture], g_bottom, 320.0f);
+    }
+    if (g_have_frozen && (g_views_before & 1u << kMenuView) != 0) {
+        draw_picture(g_frozen, g_target, 400.0f);
     }
 }
 

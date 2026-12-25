@@ -79,6 +79,7 @@ uint64_t g_choice_step = 0;
 uint64_t g_frame_step = 0;
 #ifdef __3DS__
 uint64_t g_title_step = 0;
+uint64_t g_menu_step = 0;
 #endif
 std::chrono::steady_clock::time_point g_hud_drawn{};
 bool g_skipping = false;
@@ -131,6 +132,7 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
 namespace {
 
 constexpr uint32_t kMenuLayoutReturn = 0x80143b1c;
+constexpr uint32_t kLoadingLayoutReturn = 0x801440e0;
 
 void draw_layout_in(Cpu& c, HleFunction original, uint32_t view) {
     constexpr uint32_t kShown = 0x2C;
@@ -168,6 +170,7 @@ void draw_menu_layout(Cpu& c, HleFunction original) {
             gx::render::freeze_top_picture();
         }
     } else {
+        g_menu_step = g_hud_step;
         draw_layout_in(c, original, gx::render::kMenuView);
     }
 }
@@ -228,7 +231,9 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
     }
     bottom::State state;
     if (g_scene == kSceneTitle) {
-        state.screen = g_title_step != 0 && g_hud_step - g_title_step <= kShownSteps ? bottom::Screen::Title : bottom::Screen::Night;
+        const bool menu = g_menu_step != 0 && g_hud_step - g_menu_step <= kShownSteps;
+        const bool title = g_title_step != 0 && g_hud_step - g_title_step <= kShownSteps;
+        state.screen = title && !menu ? bottom::Screen::Title : bottom::Screen::Night;
     } else if (g_scene != kScenePark) {
         state.screen = bottom::Screen::Dusk;
     } else if (loading) {
@@ -283,7 +288,7 @@ void layout_draw(Cpu& c, HleFunction original) {
         draw_menu_layout(c, original);
         return;
     }
-    if (draw_pad_layout(c, original) || (bottom::shown() == bottom::Screen::Loading && guest_text_is(c.r[3] + kLayoutName, "MnFdLoading"))) {
+    if (draw_pad_layout(c, original) || (bottom::shown() == bottom::Screen::Loading && c.lr == kLoadingLayoutReturn)) {
         return;
     }
 #endif
