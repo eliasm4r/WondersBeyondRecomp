@@ -53,7 +53,7 @@ if (-not $DevkitPro) {
     Write-Host 'The compiler for the Switch comes from devkitPro. Its installer is downloaded and opened now.'
     Write-Host 'In the installer:'
     Write-Host '  - keep the folder it suggests (C:\devkitPro)'
-    Write-Host '  - leave the tick at "Switch Development" and remove the others'
+    Write-Host '  - leave the tick at "Switch Development" and remove the others ("Minimal System" always stays)'
     Write-Host '  - let it run to the end, then close it'
     if (-not (Confirm-Step 'Download and open it?')) { Stop-Here 'Nothing was installed. The build needs devkitPro.' }
     $folder = Join-Path $Root 'toolchain\downloads'

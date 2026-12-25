@@ -1,0 +1,190 @@
+# Building PokéPark Switch and PokéPark Switch 2
+
+These scripts turn your own disc image of PokéPark 2 into a program for your Switch or Switch 2. You need no programming
+knowledge: start the script for your system and answer its questions.
+
+| System | Script |
+| --- | --- |
+| Windows | `build-windows.bat` |
+| macOS | `build-macos.command` |
+| Linux | `build-linux.sh` |
+
+**Contents:** [What you need](#what-you-need) · [Windows](#windows) · [macOS](#macos) · [Linux](#linux) ·
+[What the script asks](#what-the-script-asks) · [SD card](#putting-it-on-the-sd-card) · [New version](#building-a-new-version) ·
+[Options](#options) · [Problems](#if-something-goes-wrong) · [What gets installed](#what-gets-installed-and-how-to-remove-it) ·
+[What has been tested](#what-has-been-tested)
+
+## What you need
+
+- A disc image of the **European** version, `S2LP01`, as `.iso`, `.rvz` or `.wbfs`. The American and Japanese versions do not work.
+- A Switch or Switch 2 that already runs homebrew, with about 2 GB free on its SD card.
+- A 64-bit computer with about 6 GB of free space, and an internet connection for the first run.
+- Some patience. The first run took 38 minutes on our test computer (six processor cores, with another build running beside it).
+  A build for the other console after that took 10 minutes.
+
+Unpack the project into a folder with a short, plain name, for example `C:\wonders-beyond-SW` or `wonders-beyond-SW` in your home
+folder. Spaces are fine; characters like `'`, `&`, `$` or `[` are not, and the script tells you if it finds one.
+
+## Windows
+
+1. Unpack the whole ZIP first. The script cannot run from inside it.
+2. Double-click `build-windows.bat`. If Windows warns about an unknown program, choose **More info**, then **Run anyway**.
+3. The first time, the installer of devkitPro opens. devkitPro makes the compiler for the Switch. In the installer:
+   - keep **Download and install** on the first page;
+   - in the list of parts, leave **Switch Development** ticked and untick the other consoles. **Minimal System** always stays ticked;
+   - keep the folder `C:\devkitPro`;
+   - let it run to the end and close it.
+4. Go back to the black window and answer [the questions](#what-the-script-asks).
+
+## macOS
+
+1. Open **Terminal**. Type `cd` and a space, drop the project's folder into the window and press Enter.
+2. Start the script:
+
+   ```sh
+   bash build-macos.command
+   ```
+
+   Double-clicking the file can work too, but macOS often blocks downloaded scripts that way.
+3. The first time, Apple's window for the **Command Line Tools** may open. Click Install, wait until it is done, then press Enter in Terminal.
+4. Enter your Mac's password when asked; it installs devkitPro, the compiler for the Switch. Nothing appears while you type it.
+5. Answer [the questions](#what-the-script-asks).
+
+It is made for Macs with Apple or Intel processors.
+
+## Linux
+
+1. Open a terminal in the project's folder and start the script:
+
+   ```sh
+   bash build-linux.sh
+   ```
+
+2. Enter your password when asked; it installs devkitPro, the compiler for the Switch.
+3. Answer [the questions](#what-the-script-asks).
+
+On Ubuntu, Debian and their relatives the script sets up everything. On Fedora, Arch and others, set up devkitPro's package
+manager once [as described by devkitPro](https://devkitpro.org/wiki/devkitPro_pacman), then start the script.
+
+## What the script asks
+
+It works in six steps and asks before it installs anything. Where it shows `[Y/n]`, Enter means yes.
+
+1. **Installing what is missing.** It lists what it wants to install and asks. For the Switch 2 it also asks to add a second source,
+   the [ouncebrew](https://github.com/ouncebrew) project. Say no only if you want to build for the Switch 1.
+2. **Checking.** It prints a list with `ok` or `MISSING` for every part. There is nothing to answer.
+3. **The game data.** Type the path of your disc image, or drop the file into the window, and press Enter. The script checks that it
+   is the European version and not damaged, then extracts it. On later runs it offers to use the data that is already there.
+4. **Translating the game.** There is nothing to answer. The translated code stays on your computer.
+5. **What to build.** Type `1` for the Switch 1 or `2` for the Switch 2. Then type the folder for the finished program, or press Enter
+   for `build/finished` in the project.
+6. **Building.** This is the long part; it shows a percentage. At the end you see where the program and the game data are.
+
+You can stop with Ctrl+C at any time. Start the script again to go on; what is finished is kept.
+
+## Putting it on the SD card
+
+1. Make the folder `switch/WBrecomp/game` on the SD card.
+2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-<version>.nro` for the Switch 2 and `pokeparks1-<version>.nro`
+   for the Switch 1.
+3. Copy the whole folder `extracted` (about 1.5 GB) from the project's `game` folder into `switch/WBrecomp/game`.
+
+The card should then look like this:
+
+```text
+switch/WBrecomp/
+  pokeparks2-<version>.nro
+  game/extracted/sys/...
+  game/extracted/files/...
+```
+
+Start the Homebrew Menu **with full memory**: hold R while you start any game. Then choose PokéPark Switch 2 or PokéPark Switch.
+From the album the program does not get enough memory.
+
+The program and the game data contain parts of your copy of the game. They are for you only; please do not share them.
+
+## Building a new version
+
+1. Unpack the new version into a new folder.
+2. To save time, move the folders `game/extracted` and `toolchain` from the old project folder to the same places in the new one.
+   Windows has less in `toolchain`, but it can be moved too.
+3. Start the script again.
+4. Copy only the new `.nro` to `switch/WBrecomp`, and delete the old one if you like. Your saves and settings are in that folder and stay.
+
+If you use Git, `git pull` replaces steps 1 and 2.
+
+## Options
+
+Without options the script asks for everything. With options it can run without questions, for example:
+
+```sh
+bash build-linux.sh --disc "/path/to/game.rvz" --console 2 --output ~/switch --yes
+```
+
+On Windows, open a command prompt in the project's folder:
+
+```bat
+build-windows.bat --disc "C:\Games\game.rvz" --console 2 --output C:\switch --yes
+```
+
+The first run can still need you, even with `--yes`: for devkitPro's installer on Windows, and for your password on macOS and Linux.
+
+| Option | Meaning |
+| --- | --- |
+| `--disc FILE` | the disc image. It is extracted again even if the game data is already there |
+| `--console 1` or `2` | Switch 1 or Switch 2 |
+| `--output FOLDER` | folder for the finished program |
+| `--yes` | installs without asking and takes the standard answers. A different file of the same name is kept, the new one gets a number |
+| `--check` | only shows what is installed |
+| `--jobs NUMBER` | how many files are compiled at once. Less needs less memory |
+| `--work FOLDER` | puts the build files (about 1 GB) somewhere else |
+| `--help` | lists the options |
+
+## If something goes wrong
+
+The last lines on the screen say what happened. Starting the script again is safe: it goes on with what is still missing.
+
+| Message or problem | What to do |
+| --- | --- |
+| A part is `MISSING` | Start the script again and agree to install it |
+| `Only Switch 1 can be built for…` | The Switch 2 packages are missing. Start again and agree to add the second source |
+| `That is the American version…` | You need the European version, `S2LP01` |
+| `The disc image is damaged` | Make a new image from your disc |
+| `wrong checksum` | The download was incomplete or changed, and was deleted. Start again |
+| `The build tools cannot work in a folder with…` | Move the project to a folder with a plain name |
+| `Killed` or `out of memory` | Start again with `--jobs 1` |
+| `The ready-made shaders do not belong to this version…` | Files of two versions are mixed. Unpack the project into a new, empty folder |
+| The game does not start on the console | Compare the SD card with [the picture above](#putting-it-on-the-sd-card), and start with full memory (hold R) |
+
+To report a problem, send the file `logs/switch-build.log` from the project's folder. It contains the names of your folders, which
+often include your user name. If the file does not exist yet, send a photo of the window.
+
+## What gets installed, and how to remove it
+
+| What | Where | Size |
+| --- | --- | --- |
+| devkitPro: compiler and Switch libraries, with `libounce` and `ouncevk` from ouncebrew for the Switch 2 | `/opt/devkitpro`, on Windows `C:\devkitPro` | about 1 GB |
+| Disc reader (nodtool), CMake, Ninja, and Python if yours is older than 3.11 | `toolchain` in the project | about 0.6 GB |
+| Extracted game data | `game/extracted` in the project | about 1.5 GB |
+| Build files | `build` in the project | about 0.6 GB for each console |
+
+On Windows, Python, CMake and Ninja go into devkitPro's folder instead of `toolchain`. On Linux the script may also install `curl`,
+`wget`, `tar`, `gzip` and `ca-certificates` from your system. If the project is on a shared folder or a memory card, the build files go to
+`wonders-beyond-SW-build` in your home folder.
+
+To remove everything, delete the project's folder. Remove devkitPro only if you do not build other homebrew with it: on Windows in the
+list of installed apps, on macOS and Linux by deleting `/opt/devkitpro`.
+
+## What has been tested
+
+| System | State |
+| --- | --- |
+| Linux | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished program for both consoles |
+| macOS | **Not run on a real Mac yet.** The start script ran under macOS's old bash with stand-ins for Apple's programs; the downloads were checked |
+| Windows | **Not run on a real Windows PC yet.** The start script ran in PowerShell 7 with a stand-in for devkitPro's environment |
+
+- `.rvz` and `.iso` images were tested, `.wbfs` was not.
+- devkitPro always installs its newest compiler, 16.2.0 in the Linux test. The versions that ran on a console so far were built with
+  16.1.0. With the same compiler the script's Switch 2 program is byte for byte the one built by hand.
+
+For building by hand and for changes to the shaders, see [switch/README-Switch2.md](switch/README-Switch2.md#build).
