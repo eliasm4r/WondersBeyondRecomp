@@ -4,6 +4,7 @@
 #include "coop_rules.h"
 #include "coop_world.h"
 #include "modifiers.h"
+#include "puppets.h"
 
 #include <algorithm>
 #include <array>
@@ -271,6 +272,10 @@ void coop_steps_frame(Cpu& c, bool park) {
         stop_asking();
     }
     g_pending.erase(std::remove_if(g_pending.begin(), g_pending.end(), [](const Pending& pending) { return pending.zone != disc::current_field(); }), g_pending.end());
+    if (g_running && scene_changing()) {
+        g_running = false;
+        log::write("online", "the shared step ends with its zone");
+    }
     uint32_t manager = rd32(c.r[13] + kManager);
     if (!park || manager < 0x80000000u) {
         return;

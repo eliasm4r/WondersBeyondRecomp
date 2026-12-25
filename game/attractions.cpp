@@ -1576,8 +1576,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         }
     }
     coop_frame(c, park && !g_choosing_hero && !g_restoring_field);
-    coop_steps_frame(c, park && !loading && !g_restoring_field && !g_exit_held);
-    coop_world_frame(c, park && !loading && !g_restoring_field && !g_exit_held);
+    bool settled = park && !loading && !g_restoring_field && !g_exit_held && !scene_changing();
+    coop_steps_frame(c, settled);
+    coop_world_frame(c, settled);
     if (g_scene == kSceneTitle) {
         nand::set_coop_saves(online::synced() || coop_menu_active());
     }

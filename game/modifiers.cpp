@@ -1215,7 +1215,7 @@ void shot_effect_at(Cpu& c, HleFunction original) {
 
 
 uint32_t controlled_accessor() {
-    return g_in_park && g_frames_since_move < kPlayerActiveFrames * 60 ? g_controlled_accessor : 0;
+    return g_in_park && !scene_changing() && g_frames_since_move < kPlayerActiveFrames * 60 ? g_controlled_accessor : 0;
 }
 
 void show_player_at(const std::array<float, 3>& position) {
