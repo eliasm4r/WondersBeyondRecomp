@@ -142,6 +142,7 @@ void toggle_menu(void* window) {
     }
     g_menu.set_open(!g_menu.open());
     sync(window);
+    log::write("options", "menu %s", g_menu.open() ? "opened" : "closed");
 }
 
 std::string menu_key(void* window, unsigned key, bool repeat) {

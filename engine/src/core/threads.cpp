@@ -216,7 +216,11 @@ void restore_jump(Cpu& c, uint32_t buffer) {
 #ifdef _WIN32
     std::longjmp(*point, 1);
 #else
+#ifdef __SWITCH__
+    longjmp(*point, 1);
+#else
     _longjmp(*point, 1);
+#endif
 #endif
 }
 

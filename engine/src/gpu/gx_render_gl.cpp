@@ -2,11 +2,21 @@
 #include "wp/gx.h"
 
 #include "gx_render_common.h"
+#include "tev_source.h"
 #include "../platform/gl_window.h"
 
 #define GL_GLEXT_PROTOTYPES
+#ifdef __SWITCH__
+#include <EGL/egl.h>
+#include <GL/glcorearb.h>
+#ifdef WP_SWITCH_DIAGNOSTICS
+#include <switch.h>
+#endif
+#define SDL_GL_GetProcAddress eglGetProcAddress
+#else
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_opengl.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -33,15 +43,20 @@
 #include "wp/gx_state.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#ifndef __SWITCH__
 #include "wp/titlebar.h"
+#endif
 #include "wp/options.h"
 #include "wp/ghosts.h"
 #include "wp/hint.h"
 #include "wp/perf_overlay.h"
 #include "wp/screenshot.h"
+
+#include "gl_known_state.h"
 #include "wp/touch.h"
 #include "wp/settings.h"
 #include "wp/video.h"
+#include "wp/switch_diagnostics.h"
 
 #ifdef WP_VULKAN
 namespace wp::gx::render::opengl {
@@ -53,6 +68,251 @@ void finish_write_backs();
 bool write_back_overlaps(uint32_t address, size_t size);
 
 namespace {
+
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+using ShaderClock = std::chrono::steady_clock;
+double shader_ms(ShaderClock::time_point started) {
+    return std::chrono::duration<double, std::milli>(ShaderClock::now() - started).count();
+}
+#endif
+
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+using ProfileClock = std::chrono::steady_clock;
+struct ProfileCounter {
+    unsigned calls = 0;
+    double total_ms = 0;
+    double max_ms = 0;
+    unsigned failures = 0;
+};
+struct ProfileScope {
+    ProfileCounter& counter;
+    ProfileClock::time_point started = ProfileClock::now();
+    explicit ProfileScope(ProfileCounter& value) : counter(value) {}
+    ~ProfileScope() {
+        double ms = std::chrono::duration<double, std::milli>(ProfileClock::now() - started).count();
+        ++counter.calls;
+        counter.total_ms += ms;
+        counter.max_ms = std::max(counter.max_ms, ms);
+    }
+};
+struct GraphicsProfile {
+    ProfileClock::time_point start = ProfileClock::now();
+    ProfileCounter frame_fence;
+    ProfileCounter ring_fence;
+    ProfileCounter writeback_wait;
+    ProfileCounter swap;
+};
+GraphicsProfile g_graphics_profile;
+#ifdef __SWITCH__
+struct TextureChecks {
+    uint32_t requests = 0; // Times the game said that textures may have changed.
+    uint32_t checks = 0;
+    uint64_t bytes = 0;
+    uint32_t* left_out = nullptr;
+} g_texture_checks;
+#endif
+
+void report_graphics_profile() {
+    auto now = ProfileClock::now();
+    double seconds = std::chrono::duration<double>(now - g_graphics_profile.start).count();
+    if (seconds < 5.0) return;
+    auto report = [seconds](const char* name, const ProfileCounter& c) {
+        log::write("profile", "%s wall window=%.1f s calls=%u total=%.1f ms max=%.1f ms failures=%u",
+                   name, seconds, c.calls, c.total_ms, c.max_ms, c.failures);
+    };
+    report("frame fence", g_graphics_profile.frame_fence);
+    report("ring fence", g_graphics_profile.ring_fence);
+    report("writeback fence (including polls)", g_graphics_profile.writeback_wait);
+    report("EGL swap (successful calls = calls - failures)", g_graphics_profile.swap);
+#ifdef __SWITCH__
+    log::write("profile", "textures checked window=%.1f s requests=%u checks=%u total=%llu KB, repeated OpenGL state left out=%u",
+               seconds, g_texture_checks.requests, g_texture_checks.checks, static_cast<unsigned long long>(g_texture_checks.bytes / 1024), g_texture_checks.left_out ? *g_texture_checks.left_out : 0);
+    g_texture_checks.requests = g_texture_checks.checks = 0;
+    g_texture_checks.bytes = 0;
+    if (g_texture_checks.left_out) *g_texture_checks.left_out = 0;
+#endif
+    g_graphics_profile = GraphicsProfile{};
+    g_graphics_profile.start = now;
+}
+
+// The Switch's graphics chip counts 384 ticks in 625 ns, and the driver hands the ticks on as if they were nanoseconds.
+#ifdef __SWITCH__
+constexpr double kGpuTickMs = 625.0 / 384.0 / 1e6;
+#else
+constexpr double kGpuTickMs = 1.0 / 1e6;
+#endif
+
+// Where the GPU's time goes, from a timestamp written each time the kind of work changes. Time the GPU spends waiting
+// for more commands counts towards the kind that was running, so the sum is always the whole time: it does not say
+// whether the GPU was busy. Waiting for frame fences does.
+enum GpuWork { kGpuDraws, kGpuCopies, kGpuPresent, kGpuBetween, kGpuWorks };
+
+struct GpuTimeline {
+    using QueryCounter = void(APIENTRYP)(GLuint, GLenum);
+    using ReadResult = void(APIENTRYP)(GLuint, GLenum, GLuint64*);
+    using ReadReady = void(APIENTRYP)(GLuint, GLenum, GLuint*);
+    using GenQueries = void(APIENTRYP)(GLsizei, GLuint*);
+    static constexpr uint32_t kRing = 1024;
+    static constexpr GLenum kTimestamp = 0x8E28;
+    QueryCounter write = nullptr;
+    ReadResult read = nullptr;
+    ReadReady ready = nullptr;
+    GLuint queries[kRing] = {};
+    GpuWork works[kRing] = {};
+    uint32_t head = 0;
+    uint32_t tail = 0;
+    GpuWork current = kGpuBetween;
+    GpuWork open = kGpuBetween;
+    GLuint64 previous = 0;
+    double ms[kGpuWorks] = {};
+    unsigned times[kGpuWorks] = {};
+    unsigned dropped = 0;
+    unsigned kept_presents = 0;
+    unsigned straight_batches = 0;
+    unsigned generic_batches = 0;
+    ProfileClock::time_point start = ProfileClock::now();
+};
+GpuTimeline g_timeline;
+
+void open_timeline() {
+    GpuTimeline& t = g_timeline;
+    auto generate = reinterpret_cast<GpuTimeline::GenQueries>(eglGetProcAddress("glGenQueries"));
+    t.write = reinterpret_cast<GpuTimeline::QueryCounter>(eglGetProcAddress("glQueryCounterEXT"));
+    t.read = reinterpret_cast<GpuTimeline::ReadResult>(eglGetProcAddress("glGetQueryObjectui64vEXT"));
+    t.ready = reinterpret_cast<GpuTimeline::ReadReady>(eglGetProcAddress("glGetQueryObjectuiv"));
+    if (!generate || !t.write || !t.read || !t.ready) {
+        t.write = nullptr;
+        log::write("profile", "GPU timers unavailable");
+        return;
+    }
+    generate(GpuTimeline::kRing, t.queries);
+    log::write("profile", "GPU timers ready");
+}
+
+void gpu_work(GpuWork work) {
+    GpuTimeline& t = g_timeline;
+    if (!t.write || t.current == work) return;
+    if (t.head - t.tail >= GpuTimeline::kRing) {
+        ++t.dropped;
+        return;
+    }
+    t.current = work;
+    uint32_t slot = t.head++ % GpuTimeline::kRing;
+    t.works[slot] = work;
+    t.write(t.queries[slot], GpuTimeline::kTimestamp);
+}
+
+// What each batch and copy of one image cost, every few seconds: a timestamp after each of them.
+struct BatchCost {
+    char what = '?'; // r: vertices placed by the graphics chip, k: the same from kept models only, t: by the processor, c: copy
+    uint32_t key = 0;
+    uint32_t indices = 0;
+    uint32_t draws = 0;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    uint32_t state = 0;
+    uint32_t setup = 0;
+    uint32_t lights = 0;
+};
+struct BatchCosts {
+    static constexpr uint32_t kMost = 600;
+    GLuint queries[kMost + 1] = {};
+    BatchCost items[kMost + 1];
+    uint32_t count = 0;
+    bool made = false;
+    bool recording = false;
+    bool waiting = false;
+    ProfileClock::time_point last = ProfileClock::now();
+};
+BatchCosts g_costs;
+
+void add_cost(const BatchCost& cost) {
+    BatchCosts& c = g_costs;
+    if (c.recording && c.count <= BatchCosts::kMost) {
+        c.items[c.count] = cost;
+        g_timeline.write(c.queries[c.count++], GpuTimeline::kTimestamp);
+    }
+}
+
+/// Called between two images: ends a recording, starts one now and then, and writes a finished one to the log.
+void step_costs() {
+    BatchCosts& c = g_costs;
+    GpuTimeline& t = g_timeline;
+    if (!t.write) return;
+    if (!c.made) {
+        reinterpret_cast<GpuTimeline::GenQueries>(eglGetProcAddress("glGenQueries"))(BatchCosts::kMost + 1, c.queries);
+        c.made = true;
+    }
+    if (c.recording) {
+        c.recording = false;
+        c.waiting = c.count > 1;
+        return;
+    }
+    if (c.waiting) {
+        GLuint done = 0;
+        t.ready(c.queries[c.count - 1], 0x8867, &done);
+        if (!done) return;
+        c.waiting = false;
+        GLuint64 previous = 0;
+        GLuint64 first = 0;
+        std::string line;
+        char text[128];
+        for (uint32_t i = 0; i < c.count; i++) {
+            GLuint64 at = 0;
+            t.read(c.queries[i], 0x8866, &at);
+            if (i == 0) {
+                first = previous = at;
+                continue;
+            }
+            const BatchCost& b = c.items[i];
+            std::snprintf(text, sizeof text, " %c,%08x,%u,%u,%ux%u,%x,%x,%x,%.0f", b.what, b.key, b.indices, b.draws, b.width, b.height, b.state, b.setup, b.lights,
+                          static_cast<double>(at - previous) * kGpuTickMs * 1000.0);
+            line += text;
+            previous = at;
+            if (i % 6 == 0 || i + 1 == c.count) {
+                log::write("cost", "%s", line.c_str());
+                line.clear();
+            }
+        }
+        log::write("cost", "image: %u batches and copies, %.1f ms", c.count - 1, static_cast<double>(previous - first) * kGpuTickMs);
+        c.last = ProfileClock::now();
+        return;
+    }
+    if (std::chrono::duration<double>(ProfileClock::now() - c.last).count() >= 6.0) {
+        c.recording = true;
+        c.count = 0;
+        add_cost(BatchCost{});
+    }
+}
+
+void collect_timeline() {
+    GpuTimeline& t = g_timeline;
+    while (t.write && t.tail != t.head) {
+        uint32_t slot = t.tail % GpuTimeline::kRing;
+        GLuint done = 0;
+        t.ready(t.queries[slot], 0x8867, &done); // GL_QUERY_RESULT_AVAILABLE
+        if (!done) break;
+        GLuint64 at = 0;
+        t.read(t.queries[slot], 0x8866, &at); // GL_QUERY_RESULT
+        if (t.previous && at > t.previous) {
+            t.ms[t.open] += static_cast<double>(at - t.previous) * kGpuTickMs;
+            ++t.times[t.open];
+        }
+        t.previous = at;
+        t.open = t.works[slot];
+        ++t.tail;
+    }
+    double seconds = std::chrono::duration<double>(ProfileClock::now() - t.start).count();
+    if (seconds < 5.0) return;
+    log::write("profile", "GPU window=%.1f s draws=%.0f ms (%u) copies=%.0f ms (%u) presents=%.0f ms (%u) between=%.0f ms dropped=%u unchanged presents skipped=%u batches straight=%u generic=%u",
+               seconds, t.ms[kGpuDraws], t.times[kGpuDraws], t.ms[kGpuCopies], t.times[kGpuCopies], t.ms[kGpuPresent], t.times[kGpuPresent],
+               t.ms[kGpuBetween], t.dropped, t.kept_presents, t.straight_batches, t.generic_batches);
+    for (double& value : t.ms) value = 0;
+    for (unsigned& value : t.times) value = 0;
+    t.dropped = t.kept_presents = t.straight_batches = t.generic_batches = 0;
+    t.start = ProfileClock::now();
+}
+#endif
 
 #define WP_GL_FUNCTIONS(X)                                                                                                                                  \
     X(ActiveTexture) X(AttachShader) X(BindBuffer) X(BindBufferBase) X(BindFramebuffer) X(BindSampler) X(BindTexture) X(BindVertexArray)              \
@@ -84,6 +344,22 @@ float g_most_anisotropy = 1.0f;
 int g_anisotropy = 1;
 constexpr GLenum kMaxAnisotropy = 0x84FE;
 constexpr GLenum kMostAnisotropy = 0x84FF;
+#ifdef __SWITCH__
+// Every OpenGL call of the program is in this file, on one thread and one context, as the known state needs.
+using Known = KnownState<Gl>;
+#endif
+
+/// Binds a texture to a unit. Leaves another unit selected only if it has to.
+void bind_unit(GLuint unit, GLenum target, GLuint texture) {
+#ifdef __SWITCH__
+    if (Known::has_texture(unit, target, texture)) {
+        return;
+    }
+#endif
+    gl.ActiveTexture(GL_TEXTURE0 + unit);
+    gl.BindTexture(target, texture);
+}
+
 using BufferStorage = void (*)(GLenum, GLsizeiptr, const void*, GLbitfield);
 BufferStorage g_buffer_storage = nullptr;
 
@@ -905,6 +1181,8 @@ struct CachedTexture {
     uint32_t format = 0;
     uint32_t levels = 0;
     uint64_t verified_epoch = ~0ull;
+    uint64_t verified_frame = ~0ull;
+    uint32_t steady = 0; // Images in a row on which it was used and had not changed.
     bool mipmaps = false;
     bool custom = false;
 };
@@ -945,6 +1223,7 @@ struct PendingWriteBack {
 
 struct Program {
     GLuint id = 0;
+    GLuint pipeline = 0;
     GLint flip = -1;
     GLint row = -1;
 };
@@ -1123,9 +1402,20 @@ GLuint compile_stage(GLenum type, const std::string& original) {
     std::string source = for_context(type, original);
     const char* text = source.c_str();
     gl.ShaderSource(shader, 1, &text, nullptr);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    auto compile_started = ShaderClock::now();
+#endif
     gl.CompileShader(shader);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    double compile_time = shader_ms(compile_started);
+    auto status_started = ShaderClock::now();
+#endif
     GLint ok = 0;
     gl.GetShaderiv(shader, GL_COMPILE_STATUS, &ok);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    log::write("video", "shader experiment: base stage=%s compile_call=%.1f ms status_call=%.1f ms ok=%d",
+               type == GL_VERTEX_SHADER ? "vertex" : "fragment", compile_time, shader_ms(status_started), ok);
+#endif
     if (!ok) {
         char log[4096];
         gl.GetShaderInfoLog(shader, sizeof log, nullptr, log);
@@ -1134,6 +1424,45 @@ GLuint compile_stage(GLenum type, const std::string& original) {
         return 0;
     }
     return shader;
+}
+
+constexpr GLuint kRowsUnit = kTextureMaps;
+const char* const kEarlyPrefix = "#extension GL_ARB_shader_image_load_store : require\nlayout(early_fragment_tests) in;\n";
+bool g_pipeline_used = false;
+
+struct Stages {
+    decltype(&::glProgramParameteri) ProgramParameteri = nullptr;
+    decltype(&::glGenProgramPipelines) GenProgramPipelines = nullptr;
+    decltype(&::glDeleteProgramPipelines) DeleteProgramPipelines = nullptr;
+    decltype(&::glBindProgramPipeline) BindProgramPipeline = nullptr;
+    decltype(&::glUseProgramStages) UseProgramStages = nullptr;
+    decltype(&::glActiveShaderProgram) ActiveShaderProgram = nullptr;
+    decltype(&::glValidateProgramPipeline) ValidateProgramPipeline = nullptr;
+    decltype(&::glGetProgramPipelineiv) GetProgramPipelineiv = nullptr;
+    decltype(&::glGetProgramPipelineInfoLog) GetProgramPipelineInfoLog = nullptr;
+    bool tried = false;
+    bool separate = false;
+    GLuint vertex[2] = {};
+    GLint row = -1;
+};
+
+Stages g_stages;
+
+void use_program(GLuint id) {
+    gl.UseProgram(id);
+    g_pipeline_used = false;
+}
+
+void use_program(const Program& program) {
+    if (!program.pipeline) {
+        use_program(program.id);
+        return;
+    }
+    if (!g_pipeline_used) {
+        gl.UseProgram(0);
+        g_pipeline_used = true;
+    }
+    g_stages.BindProgramPipeline(program.pipeline);
 }
 
 bool link(Program& program, const std::string& vertex, const std::string& fragment) {
@@ -1145,11 +1474,24 @@ bool link(Program& program, const std::string& vertex, const std::string& fragme
     GLuint id = gl.CreateProgram();
     gl.AttachShader(id, vs);
     gl.AttachShader(id, fs);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    auto link_started = ShaderClock::now();
+#endif
     gl.LinkProgram(id);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    double link_time = shader_ms(link_started);
+#endif
     gl.DeleteShader(vs);
     gl.DeleteShader(fs);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    auto status_started = ShaderClock::now();
+#endif
     GLint ok = 0;
     gl.GetProgramiv(id, GL_LINK_STATUS, &ok);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    log::write("video", "shader experiment: base program link_call=%.1f ms status_call=%.1f ms ok=%d",
+               link_time, shader_ms(status_started), ok);
+#endif
     if (!ok) {
         char log[4096];
         gl.GetProgramInfoLog(id, sizeof log, nullptr, log);
@@ -1162,11 +1504,150 @@ bool link(Program& program, const std::string& vertex, const std::string& fragme
 }
 
 void bind_samplers(GLuint program, std::initializer_list<const char*> names) {
-    gl.UseProgram(program);
+    use_program(program);
     GLint unit = 0;
     for (const char* name : names) {
         gl.Uniform1i(gl.GetUniformLocation(program, name), unit++);
     }
+}
+
+// The Switch's Mesa translates the vertex shader again for every program it is part of, which takes longer than all the
+// rest of the program. So there the vertex shader is a program of its own, and all pixel shaders share it.
+std::string for_separate_stage(std::string source) {
+    const std::pair<const char*, const char*> varyings[] = {
+        {" vec4 v_c0;", "layout(location = 0) "}, {" vec4 v_c1;", "layout(location = 1) "}, {" vec3 v_uv[8];", "layout(location = 2) "}};
+    for (const auto& [name, location] : varyings) {
+        for (const char* direction : {"\nin", "\nout"}) {
+            size_t at = source.find(std::string(direction) + name);
+            if (at != std::string::npos) {
+                source.insert(at + 1, location);
+            }
+        }
+    }
+    return source;
+}
+
+bool linked(GLuint id, const char* what) {
+    GLint ok = 0;
+    gl.GetProgramiv(id, GL_LINK_STATUS, &ok);
+    if (!ok) {
+        char text[4096] = {};
+        gl.GetProgramInfoLog(id, sizeof text, nullptr, text);
+        log::write("video", "%s did not link: %s", what, text);
+    }
+    return ok != 0;
+}
+
+GLuint link_stage(GLenum type, const std::string& source) {
+    GLuint shader = compile_stage(type, for_separate_stage(source));
+    if (!shader) {
+        return 0;
+    }
+    GLuint id = gl.CreateProgram();
+    g_stages.ProgramParameteri(id, GL_PROGRAM_SEPARABLE, GL_TRUE);
+    gl.AttachShader(id, shader);
+    gl.LinkProgram(id);
+    gl.DeleteShader(shader);
+    if (!linked(id, "a separate shader stage")) {
+        gl.DeleteProgram(id);
+        return 0;
+    }
+    return id;
+}
+
+bool separate_stages() {
+#ifdef __SWITCH__
+    Stages& stages = g_stages;
+    if (stages.tried) {
+        return stages.separate;
+    }
+    stages.tried = true;
+    bool ok = true;
+#define WP_GL_LOAD_STAGES(name)                                                                  \
+    stages.name = reinterpret_cast<decltype(stages.name)>(SDL_GL_GetProcAddress("gl" #name));    \
+    ok = ok && stages.name != nullptr;
+    WP_GL_LOAD_STAGES(ProgramParameteri)
+    WP_GL_LOAD_STAGES(GenProgramPipelines)
+    WP_GL_LOAD_STAGES(DeleteProgramPipelines)
+    WP_GL_LOAD_STAGES(BindProgramPipeline)
+    WP_GL_LOAD_STAGES(UseProgramStages)
+    WP_GL_LOAD_STAGES(ActiveShaderProgram)
+    WP_GL_LOAD_STAGES(ValidateProgramPipeline)
+    WP_GL_LOAD_STAGES(GetProgramPipelineiv)
+    WP_GL_LOAD_STAGES(GetProgramPipelineInfoLog)
+#undef WP_GL_LOAD_STAGES
+    stages.separate = ok;
+    log::write("video", ok ? "all pixel shaders share one vertex program" : "each pixel shader links its own vertex shader: no program pipelines");
+#endif
+    return g_stages.separate;
+}
+
+// Puts a pixel stage together with the shared vertex stage of its kind. When the graphics driver refuses, everything
+// goes back to whole programs.
+bool join_stages(Program& program, GLuint fragment, int kind) {
+    Stages& stages = g_stages;
+    if (!stages.vertex[kind]) {
+        GLuint id = link_stage(GL_VERTEX_SHADER, kind ? kRunVertex : kTevVertex);
+        if (!id) {
+            stages.separate = false;
+            return false;
+        }
+        stages.vertex[kind] = id;
+        use_program(id);
+        gl.Uniform1i(gl.GetUniformLocation(id, "depth_zero_to_one"), g_device.clip_control ? 1 : 0);
+        if (kind) {
+            gl.Uniform1i(gl.GetUniformLocation(id, "rows"), static_cast<GLint>(kRowsUnit));
+            stages.row = gl.GetUniformLocation(id, "run_row");
+        }
+    }
+    GLuint pipeline = 0;
+    stages.GenProgramPipelines(1, &pipeline);
+    stages.UseProgramStages(pipeline, GL_VERTEX_SHADER_BIT, stages.vertex[kind]);
+    stages.UseProgramStages(pipeline, GL_FRAGMENT_SHADER_BIT, fragment);
+    stages.ActiveShaderProgram(pipeline, stages.vertex[kind]);
+    stages.ValidateProgramPipeline(pipeline);
+    GLint valid = 0;
+    stages.GetProgramPipelineiv(pipeline, GL_VALIDATE_STATUS, &valid);
+    if (!valid) {
+        char text[1024] = {};
+        stages.GetProgramPipelineInfoLog(pipeline, sizeof text, nullptr, text);
+        log::write("video", "back to whole programs, the shared vertex program was refused: %s", text);
+        stages.DeleteProgramPipelines(1, &pipeline);
+        stages.separate = false;
+        return false;
+    }
+    program.id = fragment;
+    program.pipeline = pipeline;
+    program.row = kind ? stages.row : -1;
+    return true;
+}
+
+void bind_tev_inputs(GLuint id) {
+    bind_samplers(id, {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "rows"});
+    gl.Uniform1i(gl.GetUniformLocation(id, "depth_zero_to_one"), g_device.clip_control ? 1 : 0);
+    gl.UniformBlockBinding(id, gl.GetUniformBlockIndex(id, "Constants"), 0);
+}
+
+// The shaders that work for every material. Both kinds share their pixel stages.
+bool link_generic(Program& program, int kind, bool early) {
+    static GLuint stages[2] = {};
+    const std::string fragment = std::string("#version 410 core\n") + (early ? kEarlyPrefix : "") + kTevFragment;
+    if (separate_stages()) {
+        GLuint& stage = stages[early];
+        if (!stage && (stage = link_stage(GL_FRAGMENT_SHADER, fragment)) != 0) {
+            bind_tev_inputs(stage);
+        }
+        if (stage && join_stages(program, stage, kind)) {
+            return true;
+        }
+        g_stages.separate = false;
+    }
+    if (!link(program, kind ? kRunVertex : kTevVertex, fragment)) {
+        return false;
+    }
+    bind_tev_inputs(program.id);
+    program.row = kind ? gl.GetUniformLocation(program.id, "run_row") : -1;
+    return !kind || program.row >= 0;
 }
 
 bool has_extension(const char* name) {
@@ -1225,7 +1706,14 @@ bool create_efb() {
     gl.BindFramebuffer(GL_FRAMEBUFFER, g_device.efb_framebuffer);
     gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, g_device.efb_color, 0);
     gl.FramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, g_device.efb_depth, 0);
-    return gl.CheckFramebufferStatus(GL_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE;
+    GLenum status = gl.CheckFramebufferStatus(GL_FRAMEBUFFER);
+#ifdef __SWITCH2__
+    if (status != GL_FRAMEBUFFER_COMPLETE) {
+        log::write("video", "Switch 2 EFB incomplete: status=0x%x color=RGBA8 depth=DEPTH_COMPONENT32F size=%dx%d",
+                   status, scaled(canvas_width()), scaled(canvas_height()));
+    }
+#endif
+    return status == GL_FRAMEBUFFER_COMPLETE;
 }
 
 void release_efb() {
@@ -1250,6 +1738,31 @@ GLuint make_sampler(GLint min_filter, GLint mag_filter, GLint wrap) {
 }
 
 bool create_pipeline() {
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+#ifdef WP_SWITCH_PERF_PROBES
+    log::write("profile", "Switch performance diagnostics: visual probes enabled; timings are CPU-side wall durations");
+#else
+    log::write("profile", "Switch performance diagnostics: visual probes disabled; timings are CPU-side wall durations");
+#endif
+#endif
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+#ifdef WP_SWITCH_SHADER_GENERIC
+    log::write("video", "shader experiment: mode=GENERIC (no variant cache or warm-up)");
+#else
+    log::write("video", "shader experiment: mode=WARM (isolated variant cache)");
+#endif
+    auto get_binary = SDL_GL_GetProcAddress("glGetProgramBinary");
+    auto load_binary_proc = SDL_GL_GetProcAddress("glProgramBinary");
+    GLint binary_formats = -1;
+    if (get_binary && load_binary_proc) {
+        gl.GetIntegerv(0x87FE, &binary_formats); // GL_NUM_PROGRAM_BINARY_FORMATS
+    }
+    log::write("video", "shader experiment: program binary get=%d load=%d formats=%d (-1 means not queried)",
+               get_binary != nullptr, load_binary_proc != nullptr, binary_formats);
+#endif
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    open_timeline();
+#endif
     const char* version_text = reinterpret_cast<const char*>(gl.GetString(GL_VERSION));
     g_es = version_text && std::strncmp(version_text, "OpenGL ES", 9) == 0;
     g_dual_source = !g_es || has_extension("GL_EXT_blend_func_extended");
@@ -1272,22 +1785,15 @@ bool create_pipeline() {
         gl.ClipControl(GL_LOWER_LEFT, GL_ZERO_TO_ONE);
         g_device.clip_control = true;
     }
-    std::string fragment = std::string("#version 410 core\n") + kTevFragment;
-    if (!link(g_device.tev, kTevVertex, fragment)) {
+    if (!link_generic(g_device.tev, 0, false)) {
         return false;
     }
     if (g_es || has_extension("GL_ARB_shader_image_load_store")) {
-        std::string early = std::string("#version 410 core\n#extension GL_ARB_shader_image_load_store : require\nlayout(early_fragment_tests) in;\n") + kTevFragment;
-        if (!link(g_device.early_tev, kTevVertex, early)) {
+        if (!link_generic(g_device.early_tev, 0, true)) {
             return false;
         }
     } else {
         g_device.early_tev = g_device.tev;
-    }
-    for (Program* program : {&g_device.tev, &g_device.early_tev}) {
-        bind_samplers(program->id, {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"});
-        gl.Uniform1i(gl.GetUniformLocation(program->id, "depth_zero_to_one"), g_device.clip_control ? 1 : 0);
-        gl.UniformBlockBinding(program->id, gl.GetUniformBlockIndex(program->id, "Constants"), 0);
     }
     if (!link(g_device.present, kFullscreenVertex, kPresentFragment) || !link(g_device.overlay, kFullscreenVertex, kOverlayFragment) ||
         !link(g_device.copy, kFullscreenVertex, kCopyFragment)) {
@@ -1336,25 +1842,19 @@ bool create_pipeline() {
 
 constexpr uint32_t kRunVertexBytes = 16u << 20;
 constexpr uint32_t kRunIndexBytes = 4u << 20;
+#ifdef __SWITCH__
+// Busy areas use more than half of the smaller size in one image, and then waited for the graphics chip every time.
+constexpr uint32_t kRunRowCapacity = 1u << 18;
+constexpr uint32_t kConstantBytes = 4u << 20;
+#else
 constexpr uint32_t kRunRowCapacity = 1u << 16;
+#endif
 constexpr uint32_t kKeptVertexBytes = 64u << 20;
 constexpr uint32_t kKeptIndexBytes = 16u << 20;
-constexpr GLuint kRowsUnit = kTextureMaps;
 
 void clear_errors() {
     for (int i = 0; i < 16 && gl.GetError() != GL_NO_ERROR; i++) {
     }
-}
-
-bool link_run(Program& program, const std::string& fragment) {
-    if (!link(program, kRunVertex, fragment)) {
-        return false;
-    }
-    bind_samplers(program.id, {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "rows"});
-    gl.Uniform1i(gl.GetUniformLocation(program.id, "depth_zero_to_one"), g_device.clip_control ? 1 : 0);
-    gl.UniformBlockBinding(program.id, gl.GetUniformBlockIndex(program.id, "Constants"), 0);
-    program.row = gl.GetUniformLocation(program.id, "run_row");
-    return program.row >= 0;
 }
 
 void allocate(GLuint buffer, uint32_t bytes, GLenum usage) {
@@ -1373,6 +1873,10 @@ struct MappedRing {
 MappedRing g_mapped_vertices;
 MappedRing g_mapped_indices;
 MappedRing g_mapped_rows;
+#ifdef __SWITCH__
+MappedRing g_mapped_constants;
+decltype(&::glBindBufferRange) g_bind_buffer_range = nullptr;
+#endif
 MappedRing g_mapped_kept_vertices;
 MappedRing g_mapped_kept_indices;
 
@@ -1417,12 +1921,18 @@ bool create_run_pipeline() {
         log::write("video", "vertices stay on the processor: this OpenGL has %d buffer texels and %d vertex inputs", texels, attributes);
         return false;
     }
+#ifdef __SWITCH__
+    Known::install(gl);
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    g_texture_checks.left_out = &Known::skipped;
+#endif
+#endif
     clear_errors();
     Program run;
     Program early;
-    bool ok = link_run(run, std::string("#version 410 core\n") + kTevFragment);
+    bool ok = link_generic(run, 1, false);
     if (ok && g_device.early_tev.id != g_device.tev.id) {
-        ok = link_run(early, std::string("#version 410 core\n#extension GL_ARB_shader_image_load_store : require\nlayout(early_fragment_tests) in;\n") + kTevFragment);
+        ok = link_generic(early, 1, true);
     } else {
         early = run;
     }
@@ -1441,6 +1951,15 @@ bool create_run_pipeline() {
                           map_ring(g_mapped_indices, g_device.run_indices, kRunIndexBytes) &&
                           map_ring(g_mapped_rows, g_device.run_rows, kRunRowCapacity * sizeof(float[4]));
             log::write("video", mapped ? "vertex buffers mapped once and kept mapped" : "vertex buffers mapped for each draw: persistent mapping refused");
+#ifdef __SWITCH__
+            g_bind_buffer_range = reinterpret_cast<decltype(g_bind_buffer_range)>(SDL_GL_GetProcAddress("glBindBufferRange"));
+            GLuint constants = 0;
+            gl.GenBuffers(1, &constants);
+            if (!g_bind_buffer_range || !map_ring(g_mapped_constants, constants, kConstantBytes)) {
+                g_mapped_constants.memory = nullptr;
+            }
+            log::write("video", g_mapped_constants.memory ? "shader constants written straight into mapped memory" : "shader constants uploaded for each batch");
+#endif
         }
         gl.GenTextures(1, &g_device.run_rows_texture);
         gl.ActiveTexture(GL_TEXTURE0 + kRowsUnit);
@@ -1460,11 +1979,11 @@ bool create_run_pipeline() {
 }
 
 constexpr GLenum kCompletionStatus = 0x91B1;
-const char* const kEarlyPrefix = "#extension GL_ARB_shader_image_load_store : require\nlayout(early_fragment_tests) in;\n";
 
 struct Variant {
     Program program;
     GLuint linking = 0;
+    bool separate = false;
     bool done = false;
 };
 
@@ -1526,8 +2045,16 @@ void open_binaries() {
             sources = (sources ^ static_cast<uint8_t>(*at)) * 1099511628211ull;
         }
     }
+#ifdef __SWITCH__
+    identity += "straight1|";
+#endif
     identity += std::to_string(sources) + "\n";
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    cache.path = (std::filesystem::path(game::description().settings_file).parent_path() / "programs_gl_shader_experiment.bin").string();
+    log::write("video", "shader experiment: cache=%s", cache.path.c_str());
+#else
     cache.path = (std::filesystem::path(game::description().settings_file).parent_path() / "programs_gl.bin").string();
+#endif
     std::string bytes;
     if (FILE* file = std::fopen(cache.path.c_str(), "rb")) {
         char buffer[1 << 16];
@@ -1753,6 +2280,13 @@ bool parallel_compile() {
 std::string variant_fragment(const std::string& key) {
     std::vector<uint32_t> words(key.size() / sizeof(uint32_t));
     std::memcpy(words.data(), key.data(), key.size());
+#ifdef __SWITCH__
+    // The console's compiler keeps the loop over the stages even when they are constant, about 2,200 instructions a pixel.
+    std::string straight = straight_tev_fragment(kTevFragment, words.data());
+    if (!straight.empty()) {
+        return std::string("#version 410 core\n") + (words[1] & 1 ? kEarlyPrefix : "") + straight;
+    }
+#endif
     uint32_t count = words[0];
     std::string source = kTevFragment;
     auto replace = [&source](const char* from, const std::string& to) {
@@ -1782,19 +2316,41 @@ std::string variant_fragment(const std::string& key) {
     replace("uniform sampler2D t0;", stages + indirects + "const uvec4 swaps = " + vector(&words[2]) + ";\nconst uvec4 indirect = " + vector(&words[6]) +
                                          ";\nuniform sampler2D t0;");
     replace("uint count = header.x;", "const uint count = " + std::to_string(count) + "u;");
-    return std::string("#version 410 core\n") + (words[1] ? kEarlyPrefix : "") + source;
+    return std::string("#version 410 core\n") + (words[1] & 1 ? kEarlyPrefix : "") + source;
 }
 
 void start_variant(Variant& variant, int kind, const std::string& key) {
-    if (!g_variant_vertex[kind]) {
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    std::string words;
+    for (size_t at = 0; at + 4 <= key.size(); at += 4) {
+        uint32_t word = 0;
+        std::memcpy(&word, key.data() + at, 4);
+        char text[12];
+        std::snprintf(text, sizeof text, " %x", word);
+        words += text;
+    }
+    log::write("profile", "variant kind=%d key=%s", kind, words.c_str());
+    ProfileCounter build;
+    struct Report {
+        const ProfileCounter& counter;
+        ~Report() { log::write("profile", "variant compile and link calls %.0f ms", counter.total_ms); }
+    } report{build};
+    ProfileScope timed(build);
+#endif
+    variant.separate = separate_stages();
+    if (!variant.separate && !g_variant_vertex[kind]) {
         g_variant_vertex[kind] = compile_stage(GL_VERTEX_SHADER, kind ? kRunVertex : kTevVertex);
     }
-    std::string fragment = for_context(GL_FRAGMENT_SHADER, variant_fragment(key));
+    std::string fragment = for_context(GL_FRAGMENT_SHADER, variant.separate ? for_separate_stage(variant_fragment(key)) : variant_fragment(key));
     const char* text = fragment.c_str();
     GLuint fs = gl.CreateShader(GL_FRAGMENT_SHADER);
     gl.ShaderSource(fs, 1, &text, nullptr);
     GLuint id = gl.CreateProgram();
-    gl.AttachShader(id, g_variant_vertex[kind]);
+    if (variant.separate) {
+        g_stages.ProgramParameteri(id, GL_PROGRAM_SEPARABLE, GL_TRUE);
+    } else {
+        gl.AttachShader(id, g_variant_vertex[kind]);
+    }
     gl.AttachShader(id, fs);
     if (g_worker.running) {
         gl.Flush();
@@ -1805,8 +2361,19 @@ void start_variant(Variant& variant, int kind, const std::string& key) {
         }
         g_worker.wake.notify_one();
     } else {
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+        auto compile_started = ShaderClock::now();
+#endif
         gl.CompileShader(fs);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+        double compile_time = shader_ms(compile_started);
+        auto link_started = ShaderClock::now();
+#endif
         gl.LinkProgram(id);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+        log::write("video", "shader experiment: variant kind=%d compile_call=%.1f ms link_call=%.1f ms",
+                   kind, compile_time, shader_ms(link_started));
+#endif
         gl.DeleteShader(fs);
     }
     variant.linking = id;
@@ -1815,14 +2382,25 @@ void start_variant(Variant& variant, int kind, const std::string& key) {
 
 void finish_variant(Variant& variant, int kind, const std::string& key, bool fresh) {
     GLuint id = variant.linking;
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    auto wait_started = ShaderClock::now();
+#endif
     if (g_worker.running) {
         worker_done(id, true);
     }
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    double worker_wait = shader_ms(wait_started);
+    auto status_started = ShaderClock::now();
+#endif
     variant.linking = 0;
     g_variants_linking--;
     variant.done = true;
     GLint ok = 0;
     gl.GetProgramiv(id, GL_LINK_STATUS, &ok);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    log::write("video", "shader experiment: variant kind=%d fresh=%d worker_wait=%.1f ms link_status_call=%.1f ms ok=%d",
+               kind, fresh, worker_wait, shader_ms(status_started), ok);
+#endif
     if (!ok) {
         char text[4096];
         gl.GetProgramInfoLog(id, sizeof text, nullptr, text);
@@ -1831,30 +2409,39 @@ void finish_variant(Variant& variant, int kind, const std::string& key, bool fre
         g_variants_failed++;
         return;
     }
-    if (kind) {
-        bind_samplers(id, {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7", "rows"});
-        variant.program.row = gl.GetUniformLocation(id, "run_row");
+    bind_tev_inputs(id);
+    if (variant.separate) {
+        if (!join_stages(variant.program, id, kind)) {
+            gl.DeleteProgram(id);
+            start_variant(variant, kind, key);
+            finish_variant(variant, kind, key, fresh);
+            return;
+        }
     } else {
-        bind_samplers(id, {"t0", "t1", "t2", "t3", "t4", "t5", "t6", "t7"});
+        variant.program.row = kind ? gl.GetUniformLocation(id, "run_row") : -1;
+        variant.program.id = id;
     }
-    gl.Uniform1i(gl.GetUniformLocation(id, "depth_zero_to_one"), g_device.clip_control ? 1 : 0);
-    gl.UniformBlockBinding(id, gl.GetUniformBlockIndex(id, "Constants"), 0);
-    variant.program.id = id;
     g_variants_ready++;
     if (fresh) {
         store_binary(id, kind, key);
     }
 }
 
-void prime_variant(GLuint id) {
+void prime_variant(const Program& program) {
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    auto started = ShaderClock::now();
+#endif
     GLint box[4] = {};
     gl.GetIntegerv(GL_SCISSOR_BOX, box);
     gl.Enable(GL_SCISSOR_TEST);
     gl.Scissor(0, 0, 0, 0);
-    gl.UseProgram(id);
+    use_program(program);
     gl.BindVertexArray(g_device.empty_layout);
     gl.DrawArrays(GL_TRIANGLES, 0, 3);
     gl.Scissor(box[0], box[1], box[2], box[3]);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    log::write("video", "shader experiment: prime zero-scissor draw submission=%.1f ms (not GPU completion)", shader_ms(started));
+#endif
 }
 
 void warm_variants() {
@@ -1882,7 +2469,7 @@ void warm_variants() {
             start_variant(variant, kind, key);
             finish_variant(variant, kind, key, false);
             if (variant.program.id) {
-                prime_variant(variant.program.id);
+                prime_variant(variant.program);
                 prepared++;
             }
         } else if (load_binary(variant, kind, key)) {
@@ -1896,8 +2483,11 @@ void warm_variants() {
     }
 }
 
-const Program& tev_program(const Constants& constants, bool early_depth, int kind) {
+const Program& choose_tev_program(const Constants& constants, bool early_depth, int kind) {
     const Program& generic = kind ? (early_depth ? g_device.early_run : g_device.run) : (early_depth ? g_device.early_tev : g_device.tev);
+#ifdef WP_SWITCH_SHADER_GENERIC
+    return generic;
+#endif
     static const bool off = std::getenv("WP_GENERIC_SHADER") != nullptr;
     if (off) {
         return generic;
@@ -1906,6 +2496,12 @@ const Program& tev_program(const Constants& constants, bool early_depth, int kin
     (void)warmed;
     bool early = early_depth && g_device.early_tev.id != g_device.tev.id;
     std::string key = variant_key(constants, early);
+#ifdef __SWITCH__
+    uint32_t steps = 0;
+    std::memcpy(&steps, key.data() + sizeof(uint32_t), sizeof steps);
+    steps |= absent_steps(constants);
+    std::memcpy(key.data() + sizeof(uint32_t), &steps, sizeof steps);
+#endif
     Variant& variant = g_variants[kind][key];
     if (variant.program.id) {
         return variant.program;
@@ -1932,13 +2528,32 @@ const Program& tev_program(const Constants& constants, bool early_depth, int kin
         std::lock_guard<std::mutex> hold(g_worker.lock);
         complete = (g_worker.done.count(variant.linking) != 0 || g_worker.queued.count(variant.linking) == 0) ? 1 : 0;
     } else if (parallel) {
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+        auto poll_started = ShaderClock::now();
+#endif
         gl.GetProgramiv(variant.linking, kCompletionStatus, &complete);
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+        double poll_time = shader_ms(poll_started);
+        if (poll_time >= 5.0) {
+            log::write("video", "shader experiment: completion poll call=%.1f ms complete=%d", poll_time, complete);
+        }
+#endif
     }
     if (complete) {
         finish_variant(variant, kind, key, true);
     }
     g_variant_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
     return variant.program.id ? variant.program : generic;
+}
+
+const Program& tev_program(const Constants& constants, bool early_depth, int kind) {
+    const Program& program = choose_tev_program(constants, early_depth, kind);
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    gpu_work(kGpuDraws);
+    const bool generic = program.id == g_device.tev.id || program.id == g_device.early_tev.id || program.id == g_device.run.id || program.id == g_device.early_run.id;
+    ++(generic ? g_timeline.generic_batches : g_timeline.straight_batches);
+#endif
+    return program;
 }
 
 bool create_kept_buffers() {
@@ -2013,7 +2628,22 @@ bool initialize() {
         return false;
     }
     g_scale = requested_scale();
-    if (!video::make_gl_current() || !load_functions() || !create_pipeline() || !create_efb()) {
+    WP_SWITCH_MARK("renderer: acquiring context");
+    bool initialized = video::make_gl_current();
+    if (initialized) {
+        WP_SWITCH_MARK("renderer: loading GL functions");
+        initialized = load_functions();
+    }
+    if (initialized) {
+        WP_SWITCH_MARK("renderer: creating shader pipeline");
+        initialized = create_pipeline();
+    }
+    if (initialized) {
+        WP_SWITCH_MARK("renderer: creating framebuffer at scale %d", g_scale);
+        initialized = create_efb();
+    }
+    if (!initialized) {
+        WP_SWITCH_MARK("renderer initialization FAILED");
         std::fputs("cannot initialise the OpenGL renderer\n", stderr);
         g_device.failed = true;
         return false;
@@ -2038,6 +2668,7 @@ bool initialize() {
     }
     prepare_texture_pack();
     g_device.ready = true;
+    WP_SWITCH_MARK("renderer initialized successfully");
     return true;
 }
 
@@ -2180,9 +2811,23 @@ GLuint texture_for(uint32_t map) {
     if (matches() && entry.verified_epoch == g_texture_epoch) {
         return use(entry);
     }
+#ifdef __SWITCH__
+    // The game says 24 times per image that textures may have changed. One that has not changed for a second is looked at
+    // once per image; if it does change in the middle of one, the next image shows it.
+    constexpr uint32_t kSteadyImages = 30;
+    if (matches() && entry.steady >= kSteadyImages && entry.verified_frame == g_frame) {
+        return use(entry);
+    }
+#endif
     uint64_t hash = texture_hash(request);
+#if defined(WP_SWITCH_PERF_DIAGNOSTICS) && defined(__SWITCH__)
+    g_texture_checks.checks++;
+    g_texture_checks.bytes += request.total;
+#endif
     if (matches() && entry.hash == hash) {
         entry.verified_epoch = g_texture_epoch;
+        entry.steady += entry.verified_frame != g_frame ? 1 : 0;
+        entry.verified_frame = g_frame;
         return use(entry);
     }
     flush_pending();
@@ -2197,6 +2842,8 @@ GLuint texture_for(uint32_t map) {
         entry.levels = levels;
         entry.mipmaps = mipmaps;
         entry.verified_epoch = g_texture_epoch;
+        entry.verified_frame = g_frame;
+        entry.steady = 0;
         return use(entry);
     };
     bool named = request.supported && copied == g_device.copies.end() && (g_pack.dump || g_pack.load);
@@ -2412,16 +3059,22 @@ MappedRing* mapped_ring(GLuint buffer) {
     return nullptr;
 }
 
-bool reserve(MappedRing& ring, uint32_t& cursor, uint32_t size, uint32_t& start) {
+/// The start is a multiple of the alignment unless that leaves no room.
+bool reserve(MappedRing& ring, uint32_t& cursor, uint32_t size, uint32_t& start, uint32_t alignment = 1) {
     uint32_t half = ring.capacity / 2;
     if (size > half) {
         return false;
     }
+    auto aligned = [alignment](uint32_t offset) { return (offset + alignment - 1) / alignment * alignment; };
     uint32_t at = cursor >= ring.capacity ? 0 : cursor;
     uint32_t segment = at >= half ? 1 : 0;
+    at = aligned(at);
     if (at + size > (segment + 1) * half) {
         segment ^= 1;
-        at = segment * half;
+        at = aligned(segment * half);
+        if (at + size > (segment + 1) * half) {
+            at = segment * half;
+        }
     }
     if (segment != ring.segment) {
         GLsync& left = ring.done[ring.segment];
@@ -2431,7 +3084,15 @@ bool reserve(MappedRing& ring, uint32_t& cursor, uint32_t size, uint32_t& start)
         left = gl.FenceSync(GL_SYNC_GPU_COMMANDS_COMPLETE, 0);
         GLsync& reused = ring.done[segment];
         if (reused) {
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+            {
+                ProfileScope timed(g_graphics_profile.ring_fence);
+                GLenum result = gl.ClientWaitSync(reused, GL_SYNC_FLUSH_COMMANDS_BIT, kWaitForever);
+                if (result == GL_WAIT_FAILED) ++g_graphics_profile.ring_fence.failures;
+            }
+#else
             gl.ClientWaitSync(reused, GL_SYNC_FLUSH_COMMANDS_BIT, kWaitForever);
+#endif
             gl.DeleteSync(reused);
             reused = nullptr;
         }
@@ -2442,12 +3103,12 @@ bool reserve(MappedRing& ring, uint32_t& cursor, uint32_t size, uint32_t& start)
     return true;
 }
 
-bool upload_run(GLuint buffer, uint32_t& cursor, uint32_t capacity, const void* data, uint32_t size, uint32_t& start) {
+bool upload_run(GLuint buffer, uint32_t& cursor, uint32_t capacity, const void* data, uint32_t size, uint32_t& start, uint32_t alignment = 1) {
     if (size == 0) {
         return true;
     }
     if (MappedRing* ring = mapped_ring(buffer)) {
-        if (!reserve(*ring, cursor, size, start)) {
+        if (!reserve(*ring, cursor, size, start, alignment)) {
             return false;
         }
         std::memcpy(ring->memory + start, data, size);
@@ -2524,19 +3185,40 @@ void point_run_inputs(uint32_t layout, uint32_t stride, GLuint buffer, uint32_t 
     }
 }
 
+#ifdef __SWITCH__
+/// Points the inputs at the start of the buffer (or a few bytes in), so that most batches find them as the last one left
+/// them; the draws count their vertices from there.
+void keep_run_inputs(uint32_t layout, uint32_t stride, GLuint buffer, uint32_t base) {
+    static uint32_t known[4] = {~0u, 0, 0, 0};
+    if (known[0] == layout && known[1] == stride && known[2] == buffer && known[3] == base) {
+        return;
+    }
+    known[0] = layout;
+    known[1] = stride;
+    known[2] = buffer;
+    known[3] = base;
+    point_run_inputs(layout, stride, buffer, base);
+}
+#endif
+
 void issue_runs(bool early_depth, uint32_t vertex_start, uint32_t index_start, uint32_t row_start) {
     const Program& program = tev_program(g_pending.constants, early_depth, 1);
-    gl.UseProgram(program.id);
-    gl.ActiveTexture(GL_TEXTURE0 + kRowsUnit);
-    gl.BindTexture(GL_TEXTURE_BUFFER, g_device.run_rows_texture);
+    use_program(program);
+    bind_unit(kRowsUnit, GL_TEXTURE_BUFFER, g_device.run_rows_texture);
     gl.BindVertexArray(g_device.run_layout);
     const RunDraw* group = nullptr;
     GLuint index_buffer = 0;
     uint32_t cull = 0;
     for (const RunDraw& draw : g_run_draws) {
+#ifdef __SWITCH__
+        uint32_t vertices_at = draw.kept ? draw.vertex_offset : vertex_start + draw.vertex_offset;
+        keep_run_inputs(draw.layout, draw.stride, draw.kept ? g_device.kept_vertices : g_device.run_vertices, vertices_at % draw.stride);
+#endif
         if (!group || group->layout != draw.layout || group->stride != draw.stride || group->kept != draw.kept) {
             group = &draw;
+#ifndef __SWITCH__
             point_run_inputs(draw.layout, draw.stride, draw.kept ? g_device.kept_vertices : g_device.run_vertices, draw.kept ? 0 : vertex_start + draw.vertex_offset);
+#endif
             GLuint wanted = draw.kept ? g_device.kept_indices : g_device.run_indices;
             if (index_buffer != wanted) {
                 index_buffer = wanted;
@@ -2555,7 +3237,11 @@ void issue_runs(bool early_depth, uint32_t vertex_start, uint32_t index_start, u
             }
         }
         uint32_t first_index = draw.kept ? draw.first_index : index_start + draw.first_index;
+#ifdef __SWITCH__
+        uint32_t base_vertex = vertices_at / draw.stride;
+#else
         uint32_t base_vertex = draw.kept ? draw.vertex_offset / draw.stride : (draw.vertex_offset - group->vertex_offset) / draw.stride;
+#endif
         gl.Uniform1i(program.row, static_cast<GLint>(row_start + draw.row));
         gl.DrawElementsBaseVertex(GL_TRIANGLES, static_cast<GLsizei>(draw.indices), GL_UNSIGNED_SHORT, buffer_offset(static_cast<size_t>(first_index) * sizeof(uint16_t)),
                                   static_cast<GLint>(base_vertex));
@@ -2565,14 +3251,37 @@ void issue_runs(bool early_depth, uint32_t vertex_start, uint32_t index_start, u
     }
 }
 
-void set_batch_state(const PendingBatch& pending) {
+void set_constants(const Constants& constants) {
+#ifdef __SWITCH__
+    if (g_mapped_constants.memory) {
+        static Constants bound;
+        static bool any = false;
+        static uint32_t cursor = 0;
+        constexpr uint32_t kAlignment = 256; // The most OpenGL lets a graphics chip ask for.
+        uint32_t start = 0;
+        if (any && std::memcmp(&bound, &constants, sizeof constants) == 0) {
+            return;
+        }
+        if (reserve(g_mapped_constants, cursor, sizeof(Constants), start, kAlignment)) {
+            std::memcpy(g_mapped_constants.memory + start, &constants, sizeof constants);
+            g_bind_buffer_range(GL_UNIFORM_BUFFER, 0, g_mapped_constants.buffer, static_cast<GLintptr>(start), sizeof(Constants));
+            bound = constants;
+            any = true;
+            return;
+        }
+        any = false;
+    }
+#endif
     gl.BindBuffer(GL_UNIFORM_BUFFER, g_device.constants);
-    gl.BufferData(GL_UNIFORM_BUFFER, sizeof(Constants), &pending.constants, GL_STREAM_DRAW);
+    gl.BufferData(GL_UNIFORM_BUFFER, sizeof(Constants), &constants, GL_STREAM_DRAW);
     gl.BindBufferBase(GL_UNIFORM_BUFFER, 0, g_device.constants);
+}
+
+void set_batch_state(const PendingBatch& pending) {
+    set_constants(pending.constants);
     bind_efb();
     for (uint32_t map = 0; map < kTextureMaps; map++) {
-        gl.ActiveTexture(GL_TEXTURE0 + map);
-        gl.BindTexture(GL_TEXTURE_2D, pending.views[map]);
+        bind_unit(map, GL_TEXTURE_2D, pending.views[map]);
         gl.BindSampler(map, pending.samplers[map]);
     }
     int left = static_cast<int>(((pending.top_left >> 12) & 0x7FF) - scissor_offset_x(pending.scissor_offset));
@@ -2615,8 +3324,17 @@ void draw_runs() {
     uint32_t vertex_start = 0;
     uint32_t index_start = 0;
     uint32_t row_start = 0;
+    uint32_t alignment = 1;
+#ifdef __SWITCH__
+    for (const RunDraw& draw : g_run_draws) {
+        if (!draw.kept) {
+            alignment = draw.stride;
+            break;
+        }
+    }
+#endif
     bool ok = upload_run(g_device.run_rows, g_run_row_cursor, kRunRowCapacity * sizeof(float[4]), g_run_row_values.data(), g_run_row_used * sizeof(float[4]), row_start) &&
-              upload_run(g_device.run_vertices, g_run_vertex_cursor, kRunVertexBytes, g_run_vertex_bytes.data(), g_run_vertex_used, vertex_start) &&
+              upload_run(g_device.run_vertices, g_run_vertex_cursor, kRunVertexBytes, g_run_vertex_bytes.data(), g_run_vertex_used, vertex_start, alignment) &&
               upload_run(g_device.run_indices, g_run_index_cursor, kRunIndexBytes, g_run_index_words.data(), g_run_index_used * sizeof(uint16_t), index_start);
     if (ok) {
         issue_runs(g_pending.early_depth, vertex_start, index_start / static_cast<uint32_t>(sizeof(uint16_t)), row_start / static_cast<uint32_t>(sizeof(float[4])));
@@ -2636,14 +3354,62 @@ int g_frame_to_wait = -1;
 void wait_for_frame(int slot) {
     GLsync& fence = g_frames_in_flight[slot];
     if (fence) {
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+        {
+            ProfileScope timed(g_graphics_profile.frame_fence);
+            GLenum result = gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, kWaitForever);
+            if (result == GL_WAIT_FAILED) ++g_graphics_profile.frame_fence.failures;
+        }
+#else
         gl.ClientWaitSync(fence, GL_SYNC_FLUSH_COMMANDS_BIT, kWaitForever);
+#endif
         gl.DeleteSync(fence);
         fence = nullptr;
     }
 }
 
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+BatchCost pending_cost(const PendingBatch& pending) {
+    BatchCost cost;
+    if (!g_costs.recording) {
+        return cost;
+    }
+    std::string key = variant_key(pending.constants, pending.early_depth && g_device.early_tev.id != g_device.tev.id);
+    uint32_t steps = 0;
+    std::memcpy(&steps, key.data() + sizeof steps, sizeof steps);
+    steps |= absent_steps(pending.constants);
+    std::memcpy(key.data() + sizeof steps, &steps, sizeof steps);
+    cost.key = 2166136261u;
+    for (unsigned char byte : key) {
+        cost.key = (cost.key ^ byte) * 16777619u;
+    }
+    cost.width = static_cast<uint32_t>(std::max(0, static_cast<int>((pending.bottom_right >> 12) & 0x7FF) - static_cast<int>((pending.top_left >> 12) & 0x7FF) + 1));
+    cost.height = static_cast<uint32_t>(std::max(0, static_cast<int>(pending.bottom_right & 0x7FF) - static_cast<int>(pending.top_left & 0x7FF) + 1));
+    cost.state = pending.blend | (pending.depth << 20) | (pending.early_depth ? 1u << 28 : 0u);
+    if (g_run_draws.empty()) {
+        cost.what = 't';
+        cost.indices = static_cast<uint32_t>(pending.vertices.size());
+        cost.draws = 1;
+        return cost;
+    }
+    cost.what = g_run_index_used == 0 ? 'k' : 'r';
+    cost.indices = g_run_index_used + g_run_kept_indices;
+    cost.draws = static_cast<uint32_t>(g_run_draws.size());
+    const std::array<float, 4>* rows = g_run_row_values.data() + g_run_draws[0].row;
+    cost.setup = static_cast<uint32_t>(rows[3][3]);
+    if (cost.setup & 32u) {
+        const std::array<float, 4>& controls = rows[7 + 7 * std::min(cost.setup & 15u, 8u)];
+        cost.lights = (static_cast<uint32_t>(controls[0]) & 0xFFFF) | (static_cast<uint32_t>(controls[2]) << 16);
+    }
+    return cost;
+}
+#endif
+
 void flush_pending() {
     PendingBatch& pending = g_pending;
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    const BatchCost cost = pending_cost(pending);
+#endif
     if (g_frame_to_wait >= 0 && (!g_run_draws.empty() || !pending.vertices.empty())) {
         wait_for_frame(g_frame_to_wait);
         g_frame_to_wait = -1;
@@ -2654,6 +3420,9 @@ void flush_pending() {
         g_batch_vertices += g_run_index_used + g_run_kept_indices;
         set_batch_state(pending);
         draw_runs();
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+        add_cost(cost);
+#endif
         g_batch_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
         return;
     }
@@ -2664,7 +3433,7 @@ void flush_pending() {
     g_batches++;
     g_batch_vertices += static_cast<uint32_t>(pending.vertices.size());
     set_batch_state(pending);
-    gl.UseProgram(tev_program(pending.constants, pending.early_depth, 0).id);
+    use_program(tev_program(pending.constants, pending.early_depth, 0));
     gl.BindVertexArray(g_device.tev_layout);
     gl.BindBuffer(GL_ARRAY_BUFFER, g_device.vertex_buffer);
     size_t total = pending.vertices.size();
@@ -2681,6 +3450,9 @@ void flush_pending() {
         offset += batch;
     }
     pending.vertices.clear();
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    add_cost(cost);
+#endif
     g_batch_seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
 }
 
@@ -2693,7 +3465,7 @@ void plain_state() {
 }
 
 void use_fullscreen(const Program& program, float flip) {
-    gl.UseProgram(program.id);
+    use_program(program);
     gl.Uniform1f(program.flip, flip);
 }
 
@@ -2704,7 +3476,9 @@ const char* api_name() {
 }
 
 int auto_scale() {
-#ifdef __ANDROID__
+#ifdef __SWITCH__
+    return 1;
+#elif defined(__ANDROID__)
     return 2;
 #else
     return 4;
@@ -2964,6 +3738,9 @@ bool guest_range_valid(uint32_t address, size_t size) {
 
 void invalidate_textures() {
     g_texture_epoch++;
+#if defined(WP_SWITCH_PERF_DIAGNOSTICS) && defined(__SWITCH__)
+    g_texture_checks.requests++;
+#endif
 }
 
 void release_copy(CopiedTexture& entry) {
@@ -3006,6 +3783,9 @@ bool run_copy(const Target& target, uint32_t target_width, uint32_t target_heigh
     gl.BindBuffer(GL_UNIFORM_BUFFER, g_device.copy_constants);
     gl.BufferData(GL_UNIFORM_BUFFER, sizeof constants, &constants, GL_STREAM_DRAW);
     gl.BindBufferBase(GL_UNIFORM_BUFFER, 1, g_device.copy_constants);
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    gpu_work(kGpuCopies);
+#endif
     gl.BindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
     gl.Viewport(0, 0, static_cast<GLsizei>(target_width), static_cast<GLsizei>(target_height));
     plain_state();
@@ -3017,6 +3797,16 @@ bool run_copy(const Target& target, uint32_t target_width, uint32_t target_heigh
     gl.BindTexture(GL_TEXTURE_2D, g_device.efb_depth);
     gl.BindSampler(1, g_device.point_sampler);
     gl.DrawArrays(GL_TRIANGLES, 0, 3);
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    BatchCost cost;
+    cost.what = 'c';
+    cost.key = format;
+    cost.width = target_width;
+    cost.height = target_height;
+    cost.indices = static_cast<uint32_t>(width);
+    cost.draws = static_cast<uint32_t>(height);
+    add_cost(cost);
+#endif
     return true;
 }
 
@@ -3080,7 +3870,16 @@ bool queue_write_back(uint32_t address, uint32_t stride, int x, int y, int width
 
 bool write_back(const PendingWriteBack& pending, bool wait) {
     auto wait_start = std::chrono::steady_clock::now();
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    GLenum status;
+    {
+        ProfileScope timed(g_graphics_profile.writeback_wait);
+        status = gl.ClientWaitSync(pending.fence, GL_SYNC_FLUSH_COMMANDS_BIT, wait ? kWaitForever : 0);
+        if (status == GL_WAIT_FAILED) ++g_graphics_profile.writeback_wait.failures;
+    }
+#else
     GLenum status = gl.ClientWaitSync(pending.fence, GL_SYNC_FLUSH_COMMANDS_BIT, wait ? kWaitForever : 0);
+#endif
     if (status == GL_TIMEOUT_EXPIRED) {
         return false;
     }
@@ -3255,6 +4054,29 @@ void finish_copies() {
 bool read_target(GLuint framebuffer, uint32_t width, uint32_t height, std::vector<uint32_t>& pixels);
 
 void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const CopyFilter& filter) {
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    report_graphics_profile();
+    step_costs();
+#endif
+#ifdef WP_SWITCH_SHADER_EXPERIMENT
+    static auto last_copy = ShaderClock::now();
+    static auto window_start = last_copy;
+    static double max_interval = 0;
+    static unsigned intervals = 0;
+    auto sample_time = ShaderClock::now();
+    double interval = std::chrono::duration<double, std::milli>(sample_time - last_copy).count();
+    last_copy = sample_time;
+    max_interval = std::max(max_interval, interval);
+    intervals++;
+    double window_ms = std::chrono::duration<double, std::milli>(sample_time - window_start).count();
+    if (window_ms >= 5000.0) {
+        log::write("video", "shader experiment: guest copy intervals count=%u average=%.1f ms max=%.1f ms (not displayed frame times)",
+                   intervals, window_ms / intervals, max_interval);
+        window_start = sample_time;
+        max_interval = 0;
+        intervals = 0;
+    }
+#endif
     if (!initialize()) {
         return;
     }
@@ -3298,9 +4120,20 @@ void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const 
     if (!g_device.frame.framebuffer || g_device.frame.width != physical_width || g_device.frame.height != physical_height) {
         release_target(g_device.frame);
         if (!create_render_texture(g_device.frame, physical_width, physical_height)) {
+#ifdef WP_SWITCH_DIAGNOSTICS
+            static std::atomic_flag failed = ATOMIC_FLAG_INIT;
+            if (!failed.test_and_set())
+                WP_SWITCH_MARK("presentation: frame texture creation FAILED size=%ux%u", physical_width, physical_height);
+#endif
             release_target(g_device.frame);
             return;
         }
+#ifdef WP_SWITCH_DIAGNOSTICS
+        static std::atomic_flag texture_created = ATOMIC_FLAG_INIT;
+        if (!texture_created.test_and_set())
+            WP_SWITCH_MARK("presentation: frame texture created size=%ux%u texture=%u framebuffer=%u",
+                           physical_width, physical_height, g_device.frame.texture, g_device.frame.framebuffer);
+#endif
     }
     run_copy(g_device.frame, physical_width, physical_height, x, y, width, height, kXfbFormat, false, false, depth, filter);
     static const char* const sequence = std::getenv("WP_DUMP_SEQUENCE");
@@ -3385,6 +4218,11 @@ void upload_image(GLuint& texture, uint32_t& width, uint32_t& height, const opti
 }
 
 void draw_titlebar(int client_width, int client_height, int bar) {
+#ifdef __SWITCH__
+    (void)client_width;
+    (void)client_height;
+    (void)bar;
+#else
     options::Image image;
     if (titlebar::take(g_device.bar_version, image)) {
         upload_image(g_device.bar_texture, g_device.bar_width, g_device.bar_height, image);
@@ -3398,6 +4236,7 @@ void draw_titlebar(int client_width, int client_height, int bar) {
     gl.BindTexture(GL_TEXTURE_2D, g_device.bar_texture);
     gl.BindSampler(0, g_device.linear_sampler);
     gl.DrawArrays(GL_TRIANGLES, 0, 3);
+#endif
 }
 
 void draw_image(GLuint texture, const options::Rect& placed, int client_height) {
@@ -3537,23 +4376,144 @@ void draw_overlay(int client_width, int client_height, int bar) {
     }
 }
 
+#if defined(WP_SWITCH_DIAGNOSTICS) && defined(WP_SWITCH_PERF_PROBES)
+// A few synchronous, sparse readbacks distinguish an empty game render target
+// from a presentation failure. These consume GL errors and affect timing, so
+// they are diagnostic-only; nine sampled pixels cannot prove a frame is black.
+void diagnostic_sample(const char* name, GLuint framebuffer, int width, int height) {
+    if (!gl.GetError || width <= 0 || height <= 0) return;
+    GLint old_read = 0;
+    GLint old_pack = 0;
+    gl.GetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &old_read);
+    gl.GetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &old_pack);
+    GLenum earlier = gl.GetError();
+    for (int i = 0; i < 15 && gl.GetError() != GL_NO_ERROR; ++i) {}
+    gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER, framebuffer);
+    const GLenum status = gl.CheckFramebufferStatus(GL_READ_FRAMEBUFFER);
+    unsigned char pixels[9][4]{};
+    for (int y = 0; y < 3; ++y) {
+        for (int x = 0; x < 3; ++x) {
+            gl.ReadPixels((width - 1) * (x + 1) / 4, (height - 1) * (y + 1) / 4,
+                          1, 1, GL_RGBA, GL_UNSIGNED_BYTE, pixels[y * 3 + x]);
+        }
+    }
+    const GLenum error = gl.GetError();
+    gl.BindFramebuffer(GL_READ_FRAMEBUFFER, static_cast<GLuint>(old_read));
+    gl.BindBuffer(GL_PIXEL_PACK_BUFFER, static_cast<GLuint>(old_pack));
+    unsigned brightest = 0;
+    unsigned nonblack = 0;
+    for (const auto& pixel : pixels) {
+        unsigned sum = pixel[0] + pixel[1] + pixel[2];
+        brightest = std::max(brightest, sum);
+        if (sum > 12) ++nonblack;
+    }
+    WP_SWITCH_MARK("probe: %s %dx%d fbo=%u status=0x%x prior_gl_error=0x%x read_error=0x%x nonblack=%u/9 max_rgb_sum=%u center=%u,%u,%u,%u",
+                   name, width, height, framebuffer, status, earlier, error, nonblack, brightest,
+                   pixels[4][0], pixels[4][1], pixels[4][2], pixels[4][3]);
+}
+#endif
+
+#ifdef __SWITCH__
+bool picture_unchanged(double aspect, int width, int height) {
+    struct Shown {
+        uint64_t frame = ~0ull;
+        double aspect = 0;
+        int width = 0;
+        int height = 0;
+        float veil = 0;
+        color::Adjust colors;
+        std::chrono::steady_clock::time_point at;
+    };
+    static Shown shown;
+    constexpr auto kRefresh = std::chrono::milliseconds(250);
+    Shown next{g_frame, aspect, width, height, gx::veil_level(), color::current(), std::chrono::steady_clock::now()};
+    const bool same = next.frame == shown.frame && next.aspect == shown.aspect && next.width == shown.width && next.height == shown.height &&
+                      next.veil == shown.veil && next.colors.brightness == shown.colors.brightness && next.colors.contrast == shown.colors.contrast &&
+                      next.colors.saturation == shown.colors.saturation && next.colors.gamma == shown.colors.gamma;
+    const bool overlay = g_device.hud_visible || g_device.overlay_visible || g_device.hint_visible || g_device.ghosts_visible || g_device.touch_visible;
+    if (same && !overlay && next.at - shown.at < kRefresh) {
+        return true;
+    }
+    shown = next;
+    return false;
+}
+#endif
+
 bool present_frame(void* window_handle, double aspect) {
+#ifdef WP_SWITCH_DIAGNOSTICS
+    static std::atomic_flag called = ATOMIC_FLAG_INIT;
+    if (!called.test_and_set()) WP_SWITCH_MARK("presentation: renderer present entered");
+#endif
     if (!g_device.ready || !g_device.frame.texture || !window_handle) {
+#ifdef WP_SWITCH_DIAGNOSTICS
+        static std::atomic_flag not_ready = ATOMIC_FLAG_INIT;
+        if (!not_ready.test_and_set())
+            WP_SWITCH_MARK("presentation: not ready device=%d texture=%u window=%p",
+                           g_device.ready, g_device.frame.texture, window_handle);
+#endif
         return false;
     }
-    SDL_Window* window = static_cast<SDL_Window*>(window_handle);
+#ifdef WP_SWITCH_DIAGNOSTICS
+    static std::atomic_flag ready = ATOMIC_FLAG_INIT;
+    if (!ready.test_and_set()) WP_SWITCH_MARK("presentation: renderer has game frame texture");
+#endif
     int client_width = 0;
     int client_height = 0;
+#ifdef __SWITCH__
+    if (!video::client_size(client_width, client_height) || client_width <= 0 || client_height <= 0) {
+#else
+    SDL_Window* window = static_cast<SDL_Window*>(window_handle);
     if (!SDL_GetWindowSizeInPixels(window, &client_width, &client_height) || client_width <= 0 || client_height <= 0) {
+#endif
+#ifdef WP_SWITCH_DIAGNOSTICS
+        static std::atomic_flag bad_size = ATOMIC_FLAG_INIT;
+        if (!bad_size.test_and_set())
+            WP_SWITCH_MARK("presentation: rejected invalid window size %dx%d", client_width, client_height);
+#endif
         return false;
     }
+#ifdef __SWITCH__
+    // The console retraces 60 times a second whatever the game draws, and each present costs the GPU a full-screen pass.
+    // An unchanged picture is only drawn again now and then, which lets a menu or message that just opened appear.
+    if (picture_unchanged(aspect, client_width, client_height)) {
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+        ++g_timeline.kept_presents;
+#endif
+        return true;
+    }
+#endif
     flush_pending();
     gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
     plain_state();
     gl.Viewport(0, 0, client_width, client_height);
+#if defined(WP_SWITCH_DIAGNOSTICS) && defined(WP_SWITCH_PERF_PROBES)
+    static bool color_tested = false;
+    if (!color_tested) {
+        color_tested = true;
+        WP_SWITCH_MARK("probe: displaying solid magenta for two seconds");
+        gl.ClearColor(1, 0, 1, 1);
+        gl.Clear(GL_COLOR_BUFFER_BIT);
+        diagnostic_sample("solid-magenta backbuffer", 0, client_width, client_height);
+        bool shown = video::swap_gl_window();
+        WP_SWITCH_MARK("probe: solid-magenta swap %s", shown ? "succeeded" : "FAILED");
+        if (!shown) return false;
+        svcSleepThread(2000000000ULL);
+        gl.BindFramebuffer(GL_FRAMEBUFFER, 0);
+        plain_state();
+        gl.Viewport(0, 0, client_width, client_height);
+    }
+#endif
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    gpu_work(kGpuPresent);
+#endif
     gl.ClearColor(0, 0, 0, 1);
     gl.Clear(GL_COLOR_BUFFER_BIT);
+#ifdef __SWITCH__
+    int bar = 0;
+#else
     int bar = titlebar::height(window);
+#endif
     int area = std::max(1, client_height - bar);
     g_picture_aspect = aspect;
     g_window_aspect = static_cast<double>(client_width) / area;
@@ -3586,7 +4546,39 @@ bool present_frame(void* window_handle, double aspect) {
     gl.DrawArrays(GL_TRIANGLES, 0, 3);
     draw_overlay(client_width, client_height, bar);
     draw_titlebar(client_width, client_height, bar);
+#if defined(WP_SWITCH_DIAGNOSTICS) && defined(WP_SWITCH_PERF_PROBES)
+    static const auto probe_start = std::chrono::steady_clock::now();
+    static int probe_stage = 0;
+    constexpr int kProbeSeconds[] = {0, 5, 15, 30};
+    auto elapsed = std::chrono::duration_cast<std::chrono::seconds>(std::chrono::steady_clock::now() - probe_start).count();
+    if (probe_stage < 4 && elapsed >= kProbeSeconds[probe_stage]) {
+        WP_SWITCH_MARK("probe: sample stage=%d elapsed=%llds frame=%llu veil=%.3f",
+                       probe_stage, static_cast<long long>(elapsed), static_cast<unsigned long long>(g_frame), veil);
+        diagnostic_sample("guest EFB", g_device.efb_framebuffer, scaled(canvas_width()), scaled(canvas_height()));
+        diagnostic_sample("copied game frame", g_device.frame.framebuffer, g_device.frame.width, g_device.frame.height);
+        diagnostic_sample("game backbuffer", 0, client_width, client_height);
+        ++probe_stage;
+    }
+#endif
+#ifdef __SWITCH__
+    bool swap_ok;
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    gpu_work(kGpuBetween);
+    {
+        ProfileScope timed(g_graphics_profile.swap);
+        swap_ok = video::swap_gl_window();
+        if (!swap_ok) ++g_graphics_profile.swap.failures;
+    }
+    collect_timeline();
+#else
+    swap_ok = video::swap_gl_window();
+#endif
+    if (!swap_ok) {
+        return false;
+    }
+#else
     SDL_GL_SwapWindow(window);
+#endif
     video::park_while_background();
     apply_scale();
     apply_anisotropy();

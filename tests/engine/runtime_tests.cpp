@@ -2595,7 +2595,7 @@ void test_options_menu() {
     CHECK(std::strcmp(wp::ui::label("tab.advanced", wp::ui::Language::English), "Advanced") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.controls", wp::ui::Language::Galician), "Controls") != 0);
     CHECK(std::strcmp(wp::ui::label("help.video.scale", wp::ui::Language::Spanish), wp::ui::label("help.video.scale", wp::ui::Language::English)) != 0);
-    CHECK((wp::options::tab_keys(0) == std::vector<std::string>{"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy",
+    CHECK((wp::options::tab_keys(0) == std::vector<std::string>{"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
                                                                  "video.brightness", "video.contrast", "video.saturation", "video.gamma", "video.colors_reset"}));
     CHECK(std::strcmp(wp::ui::label("video.colors_reset", wp::ui::Language::French), "Couleurs d'origine") == 0);
     CHECK(std::strcmp(wp::ui::label("video.brightness", wp::ui::Language::French), "Luminosité") == 0);
@@ -2784,21 +2784,26 @@ void test_options_menu() {
 
     menu.select_tab(0);
     std::vector<wp::options::Row> screen = menu.rows();
-    CHECK(screen.size() == 13 && screen[2].key == "video.aspect" && screen[2].kind == wp::options::Kind::Choice && screen[2].live);
-    CHECK(screen[2].value == "16:9 (original)" && screen[8].key == "video.brightness" && screen[12].key == "video.colors_reset");
-    for (size_t i = 8; i < 12; i++) {
+    CHECK(screen.size() == 14 && screen[2].key == "video.aspect" && screen[2].kind == wp::options::Kind::Choice && screen[2].live);
+    CHECK(screen[2].value == "16:9 (original)" && screen[9].key == "video.brightness" && screen[13].key == "video.colors_reset");
+    CHECK(screen[8].key == "video.copy_filter" && screen[8].kind == wp::options::Kind::Toggle && screen[8].live);
+    for (size_t i = 9; i < 13; i++) {
         CHECK(screen[i].kind == wp::options::Kind::Slider && screen[i].value == "100%" && screen[i].live && screen[i].fraction == 0.5);
     }
-    CHECK(screen[12].kind == wp::options::Kind::Button && screen[12].live);
+    CHECK(screen[13].kind == wp::options::Kind::Button && screen[13].live);
     menu.select(2);
     CHECK(menu.handle(wp::options::Action::Next) == "video.aspect");
     CHECK(wp::settings::text("video.aspect", nullptr) == "16:10");
     wp::settings::store("video.aspect", "16:9");
     menu.select(8);
+    bool filtered = wp::settings::flag("video.copy_filter", nullptr);
+    CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) != filtered);
+    CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) == filtered);
+    menu.select(9);
     CHECK(menu.handle(wp::options::Action::Next) == "video.brightness");
     CHECK(wp::settings::number("video.brightness", nullptr) == 105);
     wp::settings::store("video.saturation", "0");
-    menu.select(12);
+    menu.select(13);
     CHECK(menu.handle(wp::options::Action::Accept) == "video.colors_reset");
     CHECK(wp::settings::number("video.brightness", nullptr) == 100 && wp::settings::number("video.saturation", nullptr) == 100);
 

@@ -90,6 +90,11 @@ constexpr const char* kAchievementCount = "achievements.count";
 constexpr const char* kAchievementPrefix = "ach.";
 constexpr const char* kDevice = "controls.device";
 constexpr const char* kPlayTime = "stats.play_time";
+#ifdef __SWITCH__
+constexpr bool kConsole = true;
+#else
+constexpr bool kConsole = false;
+#endif
 #ifdef __ANDROID__
 constexpr bool kPhone = true;
 constexpr const char* kDeviceNames[] = {"touch", "gamepad"};
@@ -99,7 +104,7 @@ constexpr const char* kDeviceNames[] = {"keyboard", "gamepad"};
 #endif
 
 bool between_images() {
-    return pacing::kInBetweenImages && (!kPhone || std::strcmp(gx::render::api_name(), "Vulkan") == 0);
+    return pacing::kInBetweenImages && ((!kPhone && !kConsole) || std::strcmp(gx::render::api_name(), "Vulkan") == 0);
 }
 
 constexpr const char* kResetKeys = "keys.reset";
@@ -570,9 +575,9 @@ const char* tab_label(size_t tab) {
 std::vector<std::string> tab_keys(size_t tab, Device device) {
     switch (tab) {
     case 0: {
-        std::vector<std::string> keys = {"video.scale",      "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy",
+        std::vector<std::string> keys = {"video.scale",      "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
                                          color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors};
-        if (kPhone) {
+        if (kPhone || kConsole) {
             for (const char* unused : {"video.fullscreen", "video.vsync"}) {
                 keys.erase(std::find(keys.begin(), keys.end(), unused));
             }
@@ -581,7 +586,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
     }
     case 1: {
         std::vector<std::string> keys = {"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", kPlayTime};
-        if (kPhone) {
+        if (kPhone || kConsole) {
             keys.erase(std::find(keys.begin(), keys.end(), "system.discord"));
         }
         return keys;
@@ -701,6 +706,14 @@ bool live(const std::string& key) {
 std::vector<std::string> choices(const std::string& key) {
     if (key == "video.scale") {
         std::vector<std::string> scales;
+#ifdef __SWITCH2__
+        // Automatic changes with docking here, so it is a choice of its own.
+        scales.push_back("0");
+        for (int scale = 1; scale <= kMaxScale; scale++) {
+            scales.push_back(std::to_string(scale));
+        }
+        return scales;
+#endif
         for (int scale = 1; scale <= (kPhone ? kMaxPhoneScale : kMaxScale); scale++) {
             scales.push_back(scale == gx::render::auto_scale() ? "0" : std::to_string(scale));
         }

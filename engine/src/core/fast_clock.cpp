@@ -1,5 +1,9 @@
 #include "wp/fast_clock.h"
 
+#ifdef __SWITCH__
+#include <switch.h>
+#endif
+
 #ifdef _WIN32
 #include <windows.h>
 
@@ -78,6 +82,18 @@ FastClock::time_point FastClock::now() noexcept {
         }
     }
     return time_point(duration(ns));
+}
+#elif defined(__SWITCH__)
+FastClock::time_point FastClock::now() noexcept {
+    // Horizon exposes the physical system counter through libnx. Reading the
+    // virtual counter directly traps on Switch 1, even during static startup.
+    static const uint64_t frequency = armGetSystemTickFreq();
+    if (frequency == 0) {
+        return time_point(std::chrono::duration_cast<duration>(std::chrono::steady_clock::now().time_since_epoch()));
+    }
+    const uint64_t ticks = armGetSystemTick();
+    return time_point(duration(static_cast<int64_t>(ticks / frequency * 1000000000ull +
+                                                     ticks % frequency * 1000000000ull / frequency)));
 }
 #elif defined(__aarch64__)
 namespace {

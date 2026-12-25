@@ -10,6 +10,8 @@
 #include <windows.h>
 #elif defined(__ANDROID__)
 #include <unwind.h>
+#elif defined(__SWITCH__)
+// libnx does not provide execinfo; guest call tracing can still use WP_TRACE.
 #else
 #include <execinfo.h>
 #endif
@@ -200,6 +202,9 @@ size_t capture_host_frames(void** frames) {
     FoundFrames found{frames, 0};
     _Unwind_Backtrace(add_host_frame, &found);
     return found.count;
+#elif defined(__SWITCH__)
+    (void)frames;
+    return 0;
 #else
     return static_cast<size_t>(backtrace(frames, static_cast<int>(kHostFrames)));
 #endif
@@ -236,17 +241,18 @@ void start_watch(uint32_t) {}
 void print_profile() {}
 #endif
 
-void call(Cpu& c, uint32_t address) {
-    struct Cached {
-        uint32_t address = 0;
-        void (*function)(Cpu&) = nullptr;
-    };
-    static Cached cache[4096];
-    Cached& slot = cache[(address >> 2) & 4095];
-    if (slot.address == address && slot.function) {
-        slot.function(c);
-        return;
-    }
+namespace {
+
+// The functions called through pointers lately. Two share each place, so that a pair the game keeps alternating between
+// does not have to be searched for every time. Distances from search_and_call instead of pointers keep the table small.
+struct CalledFunction {
+    uint32_t address = 0;
+    int32_t distance = 0;
+};
+constexpr uint32_t kCalledPlaces = 8192;
+alignas(16) CalledFunction g_called[kCalledPlaces][2];
+
+[[gnu::noinline]] void search_and_call(Cpu& c, uint32_t address, CalledFunction* place) {
     const FunctionEntry* end = g_function_table + g_function_count;
     const FunctionEntry* it = std::lower_bound(
         g_function_table, end, address,
@@ -257,9 +263,31 @@ void call(Cpu& c, uint32_t address) {
         }
         return;
     }
-    slot.address = address;
-    slot.function = it->function;
+    intptr_t distance = reinterpret_cast<intptr_t>(it->function) - reinterpret_cast<intptr_t>(&search_and_call);
+    if (distance == static_cast<int32_t>(distance) && distance != 0) {
+        place[1] = place[0];
+        place[0] = {address, static_cast<int32_t>(distance)};
+    }
     it->function(c);
+}
+
+inline void call_at(Cpu& c, int32_t distance) {
+    reinterpret_cast<void (*)(Cpu&)>(reinterpret_cast<intptr_t>(&search_and_call) + distance)(c);
+}
+
+}
+
+void call(Cpu& c, uint32_t address) {
+    CalledFunction* place = g_called[(address >> 2) & (kCalledPlaces - 1)];
+    if (__builtin_expect(place[0].address == address && place[0].distance != 0, 1)) {
+        call_at(c, place[0].distance);
+        return;
+    }
+    if (place[1].address == address && place[1].distance != 0) {
+        call_at(c, place[1].distance);
+        return;
+    }
+    search_and_call(c, address, place);
 }
 
 void missing_function(Cpu& c, uint32_t address) {
@@ -332,6 +360,7 @@ namespace {
 
 bool g_decrementer_armed = false;
 uint64_t g_decrementer_deadline = 0;
+bool g_decrementer_near = false;
 
 }
 
@@ -341,6 +370,7 @@ void set_decrementer(Cpu& c, uint32_t value) {
     c.spr[22] = value;
     g_decrementer_deadline = time_base() + ((value & 0x80000000u) ? 0 : value);
     g_decrementer_armed = true;
+    g_decrementer_near = false;
     if (decrementer_imminent()) {
         g_poll_counter = 1;
     }
@@ -358,7 +388,9 @@ uint32_t get_decrementer(Cpu&) {
 // or it alternates between one and three logic steps and skips every other frame (15 fps).
 bool decrementer_imminent() {
     constexpr uint64_t kWindow = kTimeBaseHz / 10000;
-    return g_decrementer_armed && time_base() + kWindow >= g_decrementer_deadline;
+    // Once near it stays near until it is set again, so the clock need not be read any more.
+    g_decrementer_near = g_decrementer_near || time_base() + kWindow >= g_decrementer_deadline;
+    return g_decrementer_armed && g_decrementer_near;
 }
 
 bool decrementer_due() {

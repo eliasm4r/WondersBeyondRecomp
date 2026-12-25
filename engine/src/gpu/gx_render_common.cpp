@@ -300,6 +300,31 @@ std::string variant_key(const Constants& constants, bool early_depth) {
 uint64_t hash_bytes(const uint8_t* data, size_t size) {
     constexpr uint64_t kPrime = 1099511628211ull;
     uint64_t hash = 1469598103934665603ull;
+#if defined(__SWITCH__) && defined(__ARM_FEATURE_CRC32)
+    // The processor's checksum instruction takes eight bytes per cycle, where a multiplication takes several cycles. Most
+    // of the bytes are textures and models, compared with what they were on the last image.
+    if (size >= 64) {
+        uint32_t sums[4] = {0x9E3779B9u, 0x7F4A7C15u, 0xBF58476Du, 0x94D049BBu};
+        const uint8_t* end = data + (size & ~static_cast<size_t>(31));
+        auto word = [](const uint8_t* at) {
+            uint64_t value;
+            std::memcpy(&value, at, sizeof value);
+            return value;
+        };
+        for (const uint8_t* at = data; at != end; at += 32) {
+            sums[0] = __builtin_aarch64_crc32cx(sums[0], word(at));
+            sums[1] = __builtin_aarch64_crc32cx(sums[1], word(at + 8));
+            sums[2] = __builtin_aarch64_crc32cx(sums[2], word(at + 16));
+            sums[3] = __builtin_aarch64_crc32cx(sums[3], word(at + 24));
+        }
+        hash = (hash ^ (static_cast<uint64_t>(sums[0]) << 32 | sums[1])) * kPrime;
+        hash ^= hash >> 32;
+        hash = (hash ^ (static_cast<uint64_t>(sums[2]) << 32 | sums[3])) * kPrime;
+        hash ^= hash >> 32;
+        data = end;
+        size &= 31;
+    }
+#endif
     size_t words = size / 8;
     const uint64_t* p = reinterpret_cast<const uint64_t*>(data);
     uint64_t lanes[4] = {hash, hash ^ 1, hash ^ 2, hash ^ 3};

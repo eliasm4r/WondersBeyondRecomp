@@ -9,6 +9,10 @@
 #ifdef __APPLE__
 #include <mach/mach.h>
 #endif
+#if defined(WP_SWITCH_PERF_DIAGNOSTICS) || defined(__SWITCH2__)
+#include <switch.h>
+#include <limits>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -41,6 +45,9 @@
 #include "wp/profile.h"
 #include "wp/settings.h"
 #include "wp/video.h"
+#include "wp/switch_diagnostics.h"
+#include "wp/big_stack.h"
+#include "wp/switch_profiler.h"
 
 #ifdef _WIN32
 #define PSAPI_VERSION 2
@@ -96,6 +103,9 @@ size_t private_memory_mb() {
         return counters.PrivateUsage >> 20;
     }
     return 0;
+#elif defined(__SWITCH__)
+    // There is no /proc: looking for the file on the SD card froze the picture for up to 0.3 s.
+    return 0;
 #else
     std::FILE* file = std::fopen("/proc/self/statm", "r");
     unsigned long long pages = 0;
@@ -123,7 +133,6 @@ constexpr uint32_t kBpCopyExecute = 0x52;
 constexpr uint32_t kBpLoadTlut = 0x65;
 constexpr uint32_t kBpInvalidateTexture = 0x66;
 constexpr uint32_t kCpFifoBaseLow = 0xCC000020;
-constexpr uint32_t kCpFifoBaseHigh = 0xCC000022;
 constexpr uint32_t kPiFifoBase = 0xCC00300C;
 constexpr uint32_t kPiFifoEnd = 0xCC003010;
 constexpr uint32_t kPiFifoWritePointer = 0xCC003014;
@@ -908,6 +917,40 @@ double thread_seconds(ThreadClock thread) {
     }
     return static_cast<double>(info.user_time.seconds + info.system_time.seconds) +
            static_cast<double>(info.user_time.microseconds + info.system_time.microseconds) * 1e-6;
+}
+#elif defined(WP_SWITCH_PERF_DIAGNOSTICS) || defined(__SWITCH2__)
+using ThreadClock = Handle;
+
+ThreadClock current_thread_clock() {
+    return threadGetCurHandle();
+}
+
+double thread_seconds(ThreadClock thread) {
+    u64 ticks = 0;
+    Result rc = svcGetInfo(&ticks, InfoType_ThreadTickCount, thread, TickCountInfo_Total);
+    if (R_FAILED(rc)) {
+        rc = svcGetInfo(&ticks, InfoType_ThreadTickCountDeprecated, thread, TickCountInfo_Total);
+    }
+    if (R_FAILED(rc)) {
+        static std::atomic_flag warned = ATOMIC_FLAG_INIT;
+        if (!warned.test_and_set()) {
+            log::write("profile", "thread CPU tick query unavailable: result=0x%x; CPU times will be unavailable", rc);
+        }
+        return std::numeric_limits<double>::quiet_NaN();
+    }
+    return static_cast<double>(ticks) / static_cast<double>(armGetSystemTickFreq());
+}
+#elif defined(__SWITCH__)
+// libnx has no POSIX per-thread CPU clock. Leave this performance counter
+// unavailable instead of reporting wall-clock time as CPU time.
+using ThreadClock = int;
+
+ThreadClock current_thread_clock() {
+    return 0;
+}
+
+double thread_seconds(ThreadClock) {
+    return 0.0;
 }
 #else
 using ThreadClock = clockid_t;
@@ -2067,6 +2110,8 @@ void capture_frame_boundary() {
     g_capture_first = true;
 }
 
+// The setting is about the finished picture, which the game blurs up and down against the flicker of a television. The glow
+// is built from copies with weights of their own, and they are part of how it looks.
 render::CopyFilter copy_filter(uint32_t control) {
     static constexpr float kGamma[4] = {1.0f, 1.7f, 2.2f, 2.2f};
     uint64_t bits = g_bp[0x53] | (static_cast<uint64_t>(g_bp[0x54]) << 24);
@@ -2079,7 +2124,7 @@ render::CopyFilter copy_filter(uint32_t control) {
     filter.coefficients[1] = weights[2] + weights[3] + weights[4];
     filter.coefficients[2] = weights[5] + weights[6];
     static const settings::LiveFlag filter_enabled("video.copy_filter", "WP_COPY_FILTER");
-    if (!filter_enabled()) {
+    if ((control & kCopyToFramebuffer) != 0 && !filter_enabled()) {
         filter.coefficients[1] += filter.coefficients[0] + filter.coefficients[2];
         filter.coefficients[0] = 0;
         filter.coefficients[2] = 0;
@@ -2121,15 +2166,33 @@ void execute_copy(uint32_t value) {
             static auto previous_frame = now;
             double frame_ms = std::chrono::duration<double>(now - previous_frame).count() * 1000.0;
             previous_frame = now;
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+            static double frame_cpu = std::numeric_limits<double>::quiet_NaN();
+            static double frame_gpu = std::numeric_limits<double>::quiet_NaN();
+#else
             static double frame_cpu = 0.0;
             static double frame_gpu = 0.0;
+#endif
             static const ThreadClock frame_gpu_clock = current_thread_clock();
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+            double cpu_now = g_cpu_clock_known.load() ? thread_seconds(g_cpu_clock) : std::numeric_limits<double>::quiet_NaN();
+#else
             double cpu_now = g_cpu_clock_known.load() ? thread_seconds(g_cpu_clock) : 0.0;
+#endif
             double gpu_now = thread_seconds(frame_gpu_clock);
             double waited_ms = static_cast<double>(g_frame_asleep_ns.exchange(0)) / 1e6;
             if (frame_ms > kSlowFrameMs) {
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+                if (std::isfinite(cpu_now) && std::isfinite(frame_cpu) && std::isfinite(gpu_now) && std::isfinite(frame_gpu)) {
+                    log::write("frame", "slow guest copy interval %.0f ms (game CPU %.0f ms, graphics CPU %.0f ms, graphics queue wait %.0f ms)", frame_ms,
+                               (cpu_now - frame_cpu) * 1000.0, (gpu_now - frame_gpu) * 1000.0, waited_ms);
+                } else {
+                    log::write("frame", "slow guest copy interval %.0f ms (thread CPU times unavailable, graphics queue wait %.0f ms)", frame_ms, waited_ms);
+                }
+#else
                 log::write("frame", "slow frame: %.0f ms (game thread working %.0f ms, graphics thread working %.0f ms and waiting for the game %.0f ms)", frame_ms,
                            (cpu_now - frame_cpu) * 1000.0, (gpu_now - frame_gpu) * 1000.0, waited_ms);
+#endif
             }
             frame_cpu = cpu_now;
             frame_gpu = gpu_now;
@@ -2150,6 +2213,9 @@ void execute_copy(uint32_t value) {
                 }
                 log::write("fps", "%.1f fps, %u draw batches, %u vertices, %.0f ms drawing, %u draws with indirect texturing, %u with wrapped coordinates, %u presents skipped", g_frames / seconds, batches,
                            vertices, batch_seconds * 1000.0, g_indirect_draws, g_coordinate_draws, g_skipped_presents.exchange(0));
+#ifdef WP_SWITCH2_SAMPLER
+                switch_profiler::set_wanted(real_frames > 0 && vertices / static_cast<uint32_t>(real_frames) > 60000);
+#endif
                 if (g_kept_drawn + g_kept_decoded + g_kept_verified != 0) {
                     log::write("models", "%u runs drawn from video memory, %u decoded, %u stored, %u KB compared, %zu lists known, %u verified, %u differ", g_kept_drawn, g_kept_decoded,
                                g_kept_stored, static_cast<unsigned>(g_kept_checked >> 10), g_kept.size(), g_kept_verified, g_kept_different);
@@ -2159,9 +2225,15 @@ void execute_copy(uint32_t value) {
                 g_kept_decoded = 0;
                 g_kept_stored = 0;
                 g_kept_checked = 0;
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+                static double previous_cpu = std::numeric_limits<double>::quiet_NaN();
+                static double previous_gpu = std::numeric_limits<double>::quiet_NaN();
+                double cpu = g_cpu_clock_known.load() ? thread_seconds(g_cpu_clock) : std::numeric_limits<double>::quiet_NaN();
+#else
                 static double previous_cpu = 0.0;
                 static double previous_gpu = 0.0;
                 double cpu = g_cpu_clock_known.load() ? thread_seconds(g_cpu_clock) : 0.0;
+#endif
                 static const ThreadClock gpu_clock = current_thread_clock();
                 double gpu = thread_seconds(gpu_clock);
                 log::write("copies", "%u EFB copies written back to RAM, %.1f ms waiting for the GPU", write_backs, write_back_seconds * 1000.0);
@@ -2169,12 +2241,21 @@ void execute_copy(uint32_t value) {
                            g_queued_bytes.load() >> 10, g_frame_holds.exchange(0), g_long_holds.exchange(0));
                 double idle = idle_share();
                 double asleep = static_cast<double>(g_gpu_asleep_ns.exchange(0)) / 1e7 / seconds;
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+                if (std::isfinite(cpu) && std::isfinite(previous_cpu) && std::isfinite(gpu) && std::isfinite(previous_gpu)) {
+                    log::write("threads", "game thread CPU %.0f%% (guest idle %.0f%%), graphics thread CPU %.0f%%, graphics queue wait %.0f%% (wall window %.2f s)",
+                               (cpu - previous_cpu) * 100.0 / seconds, idle * 100.0, (gpu - previous_gpu) * 100.0 / seconds, asleep, seconds);
+                } else {
+                    log::write("threads", "thread CPU times unavailable; graphics queue wait %.0f%% (wall window %.2f s)", asleep, seconds);
+                }
+#else
                 if (idle >= 0.0) {
                     log::write("threads", "CPU thread busy %.0f%% (guest idle %.0f%%), GPU thread busy %.0f%%, without work %.0f%%", (cpu - previous_cpu) * 100.0 / seconds, idle * 100.0,
                                (gpu - previous_gpu) * 100.0 / seconds, asleep);
                 } else {
                     log::write("threads", "CPU thread busy %.0f%%, GPU thread busy %.0f%%, without work %.0f%%", (cpu - previous_cpu) * 100.0 / seconds, (gpu - previous_gpu) * 100.0 / seconds, asleep);
                 }
+#endif
                 publish_performance(g_frames / seconds, real_frames / seconds, seconds, idle >= 0.0 ? (1.0 - idle) * 100.0 : -1.0, std::clamp(100.0 - asleep, 0.0, 100.0));
                 previous_cpu = cpu;
                 previous_gpu = gpu;
@@ -2186,7 +2267,16 @@ void execute_copy(uint32_t value) {
             }
         }
         if (!g_screen_hidden.load()) {
+#ifdef WP_SWITCH_DIAGNOSTICS
+            static std::atomic_flag visible = ATOMIC_FLAG_INIT;
+            if (!visible.test_and_set()) WP_SWITCH_MARK("presentation: copying first visible guest frame");
+#endif
             render::copy_to_framebuffer(x, y, width, height, (g_bp[0x43] & 7) == kPixelFormatZ24, copy_filter(value));
+        } else {
+#ifdef WP_SWITCH_DIAGNOSTICS
+            static std::atomic_flag hidden = ATOMIC_FLAG_INIT;
+            if (!hidden.test_and_set()) WP_SWITCH_MARK("presentation: guest frame copy skipped while screen hidden");
+#endif
         }
     } else {
         uint32_t source = g_bp[0x49];
@@ -2450,22 +2540,6 @@ uint16_t register16(uint32_t address) {
     return __builtin_bswap16(value);
 }
 
-bool record_display_list(const uint8_t* data, unsigned bytes) {
-    uint32_t pi_base = register32(kPiFifoBase) & kFifoPhysicalMask;
-    uint32_t cp_base = (register16(kCpFifoBaseLow) | (static_cast<uint32_t>(register16(kCpFifoBaseHigh)) << 16)) & kFifoPhysicalMask;
-    if (cp_base == 0 || pi_base == cp_base) {
-        return false;
-    }
-    uint32_t pointer = register32(kPiFifoWritePointer);
-    uint32_t address = pointer & kFifoPhysicalMask;
-    for (unsigned i = 0; i < bytes; i++) {
-        *host(kRamBase | (address + i)) = data[i];
-    }
-    uint32_t written = __builtin_bswap32((pointer & ~kFifoPhysicalMask) | (address + bytes));
-    std::memcpy(host(kPiFifoWritePointer), &written, sizeof written);
-    return true;
-}
-
 void store16(uint32_t address, uint16_t value) {
     uint16_t stored = __builtin_bswap16(value);
     std::memcpy(host(address), &stored, sizeof stored);
@@ -2485,26 +2559,48 @@ void set_cp_register(uint32_t low, uint32_t value) {
     store16(low + 2, static_cast<uint16_t>(value >> 16));
 }
 
-uint8_t g_gather_pipe[kGatherPipeSize];
+// Room for one more value of 8 bytes after a full pipe.
+uint8_t g_gather_pipe[kGatherPipeSize + 8];
 unsigned g_gather_count = 0;
 
+namespace {
+
+// The registers a full pipe touches, reached as directly as the compiler allows: every 32 bytes of commands pass here.
+inline uint32_t load_register(const uint8_t* memory, uint32_t address) {
+    uint32_t value;
+    std::memcpy(&value, memory + (address & kAddressMask), sizeof value);
+    return __builtin_bswap32(value);
+}
+
+inline void store_register(uint8_t* memory, uint32_t address, uint32_t value) {
+    value = __builtin_bswap32(value);
+    std::memcpy(memory + (address & kAddressMask), &value, sizeof value);
+}
+
+// Two halves of 16 bits, the low one first.
+inline uint32_t halves_swapped(uint32_t value) {
+    return (value << 16) | (value >> 16);
+}
+
+}
+
 void gather_pipe_burst() {
-    uint32_t pi_write = register32(kPiFifoWritePointer);
-    uint32_t pi_end = register32(kPiFifoEnd) & kFifoPointerMask;
-    uint32_t pi_base = register32(kPiFifoBase) & kFifoPointerMask;
+    uint8_t* memory = g_memory;
+    uint32_t pi_write = load_register(memory, kPiFifoWritePointer);
     uint32_t address = pi_write & kFifoPointerMask;
-    if (address != 0 && render::guest_range_valid(kRamBase | address, kGatherPipeSize)) {
-        std::memcpy(host(kRamBase | address), g_gather_pipe, kGatherPipeSize);
+    static_assert(kFifoPointerMask + kGatherPipeSize <= kPhysicalSize); // Every such address lies in memory.
+    if (address != 0) {
+        std::memcpy(memory + address, g_gather_pipe, kGatherPipeSize);
     }
-    uint32_t next = address == pi_end ? pi_base : address + kGatherPipeSize;
-    store32(kPiFifoWritePointer, (pi_write & ~kFifoPhysicalMask) | next);
-    uint32_t cp_end = cp_register(kCpFifoEndLow) & kFifoPointerMask;
-    uint32_t cp_base = cp_register(kCpFifoBaseLow) & kFifoPointerMask;
-    uint32_t cp_write = cp_register(kCpWritePointerLow) & kFifoPointerMask;
-    cp_write = cp_write == cp_end ? cp_base : cp_write + kGatherPipeSize;
-    set_cp_register(kCpWritePointerLow, cp_write);
-    set_cp_register(kCpReadPointerLow, cp_write);
-    set_cp_register(kCpDistanceLow, 0);
+    uint32_t pi_end = load_register(memory, kPiFifoEnd) & kFifoPointerMask;
+    uint32_t next = address == pi_end ? load_register(memory, kPiFifoBase) & kFifoPointerMask : address + kGatherPipeSize;
+    store_register(memory, kPiFifoWritePointer, (pi_write & ~kFifoPhysicalMask) | next);
+    uint32_t cp_end = halves_swapped(load_register(memory, kCpFifoEndLow)) & kFifoPointerMask;
+    uint32_t cp_write = halves_swapped(load_register(memory, kCpWritePointerLow)) & kFifoPointerMask;
+    cp_write = cp_write == cp_end ? halves_swapped(load_register(memory, kCpFifoBaseLow)) & kFifoPointerMask : cp_write + kGatherPipeSize;
+    store_register(memory, kCpWritePointerLow, halves_swapped(cp_write));
+    store_register(memory, kCpReadPointerLow, halves_swapped(cp_write));
+    store_register(memory, kCpDistanceLow, 0);
 }
 
 bool linked_mode() {
@@ -2523,29 +2619,168 @@ void mark_right_anchor(bool on) {
     push(on ? 1 : 0, 4);
 }
 
-void push(uint64_t value, unsigned bytes) {
-    uint64_t swapped = __builtin_bswap64(value << (8 * (8 - bytes)));
-    const uint8_t* data = reinterpret_cast<const uint8_t*>(&swapped);
-    if (record_display_list(data, bytes)) {
+namespace {
+
+// Where the values written to the write-gather pipe go. It depends on three registers that rarely change, so it is
+// worked out again only when one of them did.
+struct PipeTarget {
+    enum Mode : uint8_t { kList, kLinked, kDirect };
+    uint32_t pi_base = 0xFFFFFFFF;
+    uint32_t cp_base = 0xFFFFFFFF;
+    uint16_t control = 0xFFFF;
+    Mode mode = kDirect;
+};
+
+PipeTarget g_target;
+bool g_bp_next = false; // The last value was the command byte of a BP register write.
+
+// Values collect here first: adding to the vector for each one costs more than the rest of the work.
+constexpr size_t kStageSize = 4096;
+uint8_t g_stage[kStageSize + kMostPushedBytes];
+size_t g_staged = 0;
+
+void flush_stage() {
+    g_fifo.insert(g_fifo.end(), g_stage, g_stage + g_staged);
+    g_staged = 0;
+}
+
+PipeTarget::Mode find_target(uint32_t pi_raw, uint32_t cp_raw, uint16_t control_raw) {
+    g_target = {pi_raw, cp_raw, control_raw, PipeTarget::kDirect};
+    uint32_t pi_base = register32(kPiFifoBase) & kFifoPhysicalMask;
+    uint32_t cp_base = cp_register(kCpFifoBaseLow) & kFifoPhysicalMask;
+    if (cp_base != 0 && pi_base != cp_base) {
+        g_target.mode = PipeTarget::kList;
+    } else if (linked_mode()) {
+        g_target.mode = PipeTarget::kLinked;
+    }
+    return g_target.mode;
+}
+
+uint8_t swap_bytes(uint8_t value) { return value; }
+uint16_t swap_bytes(uint16_t value) { return __builtin_bswap16(value); }
+uint32_t swap_bytes(uint32_t value) { return __builtin_bswap32(value); }
+uint64_t swap_bytes(uint64_t value) { return __builtin_bswap64(value); }
+
+template <typename T>
+inline void push_value(T value) {
+    const uint8_t* memory = g_memory;
+    uint32_t pi_base;
+    uint32_t cp_base;
+    uint16_t control;
+    std::memcpy(&pi_base, memory + (kPiFifoBase & kAddressMask), sizeof pi_base);
+    std::memcpy(&cp_base, memory + (kCpFifoBaseLow & kAddressMask), sizeof cp_base);
+    std::memcpy(&control, memory + (kCpControl & kAddressMask), sizeof control);
+    PipeTarget::Mode mode = g_target.mode;
+    if (__builtin_expect(pi_base != g_target.pi_base || cp_base != g_target.cp_base || control != g_target.control, 0)) {
+        mode = find_target(pi_base, cp_base, control);
+    }
+    const T swapped = swap_bytes(value);
+    if (mode == PipeTarget::kList) {
+        uint32_t pointer = load_register(memory, kPiFifoWritePointer);
+        uint32_t address = pointer & kFifoPhysicalMask;
+        std::memcpy(g_memory + address, &swapped, sizeof swapped);
+        store_register(g_memory, kPiFifoWritePointer, (pointer & ~kFifoPhysicalMask) | (address + static_cast<uint32_t>(sizeof swapped)));
         return;
     }
-    static bool bp_next = false;
-    if (bytes == 4 && bp_next && (value >> 24) == kBpTokenInterrupt) {
-        g_token_sent = static_cast<uint32_t>(value) & 0xFFFF;
+    if constexpr (sizeof value == 4) {
+        if (__builtin_expect(g_bp_next, 0) && (value >> 24) == kBpTokenInterrupt) {
+            g_token_sent = static_cast<uint32_t>(value) & 0xFFFF;
+        }
     }
-    bp_next = bytes == 1 && value == 0x61;
-    if (linked_mode()) {
-        for (unsigned i = 0; i < bytes; i++) {
-            g_gather_pipe[g_gather_count++] = data[i];
+    g_bp_next = sizeof value == 1 && value == 0x61;
+    if (mode == PipeTarget::kLinked) {
+        std::memcpy(g_gather_pipe + g_gather_count, &swapped, sizeof swapped);
+        g_gather_count += sizeof swapped;
+        if (g_gather_count >= kGatherPipeSize) {
+            gather_pipe_burst();
+            g_gather_count -= kGatherPipeSize;
+            std::memcpy(g_gather_pipe, g_gather_pipe + kGatherPipeSize, 8);
+        }
+    }
+    std::memcpy(g_stage + g_staged, &swapped, sizeof swapped);
+    g_staged += sizeof swapped;
+    if (__builtin_expect(g_staged >= kStageSize, 0)) {
+        flush_stage();
+        if (g_fifo.size() >= kFlushThreshold) {
+            process();
+        }
+    }
+}
+
+}
+
+void push8(uint8_t value) {
+    push_value(value);
+}
+
+void push16(uint16_t value) {
+    push_value(value);
+}
+
+void push32(uint32_t value) {
+    push_value(value);
+}
+
+void push64(uint64_t value) {
+    push_value(value);
+}
+
+void push_bytes(const uint8_t* data, size_t count) {
+    const uint8_t* memory = g_memory;
+    uint32_t pi_base;
+    uint32_t cp_base;
+    uint16_t control;
+    std::memcpy(&pi_base, memory + (kPiFifoBase & kAddressMask), sizeof pi_base);
+    std::memcpy(&cp_base, memory + (kCpFifoBaseLow & kAddressMask), sizeof cp_base);
+    std::memcpy(&control, memory + (kCpControl & kAddressMask), sizeof control);
+    PipeTarget::Mode mode = g_target.mode;
+    if (pi_base != g_target.pi_base || cp_base != g_target.cp_base || control != g_target.control) {
+        mode = find_target(pi_base, cp_base, control);
+    }
+    if (mode == PipeTarget::kList) {
+        uint32_t pointer = register32(kPiFifoWritePointer);
+        uint32_t address = pointer & kFifoPhysicalMask;
+        std::memcpy(g_memory + address, data, count);
+        store32(kPiFifoWritePointer, (pointer & ~kFifoPhysicalMask) | (address + static_cast<uint32_t>(count)));
+        return;
+    }
+    g_bp_next = false;
+    if (mode == PipeTarget::kLinked) {
+        for (size_t done = 0; done < count;) {
+            size_t part = std::min<size_t>(count - done, kGatherPipeSize - g_gather_count);
+            std::memcpy(g_gather_pipe + g_gather_count, data + done, part);
+            g_gather_count += static_cast<unsigned>(part);
+            done += part;
             if (g_gather_count == kGatherPipeSize) {
-                g_gather_count = 0;
                 gather_pipe_burst();
+                g_gather_count = 0;
             }
         }
     }
-    g_fifo.insert(g_fifo.end(), data, data + bytes);
-    if (g_fifo.size() >= kFlushThreshold) {
-        process();
+    std::memcpy(g_stage + g_staged, data, count);
+    g_staged += count;
+    if (__builtin_expect(g_staged >= kStageSize, 0)) {
+        flush_stage();
+        if (g_fifo.size() >= kFlushThreshold) {
+            process();
+        }
+    }
+}
+
+void push(uint64_t value, unsigned bytes) {
+    switch (bytes) {
+    case 1:
+        push8(static_cast<uint8_t>(value));
+        break;
+    case 2:
+        push16(static_cast<uint16_t>(value));
+        break;
+    case 4:
+        push32(static_cast<uint32_t>(value));
+        break;
+    default:
+        push64(value);
+        break;
     }
 }
 
@@ -2679,10 +2914,14 @@ struct GpuQueue {
     std::mutex lock;
     std::condition_variable work;
     std::condition_variable space;
+    bool asleep = false;  // The graphics thread waits on `work`.
+    bool blocked = false; // The game thread waits on `space`.
     std::deque<GpuItem> items;
+    std::vector<std::vector<uint8_t>> spare; // Emptied buffers to fill again.
     int frames = 0;
     bool started = false;
 };
+constexpr size_t kMaxSpareBuffers = 16;
 
 GpuQueue g_gpu;
 bool threaded() {
@@ -2810,10 +3049,19 @@ void sleep_precisely(std::chrono::microseconds span) {
 
 void gpu_thread() {
     host_stacks::watch_current_thread("graphics");
+#if defined(WP_SWITCH_PERF_DIAGNOSTICS) || defined(WP_SWITCH2_SAMPLER)
+    switch_profiler::watch_current_thread(switch_profiler::kGraphics);
+#endif
     profile_current_thread(std::getenv("WP_PROFILE_GPU"));
     std::vector<uint8_t> buffer;
+    std::vector<uint8_t> emptied;
     while (true) {
         std::unique_lock<std::mutex> hold(g_gpu.lock);
+        if (emptied.capacity() != 0 && g_gpu.spare.size() < kMaxSpareBuffers) {
+            emptied.clear();
+            g_gpu.spare.push_back(std::move(emptied));
+        }
+        emptied = {};
         if (g_gpu.items.empty()) {
             hold.unlock();
             render::finish_copies();
@@ -2830,7 +3078,11 @@ void gpu_thread() {
                 sleep_precisely(std::chrono::microseconds(std::clamp<int64_t>(due_in, kShortestPresentWait, kLongestPresentWait)));
                 hold.lock();
             } else {
-                g_gpu.work.wait(hold, [] { return !g_gpu.items.empty(); });
+                while (g_gpu.items.empty()) {
+                    g_gpu.asleep = true;
+                    g_gpu.work.wait(hold);
+                }
+                g_gpu.asleep = false;
             }
             int64_t slept = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now() - asleep).count();
             g_gpu_asleep_ns += slept;
@@ -2839,8 +3091,11 @@ void gpu_thread() {
         GpuItem item = std::move(g_gpu.items.front());
         g_gpu.items.pop_front();
         g_queued_bytes -= item.bytes.size();
+        bool blocked = g_gpu.blocked;
         hold.unlock();
-        g_gpu.space.notify_all();
+        if (blocked) {
+            g_gpu.space.notify_all();
+        }
         render::service_presents();
         if (!item.bytes.empty()) {
             buffer.insert(buffer.end(), item.bytes.begin(), item.bytes.end());
@@ -2850,6 +3105,7 @@ void gpu_thread() {
         if (item.task) {
             item.task();
         }
+        emptied = std::move(item.bytes);
         if (item.frame) {
             std::lock_guard<std::mutex> hold(g_gpu.lock);
             g_gpu.frames--;
@@ -2857,25 +3113,47 @@ void gpu_thread() {
     }
 }
 
-void enqueue(GpuItem item) {
+void enqueue(GpuItem item, std::vector<uint8_t>* refill = nullptr) {
     std::unique_lock<std::mutex> hold(g_gpu.lock);
+    if (refill && !g_gpu.spare.empty()) {
+        *refill = std::move(g_gpu.spare.back());
+        g_gpu.spare.pop_back();
+    }
     if (!g_gpu.started) {
         g_gpu.started = true;
+#ifdef __SWITCH2__
+        // The driver compiles shaders on this thread, and the 128 KB the console gives a thread are too few for that.
+        start_with_stack(size_t{8} << 20, gpu_thread);
+#else
         std::thread(gpu_thread).detach();
+#endif
     }
     if (item.frame) {
         if (g_gpu.frames >= kMaxFramesAhead) {
             hold.unlock();
             g_skipped_presents++;
+#ifdef WP_SWITCH_DIAGNOSTICS
+            static std::atomic_flag skipped = ATOMIC_FLAG_INIT;
+            if (!skipped.test_and_set()) WP_SWITCH_MARK("presentation: frame task skipped (GPU queue full)");
+#endif
             return;
         }
         g_gpu.frames++;
     }
-    g_gpu.space.wait(hold, [] { return g_queued_bytes.load() < kMaxQueuedBytes; });
+    if (g_queued_bytes.load() >= kMaxQueuedBytes) {
+        g_gpu.blocked = true;
+        g_gpu.space.wait(hold, [] { return g_queued_bytes.load() < kMaxQueuedBytes; });
+        g_gpu.blocked = false;
+    }
     g_queued_bytes += item.bytes.size();
     g_gpu.items.push_back(std::move(item));
+    // Waking a thread is a call into the system even when it is not asleep.
+    bool asleep = g_gpu.asleep;
+    g_gpu.asleep = false;
     hold.unlock();
-    g_gpu.work.notify_one();
+    if (asleep) {
+        g_gpu.work.notify_one();
+    }
 }
 
 }
@@ -2888,6 +3166,12 @@ void process() {
     if (!g_cpu_clock_known.load()) {
         g_cpu_clock = current_thread_clock();
         g_cpu_clock_known = true;
+#if defined(WP_SWITCH_PERF_DIAGNOSTICS) || defined(WP_SWITCH2_SAMPLER)
+        switch_profiler::watch_current_thread(switch_profiler::kGame);
+#endif
+    }
+    if (g_staged != 0) {
+        flush_stage();
     }
     if (g_fifo.empty()) {
         return;
@@ -2899,8 +3183,24 @@ void process() {
     }
     GpuItem item;
     item.bytes.swap(g_fifo);
-    g_fifo.reserve(item.bytes.capacity());
-    enqueue(std::move(item));
+    enqueue(std::move(item), &g_fifo);
+}
+
+void process_soon() {
+    // The graphics thread takes a few milliseconds for a picture: handing it every few hundred bytes only costs time.
+    constexpr size_t kEnough = 16384;
+    constexpr std::chrono::microseconds kLongest(200);
+    static std::chrono::steady_clock::time_point handed{};
+    size_t waiting = g_fifo.size() + g_staged;
+    if (waiting == 0 && g_cpu_clock_known.load(std::memory_order_relaxed)) {
+        return;
+    }
+    auto now = std::chrono::steady_clock::now();
+    if (waiting < kEnough && now - handed < kLongest) {
+        return;
+    }
+    handed = now;
+    process();
 }
 
 void wait_for_interrupt(std::chrono::microseconds limit) {

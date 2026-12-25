@@ -41,8 +41,8 @@ void locked_cache_dma(Cpu& c);
 void set_decrementer(Cpu& c, uint32_t value);
 uint32_t get_decrementer(Cpu& c);
 
-extern uint32_t g_poll_counter;
-void poll_interrupts(Cpu& c);
+extern WP_GUEST_DIRECT uint32_t g_poll_counter;
+WP_GUEST_RARE void poll_interrupts(Cpu& c);
 void run_interrupt_callback(Cpu& c, uint32_t function);
 
 #define WP_POLL(c)                                          \
@@ -138,10 +138,36 @@ inline void compare_unsigned(Cpu& c, uint32_t field, uint32_t a, uint32_t b) {
     c.cr[field] = static_cast<uint8_t>((a < b ? 8 : a > b ? 4 : 2) | c.xer_so);
 }
 
-inline void compare_float(Cpu& c, uint32_t field, double a, double b) {
+WP_GUEST_INLINE void compare_float(Cpu& c, uint32_t field, double a, double b) {
     uint8_t bits = std::isnan(a) || std::isnan(b) ? 1 : a < b ? 8 : a > b ? 4 : 2;
     c.cr[field] = bits;
     c.fpscr = (c.fpscr & ~0xF000u) | (static_cast<uint32_t>(bits) << 12);
+}
+
+// The result of a comparison that only the function around it reads, which recompiler/localize.py keeps in a local variable.
+// Values that cannot be compared (not a number) leave all three false.
+struct Condition {
+    bool lt = false;
+    bool gt = false;
+    bool eq = false;
+};
+
+[[gnu::always_inline]] inline void compare_signed(Condition& field, uint32_t a, uint32_t b) {
+    int32_t x = static_cast<int32_t>(a);
+    int32_t y = static_cast<int32_t>(b);
+    field = {x < y, x > y, x == y};
+}
+
+[[gnu::always_inline]] inline void compare_unsigned(Condition& field, uint32_t a, uint32_t b) {
+    field = {a < b, a > b, a == b};
+}
+
+[[gnu::always_inline]] inline void compare_float(Condition& field, double a, double b) {
+    field = {a < b, a > b, a == b};
+}
+
+[[gnu::always_inline]] inline void record(Condition& field, uint32_t value) {
+    compare_signed(field, value, 0);
 }
 
 inline uint32_t add_carry(Cpu& c, uint32_t a, uint32_t b, uint32_t carry) {
@@ -197,7 +223,7 @@ inline uint32_t srw(uint32_t value, uint32_t amount) {
     return amount > 31 ? 0 : value >> amount;
 }
 
-inline uint32_t sraw(Cpu& c, uint32_t value, uint32_t amount) {
+WP_GUEST_INLINE uint32_t sraw(Cpu& c, uint32_t value, uint32_t amount) {
     amount &= 0x3F;
     int32_t s = static_cast<int32_t>(value);
     if (amount > 31) {
@@ -216,7 +242,7 @@ inline uint32_t sign_extend16(uint32_t value) {
     return static_cast<uint32_t>(static_cast<int32_t>(static_cast<int16_t>(value)));
 }
 
-inline double round_single(double value) {
+WP_GUEST_INLINE double round_single(double value) {
     return static_cast<double>(static_cast<float>(value));
 }
 
@@ -245,7 +271,7 @@ inline double convert_to_int(double value, bool truncate) {
     return fpr_from_bits(0xFFF8000000000000ull | static_cast<uint32_t>(result));
 }
 
-inline double fsel(double a, double b, double c) {
+WP_GUEST_INLINE double fsel(double a, double b, double c) {
     return a >= 0.0 ? c : b;
 }
 
@@ -290,8 +316,12 @@ inline double software_fma(double a, double b, double c) {
     return high + sum;
 }
 
-inline double fused_multiply_add(double a, double b, double c) {
+WP_GUEST_INLINE double fused_multiply_add(double a, double b, double c) {
+#ifdef __aarch64__
+    return __builtin_fma(a, b, c);
+#else
     return g_hardware_fma ? hardware_fma(a, b, c) : software_fma(a, b, c);
+#endif
 }
 
 inline void set_overflow(Cpu& c, bool overflow) {
@@ -390,7 +420,7 @@ inline double reciprocal_sqrt_estimate(double value) {
     return fpr_from_bits(static_cast<uint64_t>(integral));
 }
 
-inline double force25(double value) {
+WP_GUEST_INLINE double force25(double value) {
     uint64_t integral = fpr_bits(value);
     uint64_t exponent = integral & 0x7FF0000000000000ull;
     uint64_t fraction = integral & 0x000FFFFFFFFFFFFFull;
@@ -422,6 +452,16 @@ inline double force25(double value) {
         }
     }
     return result;
+}
+
+// The same for three values that are single precision already, with the result rounded to single precision. One fused
+// operation gives that directly: a product of two such values needs no rounding first.
+[[gnu::always_inline]] inline float madd_float(float a, float c, float b) {
+#if defined(__aarch64__) || defined(WP_TEST_FUSED)
+    return __builtin_fmaf(a, c, b);
+#else
+    return static_cast<float>(madd_single(a, c, b));
+#endif
 }
 
 inline void update_cr1(Cpu& c) {
@@ -553,21 +593,42 @@ inline void quantize(uint32_t address, float value, uint32_t type, uint32_t scal
     }
 }
 
-[[gnu::always_inline]] inline void load_quantized(Cpu& c, uint32_t d, uint32_t address, uint32_t w, uint32_t index, uint32_t& size) {
-    if (c.spr[kSprGqr0 + index] & 0x40000) {
-        load_dequantized(c, d, address, w, index, size);
+// c holds the registers, whole the complete state and gqr the quantization setting: c and whole are the same object, except where localize.py keeps registers in locals.
+[[gnu::always_inline]] inline void load_quantized(Cpu& whole, Cpu& c, uint32_t gqr, uint32_t d, uint32_t address, uint32_t w, uint32_t index, uint32_t& size) {
+    if (gqr & 0x40000) {
+        load_dequantized(whole, d, address, w, index, size);
+        c.f[d] = whole.f[d];
+        c.ps1[d] = whole.ps1[d];
         return;
     }
+#ifdef WP_FAST_GUEST
+    if (!w) {
+        FloatPair pair = rdf32_pair(address);
+        c.f[d] = pair.first;
+        c.ps1[d] = pair.second;
+        size = 8;
+        return;
+    }
+#endif
     c.f[d] = rdf32(address);
     c.ps1[d] = w ? 1.0 : rdf32(address + 4);
     size = w ? 4 : 8;
 }
 
-[[gnu::always_inline]] inline void store_quantized(Cpu& c, uint32_t s, uint32_t address, uint32_t w, uint32_t index, uint32_t& size) {
-    if (c.spr[kSprGqr0 + index] & 4) {
-        store_requantized(c, s, address, w, index, size);
+[[gnu::always_inline]] inline void store_quantized(Cpu& whole, Cpu& c, uint32_t gqr, uint32_t s, uint32_t address, uint32_t w, uint32_t index, uint32_t& size) {
+    if (gqr & 4) {
+        whole.f[s] = c.f[s];
+        whole.ps1[s] = c.ps1[s];
+        store_requantized(whole, s, address, w, index, size);
         return;
     }
+#ifdef WP_FAST_GUEST
+    if (!w) {
+        wrf32_pair(address, static_cast<float>(c.f[s]), static_cast<float>(c.ps1[s]));
+        size = 8;
+        return;
+    }
+#endif
     wrf32(address, static_cast<float>(c.f[s]));
     if (!w) {
         wrf32(address == kFifoAddress ? address : address + 4, static_cast<float>(c.ps1[s]));
@@ -575,100 +636,154 @@ inline void quantize(uint32_t address, float value, uint32_t type, uint32_t scal
     size = w ? 4 : 8;
 }
 
-inline void ps_set(Cpu& c, int d, double x, double y) {
+[[gnu::always_inline]] inline void load_quantized(Cpu& c, uint32_t d, uint32_t address, uint32_t w, uint32_t index, uint32_t& size) {
+    load_quantized(c, c, c.spr[kSprGqr0 + index], d, address, w, index, size);
+}
+
+[[gnu::always_inline]] inline void store_quantized(Cpu& c, uint32_t s, uint32_t address, uint32_t w, uint32_t index, uint32_t& size) {
+    store_quantized(c, c, c.spr[kSprGqr0 + index], s, address, w, index, size);
+}
+
+WP_GUEST_INLINE void ps_set(Cpu& c, int d, double x, double y) {
     c.f[d] = round_single(x);
     c.ps1[d] = round_single(y);
 }
 
-inline void ps_add(Cpu& c, int d, int a, int b) {
+WP_GUEST_INLINE void ps_add(Cpu& c, int d, int a, int b) {
     ps_set(c, d, c.f[a] + c.f[b], c.ps1[a] + c.ps1[b]);
 }
 
-inline void ps_sub(Cpu& c, int d, int a, int b) {
+WP_GUEST_INLINE void ps_sub(Cpu& c, int d, int a, int b) {
     ps_set(c, d, c.f[a] - c.f[b], c.ps1[a] - c.ps1[b]);
 }
 
-inline void ps_mul(Cpu& c, int d, int a, int f) {
+WP_GUEST_INLINE void ps_mul(Cpu& c, int d, int a, int f) {
     ps_set(c, d, c.f[a] * force25(c.f[f]), c.ps1[a] * force25(c.ps1[f]));
 }
 
-inline void ps_div(Cpu& c, int d, int a, int b) {
+WP_GUEST_INLINE void ps_div(Cpu& c, int d, int a, int b) {
     ps_set(c, d, c.f[a] / c.f[b], c.ps1[a] / c.ps1[b]);
 }
 
-inline void ps_muls0(Cpu& c, int d, int a, int f) {
+WP_GUEST_INLINE void ps_muls0(Cpu& c, int d, int a, int f) {
     ps_set(c, d, c.f[a] * force25(c.f[f]), c.ps1[a] * force25(c.f[f]));
 }
 
-inline void ps_muls1(Cpu& c, int d, int a, int f) {
+WP_GUEST_INLINE void ps_muls1(Cpu& c, int d, int a, int f) {
     ps_set(c, d, c.f[a] * force25(c.ps1[f]), c.ps1[a] * force25(c.ps1[f]));
 }
 
-inline void ps_madd(Cpu& c, int d, int a, int f, int b, double product_sign, double addend_sign) {
+WP_GUEST_INLINE void ps_madd(Cpu& c, int d, int a, int f, int b, double product_sign, double addend_sign) {
     ps_set(c, d, product_sign * madd_single(c.f[a], c.f[f], c.f[b] * addend_sign * product_sign),
            product_sign * madd_single(c.ps1[a], c.ps1[f], c.ps1[b] * addend_sign * product_sign));
 }
 
-inline void ps_madds0(Cpu& c, int d, int a, int f, int b) {
+WP_GUEST_INLINE void ps_madds0(Cpu& c, int d, int a, int f, int b) {
     ps_set(c, d, madd_single(c.f[a], c.f[f], c.f[b]), madd_single(c.ps1[a], c.f[f], c.ps1[b]));
 }
 
-inline void ps_madds1(Cpu& c, int d, int a, int f, int b) {
+WP_GUEST_INLINE void ps_madds1(Cpu& c, int d, int a, int f, int b) {
     ps_set(c, d, madd_single(c.f[a], c.ps1[f], c.f[b]), madd_single(c.ps1[a], c.ps1[f], c.ps1[b]));
 }
 
-inline void ps_sum0(Cpu& c, int d, int a, int f, int b) {
+// The *_single versions are for registers known to hold single precision values (recompiler/localize.py). They give the
+// same results without the conversions.
+WP_GUEST_INLINE void ps_set_single(Cpu& c, int d, float x, float y) {
+    c.f[d] = x;
+    c.ps1[d] = y;
+}
+
+WP_GUEST_INLINE float low(const Cpu& c, int n) { return static_cast<float>(c.f[n]); }
+WP_GUEST_INLINE float high(const Cpu& c, int n) { return static_cast<float>(c.ps1[n]); }
+
+WP_GUEST_INLINE void ps_add_single(Cpu& c, int d, int a, int b) {
+    ps_set_single(c, d, low(c, a) + low(c, b), high(c, a) + high(c, b));
+}
+
+WP_GUEST_INLINE void ps_sub_single(Cpu& c, int d, int a, int b) {
+    ps_set_single(c, d, low(c, a) - low(c, b), high(c, a) - high(c, b));
+}
+
+WP_GUEST_INLINE void ps_mul_single(Cpu& c, int d, int a, int f) {
+    ps_set_single(c, d, low(c, a) * low(c, f), high(c, a) * high(c, f));
+}
+
+WP_GUEST_INLINE void ps_muls0_single(Cpu& c, int d, int a, int f) {
+    ps_set_single(c, d, low(c, a) * low(c, f), high(c, a) * low(c, f));
+}
+
+WP_GUEST_INLINE void ps_muls1_single(Cpu& c, int d, int a, int f) {
+    ps_set_single(c, d, low(c, a) * high(c, f), high(c, a) * high(c, f));
+}
+
+WP_GUEST_INLINE void ps_madd_single(Cpu& c, int d, int a, int f, int b, double product_sign, double addend_sign) {
+    bool minus_product = product_sign < 0.0;
+    bool minus_addend = (addend_sign < 0.0) != minus_product;
+    float x = madd_float(low(c, a), low(c, f), minus_addend ? -low(c, b) : low(c, b));
+    float y = madd_float(high(c, a), high(c, f), minus_addend ? -high(c, b) : high(c, b));
+    ps_set_single(c, d, minus_product ? -x : x, minus_product ? -y : y);
+}
+
+WP_GUEST_INLINE void ps_madds0_single(Cpu& c, int d, int a, int f, int b) {
+    ps_set_single(c, d, madd_float(low(c, a), low(c, f), low(c, b)), madd_float(high(c, a), low(c, f), high(c, b)));
+}
+
+WP_GUEST_INLINE void ps_madds1_single(Cpu& c, int d, int a, int f, int b) {
+    ps_set_single(c, d, madd_float(low(c, a), high(c, f), low(c, b)), madd_float(high(c, a), high(c, f), high(c, b)));
+}
+
+WP_GUEST_INLINE void ps_sum0(Cpu& c, int d, int a, int f, int b) {
     ps_set(c, d, c.f[a] + c.ps1[b], c.ps1[f]);
 }
 
-inline void ps_sum1(Cpu& c, int d, int a, int f, int b) {
+WP_GUEST_INLINE void ps_sum1(Cpu& c, int d, int a, int f, int b) {
     ps_set(c, d, c.f[f], c.f[a] + c.ps1[b]);
 }
 
-inline void ps_sel(Cpu& c, int d, int a, int f, int b) {
+WP_GUEST_INLINE void ps_sel(Cpu& c, int d, int a, int f, int b) {
     double x = c.f[a] >= 0.0 ? c.f[f] : c.f[b];
     double y = c.ps1[a] >= 0.0 ? c.ps1[f] : c.ps1[b];
     c.f[d] = x;
     c.ps1[d] = y;
 }
 
-inline void ps_res(Cpu& c, int d, int b) {
+WP_GUEST_INLINE void ps_res(Cpu& c, int d, int b) {
     ps_set(c, d, reciprocal_estimate(c.f[b]), reciprocal_estimate(c.ps1[b]));
 }
 
-inline void ps_rsqrte(Cpu& c, int d, int b) {
+WP_GUEST_INLINE void ps_rsqrte(Cpu& c, int d, int b) {
     ps_set(c, d, reciprocal_sqrt_estimate(c.f[b]), reciprocal_sqrt_estimate(c.ps1[b]));
 }
 
-inline void ps_merge(Cpu& c, int d, int a, int b, bool high_a, bool high_b) {
+WP_GUEST_INLINE void ps_merge(Cpu& c, int d, int a, int b, bool high_a, bool high_b) {
     double x = high_a ? c.ps1[a] : c.f[a];
     double y = high_b ? c.ps1[b] : c.f[b];
     c.f[d] = x;
     c.ps1[d] = y;
 }
 
-inline void ps_mr(Cpu& c, int d, int b) {
+WP_GUEST_INLINE void ps_mr(Cpu& c, int d, int b) {
     double x = c.f[b];
     double y = c.ps1[b];
     c.f[d] = x;
     c.ps1[d] = y;
 }
 
-inline void ps_neg(Cpu& c, int d, int b) {
+WP_GUEST_INLINE void ps_neg(Cpu& c, int d, int b) {
     double x = -c.f[b];
     double y = -c.ps1[b];
     c.f[d] = x;
     c.ps1[d] = y;
 }
 
-inline void ps_abs(Cpu& c, int d, int b) {
+WP_GUEST_INLINE void ps_abs(Cpu& c, int d, int b) {
     double x = std::fabs(c.f[b]);
     double y = std::fabs(c.ps1[b]);
     c.f[d] = x;
     c.ps1[d] = y;
 }
 
-inline void ps_nabs(Cpu& c, int d, int b) {
+WP_GUEST_INLINE void ps_nabs(Cpu& c, int d, int b) {
     double x = -std::fabs(c.f[b]);
     double y = -std::fabs(c.ps1[b]);
     c.f[d] = x;

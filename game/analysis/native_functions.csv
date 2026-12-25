@@ -1,0 +1,17 @@
+address,name
+0x803dac80,movie_luma_row
+0x803db130,movie_chroma_row
+0x803db470,movie_row_edge
+0x802b95d0,reverb_block
+0x802a2300,matrix_copy
+0x802a2340,matrix_concat
+0x802a2410,matrix_concat_array
+0x802a22d0,matrix_identity
+0x802a2e90,matrix_transform_point
+0x8027d3a0,matrix_to_rotation
+0x8027d640,matrix_move_by
+0x8027d5e0,matrix_scale_by
+0x802ab300,send_position_matrix
+0x802a86d0,send_light
+0x802c0ae0,unpack_piece
+0x80015de0,load_archive_step

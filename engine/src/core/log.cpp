@@ -1,5 +1,6 @@
 #include "wp/fast_clock.h"
 #include "wp/log.h"
+#include "wp/switch_diagnostics.h"
 
 #include <algorithm>
 #include <chrono>
@@ -29,14 +30,20 @@ struct LogFile {
     unsigned dropped = 0;
 
     LogFile() {
+        WP_SWITCH_MARK("logger: constructor entered");
         if (const char* path = std::getenv("WP_LOG_FILE")) {
             if (std::FILE* emptied = std::fopen(path, "w")) {
                 std::fclose(emptied);
             }
             file = std::fopen(path, "a");
+            WP_SWITCH_MARK("logger: file open %s", file ? "succeeded" : "FAILED");
         }
         if (file) {
-            std::thread([this] { run(); }).detach();
+            WP_SWITCH_MARK("logger: creating background thread");
+            std::thread worker([this] { run(); });
+            WP_SWITCH_MARK("logger: background thread created; detaching");
+            worker.detach();
+            WP_SWITCH_MARK("logger: background thread detached");
         }
     }
 
@@ -74,7 +81,9 @@ struct LogFile {
 
 LogFile& instance() {
     static LogFile* log_file = [] {
+        WP_SWITCH_MARK("logger: allocating instance");
         LogFile* created = new LogFile;
+        WP_SWITCH_MARK("logger: instance ready");
         std::atexit(flush);
         return created;
     }();

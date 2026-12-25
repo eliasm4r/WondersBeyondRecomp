@@ -3,6 +3,7 @@
 #endif
 
 #include "wp/fiber.h"
+#include "wp/switch_diagnostics.h"
 
 #if defined(__ANDROID__) && !defined(WP_ASM_FIBERS)
 #define WP_ASM_FIBERS
@@ -200,6 +201,13 @@ Handle current() {
 Handle create(size_t stack_size, Entry entry, void* parameter) {
     Fiber* fiber = new Fiber;
     fiber->stack = std::malloc(stack_size);
+#ifdef WP_SWITCH_DIAGNOSTICS
+    if (!fiber->stack) {
+        WP_SWITCH_MARK("fiber: stack allocation FAILED (%llu bytes)", static_cast<unsigned long long>(stack_size));
+        delete fiber;
+        std::abort();
+    }
+#endif
     fiber->entry = entry;
     fiber->parameter = parameter;
     uintptr_t top = (reinterpret_cast<uintptr_t>(fiber->stack) + stack_size) & ~static_cast<uintptr_t>(15);

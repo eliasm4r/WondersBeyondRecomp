@@ -326,7 +326,13 @@ void run_due_frames(Cpu& c) {
         g_next_frame = now;
     }
     for (int frames = 0; frames < 4 && now >= g_next_frame && g_running; frames++) {
+#ifdef WP_CONSOLE_TUNING
+        // After a pause the queue would stay short for half a minute, and the next pause would be heard. Mixing a third
+        // faster fills it within half a second; it plays at the usual speed.
+        g_next_frame += audio::running_short() ? period * 3 / 4 : period;
+#else
         g_next_frame += period;
+#endif
         mix_frame();
         run_interrupt_callback(c, g_layout.resume_callback);
         if (g_dma_callback) {

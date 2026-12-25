@@ -8,8 +8,17 @@
 namespace wp::gx {
 
 void push(uint64_t value, unsigned bytes);
+void push8(uint8_t value);
+void push16(uint16_t value);
+void push32(uint32_t value);
+void push64(uint64_t value);
+/// The same as pushing these bytes one after another; at most kMostPushedBytes, and not a write of a BP register.
+constexpr size_t kMostPushedBytes = 128;
+void push_bytes(const uint8_t* data, size_t count);
 void mark_right_anchor(bool on);
 void process();
+/// Like process(), but lets a small amount wait a moment for more. For callers that come by all the time.
+void process_soon();
 void profile_current_thread(const char* path);
 bool take_finish_interrupt();
 bool take_token_interrupt();

@@ -6,8 +6,15 @@
 
 #include <vulkan/vulkan.h>
 
+#ifdef __SWITCH__
+#include <vulkan/vulkan_vi.h>
+#include "../platform/switch_display.h"
+#include "wp/big_stack.h"
+#include "wp/switch_diagnostics.h"
+#else
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -43,9 +50,19 @@
 #include "wp/perf_overlay.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
+#ifndef __SWITCH__
 #include "wp/titlebar.h"
+#endif
 #include "wp/touch.h"
 #include "wp/video.h"
+
+#ifdef __SWITCH__
+// What most of the game needs, so that the first start already prepares it.
+asm(".section .rodata\n.balign 16\n.globl wp_pipelines_seed\nwp_pipelines_seed:\n.incbin \"" WP_PIPELINES_SEED "\"\n"
+    ".globl wp_pipelines_seed_end\nwp_pipelines_seed_end:\n.byte 0\n.text\n");
+extern "C" const char wp_pipelines_seed[];
+extern "C" const char wp_pipelines_seed_end[];
+#endif
 
 namespace wp::gx::render::vulkan {
 
@@ -98,6 +115,37 @@ struct ShaderCode {
 };
 
 #include "vk_sized_shaders.inc"
+
+#ifdef __SWITCH__
+using HostWindow = void; // An NWindow.
+
+bool window_pixels(HostWindow*, int& width, int& height) {
+    return video::client_size(width, height);
+}
+
+int bar_height(HostWindow*) {
+    return 0;
+}
+
+// The console gives a thread 128 KB of stack unless told otherwise, too little for the driver's shader compiler.
+void start_driver_thread(void (*work)()) {
+    start_with_stack(size_t{4} << 20, work);
+}
+#else
+using HostWindow = SDL_Window;
+
+bool window_pixels(HostWindow* window, int& width, int& height) {
+    return SDL_GetWindowSizeInPixels(window, &width, &height);
+}
+
+int bar_height(HostWindow* window) {
+    return titlebar::height(window);
+}
+
+void start_driver_thread(void (*work)()) {
+    std::thread(work).detach();
+}
+#endif
 
 constexpr uint32_t kVertexCapacity = 1 << 16;
 constexpr uint32_t kRingSegments = 4;
@@ -322,7 +370,7 @@ struct Device {
     VkShaderModule tev_fragment_sized[2][8] = {};
     VkRenderPass efb_passes[2][3] = {};
     VkRenderPass target_pass = VK_NULL_HANDLE;
-    VkPipeline copy = VK_NULL_HANDLE;
+    VkPipeline copy[5] = {};
     std::map<uint32_t, VkPipeline> clears;
     std::map<uint64_t, VkPipeline> screen_pipelines;
     VkSampler linear = VK_NULL_HANDLE;
@@ -408,6 +456,7 @@ uint32_t g_batches = 0;
 uint32_t g_batch_vertices = 0;
 double g_batch_seconds = 0.0;
 uint32_t g_write_backs = 0;
+uint32_t g_copies_not_written = 0;
 double g_write_back_seconds = 0.0;
 #ifdef __ANDROID__
 constexpr uint32_t kFramesInFlight = 3;
@@ -422,25 +471,66 @@ uint32_t g_replays = 0;
 uint32_t g_snapshots = 0;
 uint32_t g_dropped[5] = {};
 double g_picture_cost = 0.0;
+#ifdef __SWITCH2__
+// Held back until the cost of a picture is known: trying them blind costs seconds below 60 frames each time.
+bool g_between_paused = true;
+#else
 bool g_between_paused = false;
+#endif
 double g_between_backoff = 2.0;
 uint32_t g_between_steady = 0;
 uint32_t g_between_slow = 0;
 std::chrono::steady_clock::time_point g_between_retry;
 
-uint32_t between_budget() {
-    if (g_between_paused) {
-        return 0;
-    }
+uint32_t between_needed() {
     static const settings::LiveNumber fps("video.fps", "WP_FPS");
     int needed = static_cast<int>(std::ceil(pacing::output_rate(static_cast<int>(fps())) / 60.0)) - 1;
     return static_cast<uint32_t>(std::clamp(needed, 0, static_cast<int>(kMaxBetween)));
 }
 
+uint32_t between_budget() {
+    return g_between_paused ? 0 : between_needed();
+}
+
+// Whether the graphics card has time for the in-between pictures as well, judged by what a picture costs now.
+bool between_affordable() {
+#ifdef __SWITCH2__
+    return g_picture_cost > 0.0 && g_picture_cost * 60.0 * (1 + between_needed()) < 0.9;
+#else
+    return true;
+#endif
+}
+
+#ifdef __SWITCH2__
+constexpr int kDockedScale = 3;
+constexpr int kHandheldScale = 2; // The graphics card runs at about half the clock there.
+std::atomic<int> g_auto_scale{kHandheldScale};
+
+// The automatic scale only depends on the dock. It used to go down under load as well, and took a try of 4 in the menu for that.
+void follow_dock() {
+    static bool started = false;
+    static bool was_docked = false;
+    bool docked = switch_display::docked();
+    if (started && docked == was_docked) {
+        return;
+    }
+    started = true;
+    was_docked = docked;
+    g_picture_cost = 0.0;
+    g_auto_scale = docked ? kDockedScale : kHandheldScale;
+    log::write("video", "automatic scale %d, %s", g_auto_scale.load(), docked ? "docked" : "handheld");
+}
+#endif
+
 void steer_between(double rate, double waits, double busy, std::chrono::steady_clock::time_point now) {
     if (g_between_paused) {
         double thread = perf::latest().gpu_thread_percent;
-        if (now >= g_between_retry && thread < 45.0) {
+#ifdef __SWITCH2__
+        constexpr double kThreadRoom = 60.0; // At 60 frames a second the park alone takes about 43% here.
+#else
+        constexpr double kThreadRoom = 45.0;
+#endif
+        if (now >= g_between_retry && thread < kThreadRoom && between_needed() > 0 && between_affordable()) {
             g_between_paused = false;
             g_between_steady = 0;
         }
@@ -746,6 +836,50 @@ bool make_buffer(Buffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage, bo
     buffer.size = size;
     buffer.coherent = (g_vk.memory.memoryTypes[allocate.memoryTypeIndex].propertyFlags & VK_MEMORY_PROPERTY_HOST_COHERENT_BIT) != 0;
     return true;
+}
+
+// A buffer only the graphics card touches: filled with vkCmdCopyBuffer, not mapped.
+bool make_card_buffer(Buffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage) {
+    VkBufferCreateInfo info{VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
+    info.size = size;
+    info.usage = usage | VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+    info.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+    if (vkCreateBuffer(device(), &info, nullptr, &buffer.buffer) != VK_SUCCESS) {
+        buffer = Buffer{};
+        return false;
+    }
+    VkMemoryRequirements needs{};
+    vkGetBufferMemoryRequirements(device(), buffer.buffer, &needs);
+    int type = memory_type(needs.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, 0);
+    VkMemoryAllocateInfo allocate{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
+    allocate.allocationSize = needs.size;
+    allocate.memoryTypeIndex = static_cast<uint32_t>(std::max(type, 0));
+    if (type < 0 || vkAllocateMemory(device(), &allocate, nullptr, &buffer.memory) != VK_SUCCESS) {
+        buffer.memory = VK_NULL_HANDLE;
+        vkDestroyBuffer(device(), buffer.buffer, nullptr);
+        buffer = Buffer{};
+        return false;
+    }
+    if (vkBindBufferMemory(device(), buffer.buffer, buffer.memory, 0) != VK_SUCCESS) {
+        vkFreeMemory(device(), buffer.memory, nullptr);
+        vkDestroyBuffer(device(), buffer.buffer, nullptr);
+        buffer = Buffer{};
+        return false;
+    }
+    buffer.size = size;
+    return true;
+}
+
+bool make_kept_buffer(Buffer& buffer, VkDeviceSize size, VkBufferUsageFlags usage) {
+#ifdef __SWITCH2__
+    // Memory the processor can write is not cached by this console's graphics card, which reads the models for every picture.
+    if (make_card_buffer(buffer, size, usage)) {
+        log::write("video", "%u MB of models in the graphics card's own memory", static_cast<unsigned>(size >> 20));
+        return true;
+    }
+    log::write("video", "no graphics card memory for %u MB of models, shared memory instead", static_cast<unsigned>(size >> 20));
+#endif
+    return make_buffer(buffer, size, usage, false);
 }
 
 const uint8_t* fresh(const Buffer& buffer) {
@@ -1122,7 +1256,7 @@ void queue_present(VkSwapchainKHR swapchain, VkSemaphore semaphore, uint32_t ind
     std::unique_lock<std::mutex> lock(g_presenter.lock);
     if (!g_presenter.started) {
         g_presenter.started = true;
-        std::thread(present_loop).detach();
+        start_driver_thread(present_loop);
     }
     g_presenter.changed.wait(lock, [] { return g_presenter.jobs.size() < 2; });
     g_presenter.jobs.push_back({swapchain, semaphore, index});
@@ -1681,6 +1815,7 @@ struct Pipe {
     VkPipeline pipeline = VK_NULL_HANDLE;
     bool pending = false;
     bool failed = false;
+    bool wanted = false; // Asked for by a picture.
 };
 
 struct Job {
@@ -1691,9 +1826,9 @@ struct Job {
 std::mutex g_compile_lock;
 std::condition_variable g_compile_changed;
 std::deque<Job> g_jobs;
+std::deque<Job> g_wanted_jobs; // What a picture needs already; until it is there the slow general shader draws it. These go first.
 std::unordered_map<std::string, std::unordered_map<uint64_t, Pipe>> g_variants;
 std::unordered_map<uint64_t, Pipe> g_generic;
-std::vector<std::thread> g_workers;
 uint32_t g_variants_ready = 0;
 uint32_t g_variants_failed = 0;
 uint32_t g_reported_ready = 0;
@@ -1729,6 +1864,18 @@ std::string records_identity() {
     return text;
 }
 
+// Shaders whose records mean the same as today's: the same specialization constants in the same places. Their records are
+// kept, so that nobody has to meet every material again after an update. True when the text was changed.
+bool keep_older_records(std::string& bytes, const std::string& identity) {
+    for (const std::string older : {"WPVK2|12402938457461733794\n"}) {
+        if (older != identity && bytes.compare(0, older.size(), older) == 0) {
+            bytes.replace(0, older.size(), identity);
+            return true;
+        }
+    }
+    return false;
+}
+
 void open_records() {
     g_records.path = (std::filesystem::path(cache_directory()) / "pipelines_vk.bin").string();
     std::string identity = records_identity();
@@ -1741,11 +1888,22 @@ void open_records() {
         }
         std::fclose(file);
     }
+    if (keep_older_records(bytes, identity)) {
+        if (FILE* file = std::fopen(g_records.path.c_str(), "wb")) {
+            std::fwrite(bytes.data(), 1, bytes.size(), file);
+            std::fclose(file);
+        }
+    }
     if (bytes.compare(0, identity.size(), identity) != 0) {
+#ifdef __SWITCH__
+        bytes.assign(wp_pipelines_seed, wp_pipelines_seed_end);
+#else
         size_t seed_size = 0;
         void* seed = SDL_LoadFile("pipelines_seed_vk.bin", &seed_size);
         bytes = seed ? std::string(static_cast<const char*>(seed), seed_size) : identity;
         SDL_free(seed);
+#endif
+        keep_older_records(bytes, identity);
         if (bytes.compare(0, identity.size(), identity) != 0) {
             bytes = identity;
         }
@@ -1777,6 +1935,63 @@ void open_records() {
     }
 }
 
+#ifdef __SWITCH__
+// Opening a file on the SD card takes 10 ms and more, so a thread of its own keeps the files.
+struct CacheWriter {
+    std::mutex lock;
+    std::condition_variable changed;
+    std::string records;
+    bool save_cache = false;
+    bool started = false;
+};
+
+CacheWriter g_cache_writer;
+
+void save_pipeline_cache();
+
+void write_cache_files() {
+    CacheWriter& writer = g_cache_writer;
+    for (;;) {
+        std::string records;
+        bool save_cache = false;
+        {
+            std::unique_lock<std::mutex> hold(writer.lock);
+            writer.changed.wait(hold, [&writer] { return !writer.records.empty() || writer.save_cache; });
+            records.swap(writer.records);
+            std::swap(save_cache, writer.save_cache);
+        }
+        if (!records.empty()) {
+            if (FILE* file = std::fopen(g_records.path.c_str(), "ab")) {
+                std::fwrite(records.data(), 1, records.size(), file);
+                std::fclose(file);
+            }
+        }
+        if (save_cache) {
+            save_pipeline_cache();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(500));
+    }
+}
+
+void wake_cache_writer() {
+    if (!g_cache_writer.started) {
+        g_cache_writer.started = true;
+        start_driver_thread(write_cache_files);
+    }
+    g_cache_writer.changed.notify_one();
+}
+
+void write_later(uint64_t key, const std::string& variant) {
+    uint32_t length = static_cast<uint32_t>(variant.size());
+    std::lock_guard<std::mutex> hold(g_cache_writer.lock);
+    std::string& records = g_cache_writer.records;
+    records.append(reinterpret_cast<const char*>(&key), 8);
+    records.append(reinterpret_cast<const char*>(&length), 4);
+    records.append(variant);
+    wake_cache_writer();
+}
+#endif
+
 void note_record(uint64_t key, const std::string& variant) {
     if (g_records.path.empty()) {
         return;
@@ -1786,6 +2001,10 @@ void note_record(uint64_t key, const std::string& variant) {
         return;
     }
     g_records.written[name] = true;
+#ifdef __SWITCH__
+    write_later(key, variant);
+    return;
+#endif
     uint32_t length = static_cast<uint32_t>(variant.size());
     if (FILE* file = std::fopen(g_records.path.c_str(), "ab")) {
         std::fwrite(&key, 1, 8, file);
@@ -1827,9 +2046,10 @@ void work() {
         Job job;
         {
             std::unique_lock<std::mutex> hold(g_compile_lock);
-            g_compile_changed.wait(hold, [] { return !g_jobs.empty(); });
-            job = std::move(g_jobs.front());
-            g_jobs.pop_front();
+            g_compile_changed.wait(hold, [] { return !g_jobs.empty() || !g_wanted_jobs.empty(); });
+            std::deque<Job>& jobs = g_wanted_jobs.empty() ? g_jobs : g_wanted_jobs;
+            job = std::move(jobs.front());
+            jobs.pop_front();
         }
         VkPipeline pipeline = build_tev(job.key, job.name);
         std::lock_guard<std::mutex> hold(g_compile_lock);
@@ -1853,17 +2073,29 @@ void work() {
     }
 }
 
-void queue_job(uint64_t key, const std::string& name) {
-    g_jobs.push_back({key, name});
+// With g_compile_lock held. Moves what the preparation at the start would only get to later to the front.
+void hurry_job(uint64_t key, const std::string& name) {
+    auto job = std::find_if(g_jobs.begin(), g_jobs.end(), [&](const Job& other) { return other.key == key && other.name == name; });
+    if (job != g_jobs.end()) {
+        g_wanted_jobs.push_back(std::move(*job));
+        g_jobs.erase(job);
+    }
+}
+
+void queue_job(uint64_t key, const std::string& name, bool wanted) {
+    (wanted ? g_wanted_jobs : g_jobs).push_back({key, name});
     g_queued++;
     g_compile_changed.notify_one();
 }
 
 void start_workers() {
+#ifdef __SWITCH__
+    unsigned count = 2; // The console does not say how many processors it has: six, of which the game keeps two or three busy.
+#else
     unsigned count = std::clamp(std::thread::hardware_concurrency() / 3, 1u, 3u);
+#endif
     for (unsigned i = 0; i < count; i++) {
-        g_workers.emplace_back(work);
-        g_workers.back().detach();
+        start_driver_thread(work);
     }
 }
 
@@ -1874,7 +2106,7 @@ void warm_pipelines() {
         Pipe& pipe = name.empty() ? g_generic[key] : g_variants[name][key];
         if (!pipe.pipeline && !pipe.pending) {
             pipe.pending = true;
-            queue_job(key, name);
+            queue_job(key, name, false);
         }
     }
     if (!g_records.loaded.empty()) {
@@ -1920,8 +2152,12 @@ VkPipeline tev_pipeline(const BatchState& pending, int kind, uint32_t cull) {
         }
         if (!pipe.pending && !pipe.failed) {
             pipe.pending = true;
-            queue_job(key, name);
+            pipe.wanted = true;
+            queue_job(key, name, true);
             note_record(key, name);
+        } else if (pipe.pending && !pipe.wanted) {
+            pipe.wanted = true;
+            hurry_job(key, name);
         }
     }
     return generic_pipeline(key);
@@ -1949,6 +2185,9 @@ VkPipeline clear_pipeline(bool color, bool alpha, bool depth) {
     return pipeline;
 }
 
+// What screen_pipeline() can draw. The last three bring the picture to the size of the screen in another way than Plain.
+enum Screen { kScreenPlain = 0, kScreenSmaller = 1, kScreenOverlay = 2, kScreenSharp = 3, kScreenShorter = 4 };
+
 VkPipeline screen_pipeline(int which, bool blend) {
     uint32_t turns = g_device.chain.turns;
     uint64_t key = (static_cast<uint64_t>(which) << 1) | (blend ? 1u : 0u) | (static_cast<uint64_t>(turns) << 4) | (static_cast<uint64_t>(g_device.chain.format) << 8);
@@ -1961,7 +2200,15 @@ VkPipeline screen_pipeline(int which, bool blend) {
     PipelineShape shape;
     shape.vertex = g_device.fullscreen_vertex;
     shape.vertex_specialization = &turned;
-    shape.fragment = which == 0 ? g_device.present_fragment : (which == 1 ? g_device.present_smooth_fragment : g_device.overlay_fragment);
+    uint32_t taking[3] = {which == kScreenShorter ? 1u : 4u, 4u, which == kScreenSharp ? VK_TRUE : VK_FALSE};
+    VkSpecializationMapEntry taking_entries[3] = {{0, 0, 4}, {1, 4, 4}, {2, 8, 4}};
+    VkSpecializationInfo taken{3, taking_entries, sizeof taking, taking};
+    if (which == kScreenOverlay) {
+        shape.fragment = g_device.overlay_fragment;
+    } else {
+        shape.fragment = which == kScreenSmaller || which == kScreenShorter ? g_device.present_smooth_fragment : g_device.present_fragment;
+        shape.specialization = &taken;
+    }
     shape.layout = g_device.single_pipeline_layout;
     shape.pass = g_device.chain.pass;
     shape.blend = blend ? kOver : kOpaque;
@@ -2172,7 +2419,11 @@ void release_target(Target& target) {
 int requested_scale() {
     static const settings::LiveNumber scale("video.scale", "WP_SCALE");
     int wanted = scale();
+#ifdef __SWITCH2__
+    return std::clamp(wanted == 0 ? g_auto_scale.load() : wanted, 1, 6);
+#else
     return std::clamp(wanted == 0 ? 2 : wanted, 1, 6);
+#endif
 }
 
 void prepare_texture_pack() {
@@ -2348,9 +2599,14 @@ bool create_device_objects() {
     copy.layout = g_device.copy_pipeline_layout;
     copy.pass = g_device.target_pass;
     copy.blend = kOpaque;
-    g_device.copy = build_pipeline(copy);
-    if (!g_device.copy) {
-        return false;
+    for (uint32_t plain = 0; plain < std::size(g_device.copy); plain++) {
+        VkSpecializationMapEntry entry{0, 0, sizeof plain};
+        VkSpecializationInfo chosen{1, &entry, sizeof plain, &plain};
+        copy.specialization = &chosen;
+        g_device.copy[plain] = build_pipeline(copy);
+        if (!g_device.copy[plain]) {
+            return false;
+        }
     }
     const VkBufferUsageFlags storage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
     if (!make_ring(g_device.screen, kScreenRingBytes, storage) || !make_ring(g_device.run_vertices, kRunVertexBytes, storage) ||
@@ -2358,8 +2614,8 @@ bool create_device_objects() {
         !make_ring(g_device.run_rows, kRunRowCapacity * sizeof(float[4]), storage) || !make_ring(g_device.moved, kMovedRingBytes, storage) ||
         !make_ring(g_device.uniforms, kUniformRingBytes, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT) ||
         !make_ring(g_device.staging, kStagingRingBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT) ||
-        !make_buffer(g_device.kept_vertices, kKeptVertexBytes, storage, false) ||
-        !make_buffer(g_device.kept_indices, kKeptIndexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT, false)) {
+        !make_kept_buffer(g_device.kept_vertices, kKeptVertexBytes, storage) ||
+        !make_kept_buffer(g_device.kept_indices, kKeptIndexBytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT)) {
         log::write("video", "Vulkan refused the vertex buffers");
         return false;
     }
@@ -3268,6 +3524,22 @@ bool add_run(const VertexRun& run, uint32_t bytes, uint32_t index_count) {
     return true;
 }
 
+// Which of the short forms of copy.frag gives the same result as the full one: 1 opaque color, 2 color with alpha, 3 red
+// everywhere, 4 green everywhere, 0 none.
+uint32_t plain_copy(uint32_t format, bool intensity, bool alpha, bool depth, const CopyFilter& filter) {
+    if (depth || intensity || filter.coefficients[0] != 0 || filter.coefficients[1] != 64 || filter.coefficients[2] != 0 || filter.gamma != 1.0f) {
+        return 0;
+    }
+    switch (format) {
+    case 1:
+    case 8: return 3;
+    case 6: return alpha ? 2 : 1;
+    case 9: return 4;
+    case 13: return 1;
+    default: return 0;
+    }
+}
+
 bool run_copy(const Target& target, uint32_t target_width, uint32_t target_height, int x, int y, int width, int height, uint32_t format, bool intensity,
               bool alpha, bool depth, const CopyFilter& filter) {
     struct CopyConstants {
@@ -3316,7 +3588,7 @@ bool run_copy(const Target& target, uint32_t target_width, uint32_t target_heigh
     g_pass = Pass::Target;
     set_viewport(0, 0, static_cast<float>(target_width), static_cast<float>(target_height));
     set_scissor(0, 0, static_cast<int>(target.image->width), static_cast<int>(target.image->height));
-    bind_pipeline(g_device.copy);
+    bind_pipeline(g_device.copy[plain_copy(format, intensity, alpha, depth, filter)]);
     vkCmdBindDescriptorSets(cb, VK_PIPELINE_BIND_POINT_GRAPHICS, g_device.copy_pipeline_layout, 0, 1, &g_device.copy_set, 0, nullptr);
     vkCmdPushConstants(cb, g_device.copy_pipeline_layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof constants, &constants);
     vkCmdDraw(cb, 3, 1, 0, 0);
@@ -3555,7 +3827,7 @@ void draw_image(const Image* image, const options::Rect& placed, bool blend) {
         return;
     }
     VkDescriptorSet set = single_set(*image, g_device.linear);
-    VkPipeline pipeline = screen_pipeline(2, blend);
+    VkPipeline pipeline = screen_pipeline(kScreenOverlay, blend);
     if (!set || !pipeline) {
         return;
     }
@@ -3624,7 +3896,7 @@ void draw_touch_image(int client_width, int client_height) {
         return;
     }
     VkDescriptorSet set = single_set(*image, g_device.linear);
-    VkPipeline pipeline = screen_pipeline(2, true);
+    VkPipeline pipeline = screen_pipeline(kScreenOverlay, true);
     if (!set || !pipeline) {
         return;
     }
@@ -3670,9 +3942,11 @@ void take_overlays(int client_width, int client_height) {
             upload_overlay(g_device.base_image, base);
         }
     }
+#ifndef __SWITCH__
     if (titlebar::take(g_device.bar_version, image)) {
         upload_overlay(g_device.bar_image, image);
     }
+#endif
 }
 
 uint64_t g_shown_signature = 0;
@@ -3704,10 +3978,10 @@ uint64_t overlay_signature(int client_width, int client_height) {
     return hash;
 }
 
-bool overlays_unchanged(SDL_Window* window) {
+bool overlays_unchanged(HostWindow* window) {
     int client_width = 0;
     int client_height = 0;
-    if (!SDL_GetWindowSizeInPixels(window, &client_width, &client_height) || client_width <= 0 || client_height <= 0) {
+    if (!window_pixels(window, client_width, client_height) || client_width <= 0 || client_height <= 0) {
         return false;
     }
     take_overlays(client_width, client_height);
@@ -3798,6 +4072,10 @@ VkPresentModeKHR wanted_present_mode(bool vsync) {
     std::vector<VkPresentModeKHR> modes(count);
     vkGetPhysicalDeviceSurfacePresentModesKHR(g_vk.physical, g_device.chain.surface, &count, modes.data());
     auto has = [&](VkPresentModeKHR mode) { return std::find(modes.begin(), modes.end(), mode) != modes.end(); };
+#ifdef __SWITCH__
+    // The console's other mode, mailbox, can end the program. The pictures are timed for the screen's refresh anyway.
+    vsync = true;
+#endif
     if (vsync) {
         return VK_PRESENT_MODE_FIFO_KHR;
     }
@@ -3810,7 +4088,25 @@ VkPresentModeKHR wanted_present_mode(bool vsync) {
     return VK_PRESENT_MODE_FIFO_KHR;
 }
 
-bool ensure_swapchain(SDL_Window* window, int width, int height) {
+bool create_surface(HostWindow* window, VkSurfaceKHR& surface) {
+#ifdef __SWITCH__
+    VkViSurfaceCreateInfoNN info{VK_STRUCTURE_TYPE_VI_SURFACE_CREATE_INFO_NN};
+    info.window = window;
+    VkResult result = vkCreateViSurfaceNN(g_vk.instance, &info, nullptr, &surface);
+    if (result != VK_SUCCESS) {
+        log::write("video", "no Vulkan surface for the console's window (%d)", static_cast<int>(result));
+    }
+    return result == VK_SUCCESS;
+#else
+    if (!SDL_Vulkan_CreateSurface(window, g_vk.instance, nullptr, &surface)) {
+        log::write("video", "no Vulkan surface for the window: %s", SDL_GetError());
+        return false;
+    }
+    return true;
+#endif
+}
+
+bool ensure_swapchain(HostWindow* window, int width, int height) {
     Swapchain& chain = g_device.chain;
     static const settings::LiveFlag vsync("video.vsync", "WP_VSYNC");
     bool synced = vsync();
@@ -3818,9 +4114,16 @@ bool ensure_swapchain(SDL_Window* window, int width, int height) {
         chain.vsync == synced) {
         return true;
     }
+#ifdef __SWITCH__
+    // A window the driver gave up on stays refused; asking for every picture would only fill the log.
+    static auto refused = std::chrono::steady_clock::time_point{};
+    if (!chain.swapchain && std::chrono::steady_clock::now() - refused < std::chrono::seconds(1)) {
+        return false;
+    }
+    refused = std::chrono::steady_clock::now();
+#endif
     if (!chain.surface) {
-        if (!SDL_Vulkan_CreateSurface(window, g_vk.instance, nullptr, &chain.surface)) {
-            log::write("video", "no Vulkan surface for the window: %s", SDL_GetError());
+        if (!create_surface(window, chain.surface)) {
             chain.surface = VK_NULL_HANDLE;
             return false;
         }
@@ -3923,6 +4226,9 @@ bool ensure_swapchain(SDL_Window* window, int width, int height) {
     chain.swapchain = VK_NULL_HANDLE;
     if (result != VK_SUCCESS) {
         log::write("video", "Vulkan refused the swapchain (%d)", static_cast<int>(result));
+#ifdef __SWITCH__
+        WP_SWITCH_MARK("presentation: Vulkan refused the swapchain (%d)", static_cast<int>(result));
+#endif
         return false;
     }
     chain.swapchain = created;
@@ -3990,7 +4296,7 @@ void report_frame_figures() {
     double frames = static_cast<double>(std::max<uint64_t>(g_frame - logged_frame, 1));
     if (g_variants_ready != g_reported_ready) {
         g_reported_ready = g_variants_ready;
-        log::write("video", "%u pixel shader variants ready, %u refused, %zu waiting", g_variants_ready, g_variants_failed, g_jobs.size());
+        log::write("video", "%u pixel shader variants ready, %u refused, %zu waiting, %zu of them for the picture", g_variants_ready, g_variants_failed, g_jobs.size() + g_wanted_jobs.size(), g_wanted_jobs.size());
     }
     log::write("video", "Vulkan: %.1f EFB passes per frame, %.1f started by a clear, %.1f submissions, scale %d", g_efb_passes / frames, g_cleared_passes / frames,
                g_submits / frames, g_scale);
@@ -4004,7 +4310,12 @@ void report_frame_figures() {
     if (g_gpu_time > 0.0) {
         g_picture_cost = g_gpu_time / (frames + g_replays);
     }
+    log::write("video", "Vulkan: %u copies kept out of RAM because the game makes them all the time", g_copies_not_written);
+    g_copies_not_written = 0;
     double elapsed = std::chrono::duration<double>(now - logged).count();
+#ifdef __SWITCH2__
+    follow_dock();
+#endif
     steer_between(static_cast<double>(g_frame - logged_frame) / elapsed, g_frame_wait + g_ring_wait, g_gpu_time / elapsed, now);
     log::write("video", "Vulkan: %.1f ms of GPU per picture, %u in-between pictures drawn, up to %u per frame%s, %u whole-picture saves and restores", g_picture_cost * 1000.0,
                g_replays, between_budget(), g_between_paused ? " (paused)" : "", g_snapshots);
@@ -4050,12 +4361,18 @@ void maybe_save_cache() {
     {
         std::lock_guard<std::mutex> hold(g_compile_lock);
         ready = g_variants_ready + static_cast<uint32_t>(g_generic.size());
-        idle = g_jobs.empty();
+        idle = g_jobs.empty() && g_wanted_jobs.empty();
     }
     if (ready != g_saved_ready && (now - saved >= std::chrono::seconds(20) || (idle && now - saved >= std::chrono::seconds(5)))) {
         g_saved_ready = ready;
         saved = now;
+#ifdef __SWITCH__
+        std::lock_guard<std::mutex> hold(g_cache_writer.lock);
+        g_cache_writer.save_cache = true;
+        wake_cache_writer();
+#else
         save_pipeline_cache();
+#endif
     }
 }
 
@@ -4066,7 +4383,11 @@ const char* api_name() {
 }
 
 int auto_scale() {
+#ifdef __SWITCH2__
+    return g_auto_scale.load();
+#else
     return 2;
+#endif
 }
 
 bool interpolating() {
@@ -4108,6 +4429,10 @@ bool probe() {
         return g_vk.usable;
     }
     g_vk.probed = true;
+#ifdef __SWITCH__
+    const char* const extensions[] = {VK_KHR_SURFACE_EXTENSION_NAME, VK_NN_VI_SURFACE_EXTENSION_NAME};
+    const uint32_t extension_count = 2;
+#else
     if (!SDL_Vulkan_LoadLibrary(nullptr)) {
         log::write("video", "no Vulkan library: %s", SDL_GetError());
         return false;
@@ -4118,6 +4443,7 @@ bool probe() {
         log::write("video", "Vulkan cannot show pictures here: %s", SDL_GetError());
         return false;
     }
+#endif
     VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     application.pApplicationName = game::description().app_name;
     application.pEngineName = "WondersBeyondRecomp";
@@ -4245,7 +4571,12 @@ bool probe() {
     raised.globalPriority = VK_QUEUE_GLOBAL_PRIORITY_HIGH_EXT;
     static const char* const priority_setting = std::getenv("WP_VK_HIGH_PRIORITY");
     const char* priority_extension = nullptr;
-    if (!priority_setting || std::atoi(priority_setting) != 0) {
+#ifdef __SWITCH__
+    constexpr bool kAskPriority = false; // Nothing else draws while the game runs.
+#else
+    constexpr bool kAskPriority = true;
+#endif
+    if (kAskPriority && (!priority_setting || std::atoi(priority_setting) != 0)) {
         if (has_extension(device_extensions, "VK_KHR_global_priority")) {
             priority_extension = "VK_KHR_global_priority";
         } else if (has_extension(device_extensions, VK_EXT_GLOBAL_PRIORITY_EXTENSION_NAME)) {
@@ -4320,6 +4651,38 @@ bool draw_kept(const VertexRun& run, const KeptRun& kept) {
     return true;
 }
 
+namespace {
+
+// Writes into a kept buffer: directly where the processor can, through the staging memory otherwise.
+bool fill_kept(Buffer& target, uint32_t offset, const void* data, uint32_t bytes, VkPipelineStageFlags reader, VkAccessFlags access) {
+    if (bytes == 0) {
+        return true;
+    }
+    if (target.mapped) {
+        std::memcpy(target.mapped + offset, data, bytes);
+        return true;
+    }
+    uint32_t start = 0;
+    if (!upload(g_device.staging, data, bytes, 16, start)) {
+        return false;
+    }
+    VkCommandBuffer cb = upload_command();
+    VkBufferCopy region{start, offset, bytes};
+    vkCmdCopyBuffer(cb, g_device.staging.buffer.buffer, target.buffer, 1, &region);
+    VkBufferMemoryBarrier barrier{VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER};
+    barrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
+    barrier.dstAccessMask = access;
+    barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
+    barrier.buffer = target.buffer;
+    barrier.offset = offset;
+    barrier.size = bytes;
+    vkCmdPipelineBarrier(cb, VK_PIPELINE_STAGE_TRANSFER_BIT, reader, 0, 0, nullptr, 1, &barrier, 0, nullptr);
+    return true;
+}
+
+}
+
 bool keep_run(const VertexRun& run, const uint8_t* vertices, const uint16_t* indices, KeptRun& kept, bool) {
     if (!initialize()) {
         return false;
@@ -4330,13 +4693,16 @@ bool keep_run(const VertexRun& run, const uint8_t* vertices, const uint16_t* ind
     if (vertex + bytes > kKeptVertexBytes || (index + run.indices) * sizeof(uint16_t) > kKeptIndexBytes) {
         return false;
     }
+    if (!fill_kept(g_device.kept_vertices, vertex, vertices, bytes, VK_PIPELINE_STAGE_VERTEX_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT) ||
+        !fill_kept(g_device.kept_indices, index * static_cast<uint32_t>(sizeof(uint16_t)), indices, run.indices * static_cast<uint32_t>(sizeof(uint16_t)),
+                   VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT)) {
+        return false;
+    }
     kept.vertex = vertex;
     kept.index = index;
     kept.generation = g_kept_generation;
     g_kept_vertex_used = vertex + bytes;
     g_kept_index_used = index + run.indices;
-    std::memcpy(g_device.kept_vertices.mapped + kept.vertex, vertices, bytes);
-    std::memcpy(g_device.kept_indices.mapped + static_cast<size_t>(kept.index) * sizeof(uint16_t), indices, static_cast<size_t>(run.indices) * sizeof(uint16_t));
     return true;
 }
 
@@ -4887,7 +5253,7 @@ struct FrameEnd {
 
 FrameEnd g_frame_end;
 
-SDL_Window* g_present_window = nullptr;
+HostWindow* g_present_window = nullptr;
 double g_present_aspect = 4.0 / 3.0;
 
 struct ShownImage {
@@ -4945,10 +5311,10 @@ void check_turn(bool suboptimal) {
     }
 }
 
-bool present_image(SDL_Window* window, double aspect, Image* image) {
+bool present_image(HostWindow* window, double aspect, Image* image) {
     int client_width = 0;
     int client_height = 0;
-    if (!window || !image || !SDL_GetWindowSizeInPixels(window, &client_width, &client_height) || client_width <= 0 || client_height <= 0) {
+    if (!window || !image || !window_pixels(window, client_width, client_height) || client_width <= 0 || client_height <= 0) {
         return false;
     }
     flush_pending();
@@ -4990,7 +5356,7 @@ bool present_image(SDL_Window* window, double aspect, Image* image) {
     begin_render_pass(chain.pass, chain.framebuffers[index], chain.width, chain.height, 1, &black);
     g_pass = Pass::Screen;
     set_scissor(0, 0, client_width, client_height);
-    int bar = titlebar::height(window);
+    int bar = bar_height(window);
     int area = std::max(1, client_height - bar);
     g_picture_aspect = aspect;
     g_window_aspect = static_cast<double>(client_width) / area;
@@ -5013,7 +5379,15 @@ bool present_image(SDL_Window* window, double aspect, Image* image) {
                  static_cast<float>(std::floor(width)), static_cast<float>(std::floor(height)));
     static const settings::LiveFlag smooth("video.smooth", "WP_SMOOTH");
     bool reduce = smooth() && (image->width > width * 1.25 || image->height > height * 1.25);
-    VkPipeline pipeline = screen_pipeline(reduce ? 1 : 0, false);
+    // Averaging along a side that keeps its size would only blur it.
+    static const settings::LiveFlag sharp("video.sharp", "WP_SHARP");
+    int way = kScreenPlain;
+    if (reduce) {
+        way = image->width > width * 1.02 ? kScreenSmaller : kScreenShorter;
+    } else if (sharp() && image->width <= width && image->height <= height && (image->width < width * 0.98 || image->height < height * 0.98)) {
+        way = kScreenSharp;
+    }
+    VkPipeline pipeline = screen_pipeline(way, false);
     VkDescriptorSet set = single_set(*image, g_device.linear);
     if (pipeline && set) {
         color::Adjust colors = color::current();
@@ -5031,6 +5405,13 @@ bool present_image(SDL_Window* window, double aspect, Image* image) {
     submit(acquired, chain.rendered[index]);
     auto present_start = std::chrono::steady_clock::now();
     queue_present(chain.swapchain, chain.rendered[index], index);
+#if defined(__SWITCH__) && defined(WP_SWITCH_DIAGNOSTICS)
+    static bool marked = false;
+    if (!marked) {
+        marked = true;
+        WP_SWITCH_MARK("presentation: first Vulkan picture sent, %ux%u from %ux%u", chain.width, chain.height, image->width, image->height);
+    }
+#endif
     g_present_wait += seconds_since(present_start);
     VkResult shown = static_cast<VkResult>(g_presenter.result.exchange(VK_SUCCESS));
     if (shown == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -5337,6 +5718,41 @@ void keep_photo(Image* image, uint32_t full_width, uint32_t full_height, int x, 
 
 }
 
+namespace {
+
+// Whether the game has been making this same copy, at whatever address, in several of the last frames. Those are its effects,
+// which only the graphics card reads. When a frame runs late their addresses move, and by address alone every one of them
+// looked new: writing them to RAM made the game wait for the graphics card, and so the next frame ran late as well.
+bool copied_all_the_time(int x, int y, int width, int height, bool half, uint32_t format, bool intensity, bool depth, bool alpha) {
+#ifdef __SWITCH2__
+    constexpr uint64_t kLongestGap = 10;
+    constexpr uint32_t kFramesNeeded = 3;
+    struct Seen {
+        uint64_t frame = 0;
+        uint32_t frames = 0;
+    };
+    static std::unordered_map<uint64_t, Seen> seen;
+    if (format == 6 && !half && width == static_cast<int>(screenshot::kPhotoWidth) && height == static_cast<int>(screenshot::kPhotoHeight)) {
+        return false; // The game reads its photos.
+    }
+    uint64_t key = static_cast<uint64_t>(x) | static_cast<uint64_t>(y) << 10 | static_cast<uint64_t>(width) << 20 | static_cast<uint64_t>(height) << 31 |
+                   static_cast<uint64_t>(format) << 42 | static_cast<uint64_t>(half) << 46 | static_cast<uint64_t>(intensity) << 47 |
+                   static_cast<uint64_t>(depth) << 48 | static_cast<uint64_t>(alpha) << 49;
+    Seen& entry = seen[key];
+    if (entry.frames != 0 && g_frame == entry.frame) {
+        return entry.frames > kFramesNeeded;
+    }
+    entry.frames = entry.frames != 0 && g_frame - entry.frame <= kLongestGap ? entry.frames + 1 : 1;
+    entry.frame = g_frame;
+    return entry.frames > kFramesNeeded;
+#else
+    (void)x, (void)y, (void)width, (void)height, (void)half, (void)format, (void)intensity, (void)depth, (void)alpha;
+    return false;
+#endif
+}
+
+}
+
 void copy_to_texture(uint32_t address, uint32_t stride, int x, int y, int width, int height, bool half, uint32_t format, bool intensity, bool depth, bool alpha,
                      const CopyFilter& filter) {
     if (!initialize()) {
@@ -5411,7 +5827,11 @@ void copy_to_texture(uint32_t address, uint32_t stride, int x, int y, int width,
     entry.has_view = true;
     entry.whole_canvas = canvas_w > width;
     entry.bytes = entry.logical_width * entry.logical_height * copy_bits(format) / 8;
-    if (!recurring && queue_write_back(address, stride, x + g_canvas.margin_x, y + g_canvas.margin_y, width, height, entry.logical_width, entry.logical_height, format,
+    bool effect = copied_all_the_time(x, y, width, height, half, format, intensity, depth, alpha);
+    if (!recurring && effect) {
+        g_copies_not_written++;
+    }
+    if (!recurring && !effect && queue_write_back(address, stride, x + g_canvas.margin_x, y + g_canvas.margin_y, width, height, entry.logical_width, entry.logical_height, format,
                                        intensity, alpha || depth, depth, filter)) {
         entry.pending_writes++;
     } else if (entry.pending_writes == 0) {
@@ -5448,11 +5868,20 @@ bool present_frame(void* window_handle, double aspect) {
         return false;
     }
     finish_frame();
-    SDL_Window* window = static_cast<SDL_Window*>(window_handle);
+    HostWindow* window = static_cast<HostWindow*>(window_handle);
     g_present_window = window;
     g_present_aspect = aspect;
+#ifdef __SWITCH2__
+    if (switch_display::take_move()) {
+        drain_presents();
+        switch_display::move_picture();
+    }
+    constexpr std::chrono::milliseconds kCheckInterval(100); // Only reads what the main thread found out.
+#else
+    constexpr std::chrono::milliseconds kCheckInterval(2000);
+#endif
     static auto checked = std::chrono::steady_clock::time_point{};
-    if (std::chrono::steady_clock::now() - checked > std::chrono::seconds(2)) {
+    if (std::chrono::steady_clock::now() - checked > kCheckInterval) {
         checked = std::chrono::steady_clock::now();
         static const settings::LiveNumber fps("video.fps", "WP_FPS");
         int highest = 0;

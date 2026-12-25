@@ -119,6 +119,11 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
     original(c);
 }
 
+bool hud_away() {
+    constexpr auto kLoadingAfter = std::chrono::milliseconds(250);
+    return std::chrono::steady_clock::now() - g_hud_drawn > kLoadingAfter;
+}
+
 void layout_draw(Cpu& c, HleFunction original) {
     constexpr uint32_t kHudLayoutReturn = 0x80143248;
     constexpr uint32_t kLayoutName = 0x0C;
@@ -160,8 +165,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     bool choice_shown = g_hud_step - g_choice_step <= kShownSteps;
     bool framed = g_frame_step != 0 && g_hud_step - g_frame_step <= kShownSteps;
     bool frame_gone = g_frame_step == 0 || g_hud_step - g_frame_step > kFrameGoneSteps;
-    constexpr auto kLoadingAfter = std::chrono::milliseconds(250);
-    bool loading = std::chrono::steady_clock::now() - g_hud_drawn > kLoadingAfter;
+    bool loading = hud_away();
     if (!g_skipping) {
         g_skipping_framed = framed;
     }

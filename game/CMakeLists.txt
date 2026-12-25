@@ -15,8 +15,37 @@ if(NOT WP_DOL_SOURCES)
     return()
 endif()
 
-add_library(pokepark2_code STATIC game.cpp lookup.cpp attractions.cpp prompts.cpp modifiers.cpp puppets.cpp achievements.cpp achievement_rules.cpp ${WP_DOL_SOURCES})
+# The consoles' processors gain a lot from guest registers kept in locals and guest memory accesses always inlined.
+set(WP_FAST_GUEST_DEFAULT OFF)
+if(WP_SWITCH)
+    set(WP_FAST_GUEST_DEFAULT ON)
+endif()
+option(WP_FAST_GUEST "Keep guest registers in locals and inline guest memory accesses in the translated code" ${WP_FAST_GUEST_DEFAULT})
+if(WP_FAST_GUEST)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    set(WP_LOCAL_DIR "${CMAKE_CURRENT_BINARY_DIR}/localized")
+    set(WP_LOCAL_NATIVE "${CMAKE_CURRENT_SOURCE_DIR}/analysis/native_functions.csv")
+    set(WP_LOCAL_HOT "${CMAKE_CURRENT_SOURCE_DIR}/analysis/hot_functions.txt")
+    set(WP_LOCAL_SOURCES)
+    foreach(source ${WP_DOL_SOURCES})
+        get_filename_component(name "${source}" NAME)
+        list(APPEND WP_LOCAL_SOURCES "${WP_LOCAL_DIR}/${name}")
+    endforeach()
+    set(WP_LOCAL_STAMP "${WP_LOCAL_DIR}/localized.stamp")
+    add_custom_command(OUTPUT "${WP_LOCAL_STAMP}" BYPRODUCTS ${WP_LOCAL_SOURCES}
+        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/recompiler/localize.py" --native "${WP_LOCAL_NATIVE}" --hot "${WP_LOCAL_HOT}" "${WP_LOCAL_DIR}" ${WP_DOL_SOURCES}
+        COMMAND ${CMAKE_COMMAND} -E touch "${WP_LOCAL_STAMP}"
+        DEPENDS "${CMAKE_SOURCE_DIR}/recompiler/localize.py" "${WP_LOCAL_NATIVE}" "${WP_LOCAL_HOT}" ${WP_DOL_SOURCES} VERBATIM)
+    set_source_files_properties(${WP_LOCAL_SOURCES} PROPERTIES GENERATED TRUE OBJECT_DEPENDS "${WP_LOCAL_STAMP}")
+    set(WP_DOL_SOURCES ${WP_LOCAL_SOURCES})
+    set_property(SOURCE ${WP_DOL_SOURCES} ${WP_MODULE_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS WP_FAST_GUEST)
+    # Rarely run parts of a function go to a section of their own, away from the busy ones.
+    list(APPEND WP_CODE_OPT -fvisibility=hidden -freorder-blocks-and-partition)
+endif()
+
+add_library(pokepark2_code STATIC game.cpp lookup.cpp attractions.cpp prompts.cpp modifiers.cpp puppets.cpp achievements.cpp achievement_rules.cpp $<$<BOOL:${WP_FAST_GUEST}>:movie_filter.cpp> $<$<BOOL:${WP_FAST_GUEST}>:reverb.cpp> $<$<BOOL:${WP_FAST_GUEST}>:matrix.cpp> $<$<BOOL:${WP_FAST_GUEST}>:archive.cpp> ${WP_DOL_SOURCES})
 set_source_files_properties(${WP_DOL_SOURCES} ${WP_MODULE_SOURCES} PROPERTIES COMPILE_OPTIONS "${WP_CODE_OPT}")
+set_source_files_properties(matrix.cpp archive.cpp PROPERTIES COMPILE_OPTIONS "${WP_CODE_OPT}" COMPILE_DEFINITIONS "$<$<BOOL:${WP_FAST_GUEST}>:WP_FAST_GUEST>")
 target_include_directories(pokepark2_code PUBLIC "${WP_GENERATED}/dol")
 if(WP_MODULE_SOURCES)
     target_sources(pokepark2_code PRIVATE ${WP_MODULE_SOURCES})
@@ -24,6 +53,11 @@ else()
     target_sources(pokepark2_code PRIVATE "${CMAKE_SOURCE_DIR}/engine/src/core/no_modules.cpp")
 endif()
 target_link_libraries(pokepark2_code PUBLIC wp_engine)
+if(WP_FAST_GUEST)
+    target_compile_definitions(wp_engine PRIVATE WP_CONSOLE_TUNING)
+    # Fusing a multiplication and an addition the game made separately would change the result.
+    target_compile_options(pokepark2_code PRIVATE -ffp-contract=off)
+endif()
 target_compile_options(pokepark2_code PRIVATE -Wall -Wextra -Wno-unused-label -Wno-unused-parameter -Wno-clobbered)
 
 if(ANDROID)
@@ -38,6 +72,14 @@ if(WIN32)
 endif()
 if(APPLE)
     target_link_libraries(pokepark2 PRIVATE wp_app pokepark2_code wp_engine)
+elseif(WP_SWITCH)
+    target_link_libraries(pokepark2 PRIVATE wp_app "-Wl,--start-group" pokepark2_code wp_engine "-Wl,--end-group")
+    # The weak newlib detach hook must be an executable object: a weak
+    # reference alone does not pull an implementation from a static archive.
+    target_sources(pokepark2 PRIVATE "${CMAKE_SOURCE_DIR}/engine/src/platform/switch_thread_detach.cpp")
+    # rename() that replaces files; an executable object, because only the C++ library asks for it.
+    target_sources(pokepark2 PRIVATE "${CMAKE_SOURCE_DIR}/engine/src/platform/switch_rename.cpp")
+    target_link_options(pokepark2 PRIVATE "-Wl,--wrap=rename")
 else()
     target_link_libraries(pokepark2 PRIVATE wp_app "$<LINK_GROUP:RESCAN,pokepark2_code,wp_engine>")
 endif()
@@ -47,5 +89,11 @@ if(WIN32 AND NOT WP_CONSOLE)
 endif()
 if(TARGET SDL3::SDL3)
     add_custom_command(TARGET pokepark2 POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different $<TARGET_FILE:SDL3::SDL3> $<TARGET_FILE_DIR:pokepark2>)
+endif()
+if(WP_SWITCH)
+    nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pokepark2.nacp"
+        NAME "Wonders Beyond Recomp" AUTHOR "WondersBeyondRecomp" VERSION "${WP_VERSION}")
+    nx_create_nro(pokepark2 OUTPUT "${CMAKE_BINARY_DIR}/WondersBeyondRecomp.nro"
+        NACP "${CMAKE_CURRENT_BINARY_DIR}/pokepark2.nacp")
 endif()
 

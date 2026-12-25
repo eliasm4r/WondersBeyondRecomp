@@ -20,6 +20,7 @@
 *.arc
 *.bin
 !/third_party/dolphin/Data/Sys/GC/*.bin
+!/android/pipelines_seed_vk.bin
 
 /tools/ghidra/projects/
 /tools/ghidra/install/
@@ -34,6 +35,13 @@
 *.dll
 *.a
 *.lib
+
+# Switch builds
+*.nro
+*.nso
+*.nacp
+*.elf
+/switch/build/
 
 /captures/
 /screenshots/

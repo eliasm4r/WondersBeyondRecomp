@@ -1745,7 +1745,11 @@ void parallel_for(size_t count, const Body& body) {
     constexpr size_t kChunk = 64;
     static Pool* pool = [] {
         Pool* made = new Pool;
+#ifdef __SWITCH2__
+        size_t cores = 6; // The system does not tell.
+#else
         size_t cores = std::thread::hardware_concurrency();
+#endif
         made->helpers = cores > 4 ? std::min<size_t>(3, cores - 3) : 0;
         for (size_t h = 0; h < made->helpers; h++) {
             std::thread([made] {

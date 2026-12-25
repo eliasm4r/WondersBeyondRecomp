@@ -73,6 +73,16 @@ bool arm_video_interrupt() {
     return armed;
 }
 
+void leave_interrupt() {
+    g_in_interrupt = false;
+#ifdef WP_CONSOLE_TUNING
+    // The thread an interrupt woke must take a timer that came due meanwhile before it goes on.
+    if (decrementer_imminent()) {
+        g_poll_counter = 1;
+    }
+#endif
+}
+
 void deliver_decrementer(Cpu& c) {
     decrementer_fired();
     static const bool log_interrupts = std::getenv("WP_LOG_IRQ") != nullptr;
@@ -93,7 +103,7 @@ void deliver_decrementer(Cpu& c) {
     c.r[3] = context;
     save_context(c, &point);
     enter_exception_context(context);
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__SWITCH__)
     if (setjmp(point) == 0) {
 #else
     if (_setjmp(point) == 0) {
@@ -112,7 +122,7 @@ void deliver_decrementer(Cpu& c) {
 #ifdef WP_TRACE
     g_call_depth = trace_depth;
 #endif
-    g_in_interrupt = false;
+    leave_interrupt();
 }
 
 void deliver_external_interrupt(Cpu& c, uint32_t index) {
@@ -127,7 +137,7 @@ void deliver_external_interrupt(Cpu& c, uint32_t index) {
     c.r[4] = rd32(kCurrentContext);
     call(c, handler);
     c = saved;
-    g_in_interrupt = false;
+    leave_interrupt();
     c.r[3] = 0;
     static const uint32_t select_thread = symbol_address("OSSelectThread");
     call(c, select_thread);
@@ -146,6 +156,7 @@ void deliver_callback(Cpu& c, uint32_t function) {
     c = saved;
     g_in_interrupt = was_in_interrupt;
     if (!was_in_interrupt) {
+        leave_interrupt();
         c.r[3] = 0;
         static const uint32_t select_thread = symbol_address("OSSelectThread");
         call(c, select_thread);
@@ -166,7 +177,7 @@ void deliver_video_interrupt(Cpu& c) {
     call(c, handler);
     c = saved;
     video::present();
-    g_in_interrupt = false;
+    leave_interrupt();
     c.r[3] = 0;
     static const uint32_t select_thread = symbol_address("OSSelectThread");
     call(c, select_thread);
@@ -189,7 +200,7 @@ void set_retrace_speed(uint32_t speed) {
 }
 
 void interrupt_left() {
-    g_in_interrupt = false;
+    leave_interrupt();
 }
 
 void run_interrupt_callback(Cpu& c, uint32_t function) {
@@ -206,7 +217,13 @@ void poll_interrupts(Cpu& c) {
     static uint32_t quick_polls = 0;
     constexpr uint32_t kMaxQuickPolls = 4096;
     bool masked = g_in_interrupt || !(c.msr & kMsrExternalInterrupt);
-    if (masked && quick_polls < kMaxQuickPolls && decrementer_imminent()) {
+#ifdef WP_CONSOLE_TUNING
+    // Inside an interrupt nothing can be delivered until it returns, and leave_interrupt then looks again.
+    bool waiting = masked && !g_in_interrupt;
+#else
+    bool waiting = masked;
+#endif
+    if (waiting && quick_polls < kMaxQuickPolls && decrementer_imminent()) {
         quick_polls++;
         g_poll_counter = 1;
         return;
@@ -225,7 +242,7 @@ void poll_interrupts(Cpu& c) {
         }
     }
     if (masked) {
-        gx::process();
+        gx::process_soon();
         return;
     }
     // Only an unmasked poll renews the allowance: a long masked wait that times the sample counter must see it advance.
@@ -261,11 +278,15 @@ void poll_interrupts(Cpu& c) {
     if (si::interrupt_pending()) {
         deliver_external_interrupt(c, kSerialInterrupt);
     }
-    gx::process();
     Clock::time_point now = Clock::now();
     static Clock::time_point previous_poll = now;
     static bool previous_idle = false;
     bool idle = rd32(kCurrentThread) == 0;
+    if (idle) {
+        gx::process();
+    } else {
+        gx::process_soon();
+    }
     if (idle && previous_idle) {
         int64_t rested = std::chrono::duration_cast<std::chrono::nanoseconds>(now - previous_poll).count();
         g_idle_nanoseconds += rested;
@@ -286,11 +307,40 @@ void poll_interrupts(Cpu& c) {
         constexpr bool kSleepsWhenIdle = true;
 #endif
         if (resting && kSleepsWhenIdle && sleeps()) {
+#ifdef __SWITCH2__
+            // Measured on the console: of 262,856 sleeps in 12 minutes none ended more than 15 microseconds late.
+            constexpr std::chrono::microseconds kSpin(40);
+#else
             constexpr std::chrono::microseconds kSpin(250);
+#endif
             constexpr std::chrono::microseconds kLongestSleep(1000);
             auto wait = std::min({std::chrono::duration_cast<std::chrono::microseconds>(g_next_retrace - now), decrementer_wait(), dsp::idle_wait(), ipc::idle_wait(), kLongestSleep + kSpin}) - kSpin;
             if (wait.count() > 0) {
+#ifdef WP_SWITCH2_SAMPLER
+                // How late the console wakes this thread: decides how much of the 250 microseconds of watching is needed.
+                static uint32_t sleeps = 0, late_50 = 0, late_100 = 0, late_200 = 0;
+                static int64_t asked = 0, longest = 0;
+                static Clock::time_point reported = now;
+                Clock::time_point before = Clock::now();
                 gx::wait_for_interrupt(wait);
+                Clock::time_point after = Clock::now();
+                int64_t late = std::chrono::duration_cast<std::chrono::microseconds>(after - before - wait).count();
+                sleeps++;
+                asked += wait.count();
+                longest = std::max(longest, late);
+                late_50 += late > 50;
+                late_100 += late > 100;
+                late_200 += late > 200;
+                if (after - reported >= std::chrono::seconds(5)) {
+                    log::write("idle", "%u sleeps of %.0f us on average, late by over 50 us %u times, 100 us %u, 200 us %u, at most %lld us", sleeps,
+                               static_cast<double>(asked) / sleeps, late_50, late_100, late_200, static_cast<long long>(longest));
+                    sleeps = late_50 = late_100 = late_200 = 0;
+                    asked = longest = 0;
+                    reported = after;
+                }
+#else
+                gx::wait_for_interrupt(wait);
+#endif
                 g_poll_counter = 1;
             }
         }

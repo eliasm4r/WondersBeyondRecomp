@@ -168,6 +168,7 @@ def main():
     parser.add_argument("--ndk", default=os.environ.get("ANDROID_NDK_HOME") or os.environ.get("ANDROID_NDK_LATEST_HOME"))
     parser.add_argument("--java", default=os.environ.get("JAVA_HOME"))
     parser.add_argument("--cmake", default="cmake")
+    parser.add_argument("--build-dir", default="", help="CMake build folder (default: build/android-<abi> under the project)")
     parser.add_argument("--target", default="pokepark2", choices=sorted(OUTPUTS))
     parser.add_argument("--abi", default="arm64-v8a")
     parser.add_argument("--jobs", type=int, default=0)
@@ -187,7 +188,7 @@ def main():
     zipalign = tool(build_tools, "zipalign")
     apksigner = tool(build_tools, "apksigner")
 
-    build = ROOT / "build" / f"android-{options.abi}"
+    build = Path(options.build_dir) if options.build_dir else ROOT / "build" / f"android-{options.abi}"
     work = build / "package"
     library = build_library(options, build)
     stripped = work / "lib" / options.abi / "libmain.so"

@@ -7,6 +7,10 @@
 #include <mmdeviceapi.h>
 #elif defined(WP_SDL_PLATFORM)
 #include <SDL3/SDL.h>
+#elif defined(__SWITCH__)
+#define WP_AUDOUT
+#include <malloc.h>
+#include <switch.h>
 #endif
 
 #include <algorithm>
@@ -15,6 +19,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <atomic>
 #include <mutex>
@@ -70,6 +75,7 @@ struct SpeakerChannel {
 SpeakerChannel g_speakers[kSpeakerChannels];
 uint32_t g_source_rate = 32000;
 std::atomic<bool> g_silenced{false};
+std::atomic<bool> g_short{false};
 std::atomic<uint32_t> g_chimes{0};
 
 constexpr double kChimeNotes[] = {783.99, 1046.50, 1318.51, 1567.98};
@@ -154,6 +160,11 @@ public:
         target_latency_ = std::clamp(3.0 * frames / device_rate_, target_latency_, kMaxTargetLatency);
     }
 
+    // Every time the queue runs dry, wait for a little more sound before going on.
+    void grow_after_gaps() {
+        grow_after_gaps_ = true;
+    }
+
     void fill(Frame* mixed, uint32_t available) {
         {
             std::lock_guard<std::mutex> lock(g_queue_mutex);
@@ -168,6 +179,11 @@ public:
             }
             if (!primed_ && g_queue.size() >= target) {
                 primed_ = true;
+            }
+            if (g_queue.size() < target * 3 / 4) {
+                g_short = true;
+            } else if (g_queue.size() >= target * 19 / 20) {
+                g_short = false;
             }
             double error = (static_cast<double>(g_queue.size()) - static_cast<double>(target)) / static_cast<double>(target);
             double correction = std::clamp(error * kMaxRateCorrection, -kMaxRateCorrection, kMaxRateCorrection);
@@ -192,6 +208,9 @@ public:
                         } else {
                             missing_++;
                             primed_ = false;
+                            if (grow_after_gaps_) {
+                                target_latency_ = std::min(target_latency_ + 0.01, kMaxTargetLatency);
+                            }
                         }
                     }
                 }
@@ -257,6 +276,7 @@ private:
     std::FILE* dump_ = nullptr;
     uint32_t dump_frames_ = 0;
     bool primed_ = false;
+    bool grow_after_gaps_ = false;
     float gain_ = 0.0f;
     Frame history_[kTaps] = {};
     uint32_t chimes_seen_ = 0;
@@ -378,7 +398,8 @@ void output_thread() {
     log::write("output", "SDL audio driver %s", SDL_GetCurrentAudioDriver());
 }
 #else
-void output_thread() {
+// Takes the sound at the speed it would play, without playing it.
+void discard_output() {
     Clock::time_point last = Clock::now();
     double owed = 0.0;
     while (true) {
@@ -397,12 +418,127 @@ void output_thread() {
         g_queue.erase(g_queue.begin(), g_queue.begin() + static_cast<std::ptrdiff_t>(take));
     }
 }
+
+#ifdef WP_AUDOUT
+// The console plays blocks of 16-bit stereo at 48 kHz. Four blocks of 10 ms take turns, all queued except the one being
+// filled. The console wants the memory of each on pages of its own.
+constexpr uint32_t kDeviceRate = 48000;
+constexpr uint32_t kBlockFrames = 480;
+constexpr uint32_t kBlocks = 4;
+constexpr size_t kPage = 0x1000;
+constexpr size_t kBlockBytes = kBlockFrames * 2 * sizeof(int16_t);
+static_assert(kBlockBytes <= kPage);
+
+struct Block {
+    AudioOutBuffer buffer{};
+    bool queued = false;
+};
+
+std::atomic<bool> g_stop{false};
+std::atomic<bool> g_open{false};
+
+bool start_device(Block* blocks) {
+    const char* step = "open the sound output";
+    Result result = audoutInitialize();
+    if (R_SUCCEEDED(result)) {
+        step = "start the sound output";
+        result = audoutStartAudioOut();
+        if (R_FAILED(result)) {
+            audoutExit();
+        }
+    }
+    if (R_FAILED(result)) {
+        log::write("output", "cannot %s, no sound: 0x%x", step, result);
+        return false;
+    }
+    log::write("output", "console sound output: %u Hz, %u channels, format %d", audoutGetSampleRate(), audoutGetChannelCount(),
+               static_cast<int>(audoutGetPcmFormat()));
+    for (uint32_t i = 0; i < kBlocks; i++) {
+        blocks[i].buffer.buffer = memalign(kPage, kPage);
+        if (!blocks[i].buffer.buffer) {
+            log::write("output", "no memory for the sound output, no sound");
+            audoutStopAudioOut();
+            audoutExit();
+            return false;
+        }
+        blocks[i].buffer.buffer_size = kPage;
+        blocks[i].buffer.data_size = kBlockBytes;
+    }
+    return true;
+}
+
+void output_thread() {
+    // Above the game and graphics threads: this one works for a moment every 10 ms, and a late block is a click.
+    Result priority = svcSetThreadPriority(CUR_THREAD_HANDLE, 0x2B);
+    static Block blocks[kBlocks];
+    if (!start_device(blocks)) {
+        discard_output();
+        return;
+    }
+    g_open = true;
+    if (R_FAILED(priority)) {
+        log::write("output", "the sound thread keeps the usual priority: 0x%x", priority);
+    }
+    static Mixer mixer(kDeviceRate);
+    mixer.fit_chunk(kBlockFrames);
+    mixer.grow_after_gaps();
+    static Frame mixed[kBlockFrames];
+    uint32_t refused = 0;
+    while (!g_stop) {
+        for (Block& block : blocks) {
+            if (block.queued) {
+                continue;
+            }
+            std::fill(std::begin(mixed), std::end(mixed), Frame{});
+            mixer.fill(mixed, kBlockFrames);
+            int16_t* samples = static_cast<int16_t*>(block.buffer.buffer);
+            for (uint32_t i = 0; i < kBlockFrames; i++) {
+                samples[2 * i] = static_cast<int16_t>(std::lround(std::clamp(mixed[i].left, -1.0f, 1.0f) * 32767.0f));
+                samples[2 * i + 1] = static_cast<int16_t>(std::lround(std::clamp(mixed[i].right, -1.0f, 1.0f) * 32767.0f));
+            }
+            armDCacheFlush(samples, kBlockBytes);
+            Result result = audoutAppendAudioOutBuffer(&block.buffer);
+            block.queued = R_SUCCEEDED(result);
+            if (!block.queued) {
+                if (refused++ == 0) {
+                    log::write("output", "the console refused a block of sound: 0x%x", result);
+                }
+                svcSleepThread(10'000'000);
+            }
+        }
+        AudioOutBuffer* played = nullptr;
+        u32 count = 0;
+        Result result = audoutWaitPlayFinish(&played, &count, 100'000'000);
+        while (R_SUCCEEDED(result) && count != 0 && played) {
+            for (Block& block : blocks) {
+                if (&block.buffer == played) {
+                    block.queued = false;
+                }
+            }
+            played = nullptr;
+            count = 0;
+            result = audoutGetReleasedAudioOutBuffer(&played, &count);
+        }
+    }
+    audoutStopAudioOut();
+    audoutExit();
+    g_open = false;
+}
+#else
+void output_thread() {
+    discard_output();
+}
+#endif
 #endif
 
 }
 
 void chime() {
     g_chimes.fetch_add(1, std::memory_order_relaxed);
+}
+
+bool running_short() {
+    return g_short.load(std::memory_order_relaxed);
 }
 
 void set_silenced(bool silenced) {
@@ -428,6 +564,15 @@ void update() {
 void start_output() {
     static std::once_flag started;
     std::call_once(started, [] { std::thread(output_thread).detach(); });
+}
+
+void stop_output() {
+#ifdef WP_AUDOUT
+    g_stop = true;
+    for (int i = 0; i < 50 && g_open; i++) {
+        svcSleepThread(10'000'000);
+    }
+#endif
 }
 
 void push_speaker(uint32_t channel, const int16_t* samples, size_t count, uint32_t rate, float volume) {
