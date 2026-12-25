@@ -841,17 +841,32 @@ void texture_bind(Cpu& c, HleFunction original) {
     }
 }
 
-int text_width(uint32_t text, uint32_t length) {
+float text_width(uint32_t text, uint32_t length, float scale, float spacing) {
+    constexpr uint16_t kTag = 0x0E;
+    constexpr uint16_t kIconTags = 2;
     if (g_fonts.empty()) {
-        return 0;
+        return 0.0f;
     }
-    const uint32_t font = g_fonts.front().address;
-    int widest = 0;
-    int width = 0;
+    const Font& font = g_fonts.front();
+    float widest = 0.0f;
+    float width = 0.0f;
     for (uint32_t i = 0; i < length; i++) {
         const uint16_t code = rd16(text + 2 * i);
-        const int glyph = code < 0x20 ? -1 : glyph_of(font, code);
-        width = code == '\n' ? 0 : width + (glyph < 0 ? 0 : glyph_width(font, glyph, 2));
+        if (code == 0) {
+            break;
+        }
+        int glyph_wide = -1;
+        if (code == kTag) {
+            glyph_wide = rd16(text + 2 * i + 2) == kIconTags ? font.cell_width : -1;
+            i += 3 + rd16(text + 2 * i + 6) / 2;
+        } else if (const int glyph = glyph_of(font.address, code); glyph >= 0) {
+            glyph_wide = glyph_width(font.address, glyph, 2);
+        }
+        if (code == '\n') {
+            width = 0.0f;
+        } else if (glyph_wide >= 0) {
+            width += static_cast<float>(glyph_wide) * scale + spacing;
+        }
         widest = std::max(widest, width);
     }
     return widest;

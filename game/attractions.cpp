@@ -15,6 +15,7 @@
 #include <functional>
 #include <iterator>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -196,7 +197,7 @@ void enlarge_text(std::vector<Kept>& kept, uint32_t pane) {
     const uint32_t length = rd16(pane + 0xFE);
     const float wide = rdf32(pane + kGlyphWide);
     const float high = rdf32(pane + kGlyphHigh);
-    const float width = static_cast<float>(text_width(text, length)) * wide / kFontWidth + rdf32(pane + kSpacing) * static_cast<float>(length);
+    const float width = text_width(text, length, wide / kFontWidth, rdf32(pane + kSpacing));
     if (!text || width <= 0.0f) {
         return;
     }
@@ -217,13 +218,33 @@ void enlarge_text(std::vector<Kept>& kept, uint32_t pane) {
     }
 }
 
-void make_readable(std::vector<Kept>& kept, uint32_t pane, int depth) {
-    constexpr uint32_t kTextBox = 0x8046d290;
+template <typename Change>
+void each_pane(uint32_t pane, const Change& change_pane, int depth = 0) {
+    constexpr uint32_t kChildren = 0x14;
+    constexpr int kDeepest = 12;
+    if (!pane) {
+        return;
+    }
+    change_pane(pane);
+    const uint32_t head = pane + kChildren;
+    for (uint32_t node = rd32(head); depth < kDeepest && node != head; node = rd32(node)) {
+        each_pane(node - 4, change_pane, depth + 1);
+    }
+}
+
+constexpr uint32_t kTextBox = 0x8046d290;
+constexpr uint32_t kLayoutRoot = 0x40;
+
+void put_back(const std::vector<Kept>& kept) {
+    for (const Kept& before : kept) {
+        wr32(before.address, before.value);
+    }
+}
+
+void make_readable(std::vector<Kept>& kept, uint32_t pane) {
     constexpr uint32_t kPicture = 0x8046d218;
     constexpr uint32_t kWider = 0x44;
     constexpr uint32_t kHigher = 0x48;
-    constexpr uint32_t kChildren = 0x14;
-    constexpr int kDeepest = 12;
     const uint32_t name = pane + 0xBC;
     if (rd32(pane) == kTextBox) {
         enlarge_text(kept, pane);
@@ -234,9 +255,56 @@ void make_readable(std::vector<Kept>& kept, uint32_t pane, int depth) {
         change(kept, pane + kWider, rdf32(pane + kWider) * 1.04f);
         change(kept, pane + kHigher, rdf32(pane + kHigher) * 1.25f);
     }
-    const uint32_t head = pane + kChildren;
-    for (uint32_t node = rd32(head); depth < kDeepest && node != head; node = rd32(node)) {
-        make_readable(kept, node - 4, depth + 1);
+}
+
+struct Typed {
+    uint32_t source = 0;
+    uint32_t index = 0;
+    float width = 0.0f;
+    bool active = false;
+};
+
+struct Shown {
+    uint32_t length = 0;
+    float width = 0.0f;
+};
+
+std::unordered_map<uint32_t, Typed> g_typed;
+std::unordered_map<uint32_t, Shown> g_shown_text;
+
+void enlarge_dialogue(std::vector<Kept>& kept, uint32_t pane) {
+    constexpr float kLarger = 1.2f;
+    constexpr float kFontWidth = 40.0f;
+    if (rd32(pane) != kTextBox) {
+        return;
+    }
+    const uint32_t text = rd32(pane + 0xD8);
+    const uint32_t length = rd16(pane + 0xFE);
+    const float wide = rdf32(pane + 0xE8);
+    const float high = rdf32(pane + 0xEC);
+    float width = text ? text_width(text, length, wide / kFontWidth, rdf32(pane + 0xF4)) : 0.0f;
+    if (width <= 0.0f) {
+        g_shown_text.erase(pane);
+        return;
+    }
+    if (guest_text_starts(pane + 0xBC, "TextMessage")) {
+        Shown& shown = g_shown_text[pane];
+        if (length < shown.length) {
+            shown = Shown{};
+        }
+        shown.length = length;
+        for (const auto& [window, typed] : g_typed) {
+            if (typed.active) {
+                shown.width = std::max(shown.width, typed.width);
+            }
+        }
+        width = std::max(width, shown.width);
+    }
+    change(kept, pane + 0xE8, wide * std::clamp(rdf32(pane + 0x4C) / width, 1.0f, kLarger));
+    change(kept, pane + 0xEC, high * kLarger);
+    change(kept, pane + 0xF0, rdf32(pane + 0xF0) - high * (kLarger - 1.0f));
+    if (rd8(pane + 0x100) / 3 == 0) {
+        change(kept, pane + 0x30, rdf32(pane + 0x30) + high * (kLarger - 1.0f) / 2.0f);
     }
 }
 
@@ -259,13 +327,9 @@ void draw_menu_layout(Cpu& c, HleFunction original) {
     } else {
         g_menu_step = g_hud_step;
         std::vector<Kept> kept;
-        if (const uint32_t root = rd32(c.r[3] + 0x40)) {
-            make_readable(kept, root, 0);
-        }
+        each_pane(rd32(c.r[3] + kLayoutRoot), [&](uint32_t pane) { make_readable(kept, pane); });
         draw_layout_in(c, original, gx::render::kMenuView);
-        for (const Kept& before : kept) {
-            wr32(before.address, before.value);
-        }
+        put_back(kept);
     }
 }
 
@@ -282,18 +346,23 @@ bool draw_pad_layout(Cpu& c, HleFunction original) {
     } else if (now - drawn > kPadGone || !guest_text_is(name, "MnFdKeyGuide")) {
         return false;
     }
+    std::vector<Kept> kept;
+    each_pane(rd32(c.r[3] + kLayoutRoot), [&](uint32_t pane) { enlarge_dialogue(kept, pane); });
     draw_layout_in(c, original, gx::render::kPadView);
+    put_back(kept);
     return true;
 }
 
 int friend_count(uint32_t save) {
     constexpr uint32_t kFriendship = 0x28;
     constexpr uint32_t kStride = 8;
-    constexpr int kSlots = 260;
-    constexpr int kFriendPoints = 20;
+    constexpr uint32_t kListed = 198;
+    constexpr uint32_t kListKind = 0x80412CF8;
+    constexpr uint32_t kListPokemon = 0x80413A20;
+    constexpr int kFriendPoints = 100;
     int friends = 0;
-    for (int i = 0; i < kSlots; i++) {
-        friends += rd16(save + kFriendship + i * kStride) >= kFriendPoints;
+    for (uint32_t i = 0; i < kListed; i++) {
+        friends += rd8(kListKind + i) != 0 && rd16(save + kFriendship + rd32(kListPokemon + 4 * i) * kStride) >= kFriendPoints;
     }
     return friends;
 }
@@ -414,6 +483,22 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
 }
 #endif
 
+#ifdef __3DS__
+void message_typed(uint32_t window) {
+    constexpr uint32_t kLongest = 2000;
+    constexpr float kMessageScale = 24.0f / 40.0f;
+    Typed& typed = g_typed[window];
+    const uint32_t source = rd32(window + 0x20);
+    const uint32_t index = rd32(window + 0x14);
+    typed.active = rd32(window + 0x0C) != 0;
+    if (typed.active && source && (source != typed.source || index < typed.index)) {
+        typed.source = source;
+        typed.width = text_width(source, kLongest, kMessageScale, 1.0f);
+    }
+    typed.index = index;
+}
+#endif
+
 void layout_draw(Cpu& c, HleFunction original) {
     constexpr uint32_t kHudLayoutReturn = 0x80143248;
     constexpr uint32_t kLayoutName = 0x0C;
@@ -445,7 +530,17 @@ void layout_draw(Cpu& c, HleFunction original) {
     if (minimap) {
         gx::mark_right_anchor(true);
     }
+#ifdef __3DS__
+    std::vector<Kept> kept;
+    const uint32_t name = c.r[3] + kLayoutName;
+    if (rd8(c.r[3] + kLayoutShown) != 0 && (guest_text_starts(name, "MnFdMessage") || guest_text_starts(name, "MnFdList") || guest_text_starts(name, "MnFdBattleWindow"))) {
+        each_pane(rd32(c.r[3] + kLayoutRoot), [&](uint32_t pane) { enlarge_dialogue(kept, pane); });
+    }
+#endif
     original(c);
+#ifdef __3DS__
+    put_back(kept);
+#endif
     if (minimap) {
         gx::mark_right_anchor(false);
     }

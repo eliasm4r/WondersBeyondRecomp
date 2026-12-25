@@ -1256,6 +1256,9 @@ void message_update(Cpu& c, HleFunction original) {
         g_scene_skip.message_waits = g_scene_skip.step;
     }
     original(c);
+#ifdef __3DS__
+    message_typed(message);
+#endif
 }
 
 void temp_pool_alloc(Cpu& c, HleFunction original) {

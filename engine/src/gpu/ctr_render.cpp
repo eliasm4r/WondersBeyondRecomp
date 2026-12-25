@@ -846,6 +846,8 @@ GPU_TEXTURE_WRAP_PARAM wrap(uint32_t mode) {
 }
 
 constexpr uint32_t kSmallerLevels = 2;
+constexpr uint32_t kFontSheetWidth = 128;
+constexpr uint32_t kFontSheetHeight = 256;
 
 std::vector<uint32_t> halved(const std::vector<uint32_t>& from, uint32_t width, uint32_t height) {
     std::vector<uint32_t> to(static_cast<size_t>(width) * height);
@@ -897,7 +899,7 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
             key = (key ^ palette[i]) * 1099511628211ull;
         }
     }
-    const bool shrunk = kViews[g_view].bottom;
+    const bool shrunk = kViews[g_view].bottom || (request.format == 0 && request.width == kFontSheetWidth && request.height == kFontSheetHeight);
     if (shrunk) {
         key = (key ^ 1) * 1099511628211ull;
     }
