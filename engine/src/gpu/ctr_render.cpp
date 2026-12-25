@@ -54,6 +54,7 @@ bool g_in_frame = false;
 C3D_RenderTarget* g_target = nullptr;
 C3D_RenderTarget* g_bottom = nullptr;
 constexpr uint32_t kBottomColor = 0x12305AFF;
+constexpr uint32_t kBottomDark = 0x000000FF;
 struct ViewShape {
     bool bottom;
     float x;
@@ -72,10 +73,15 @@ constexpr uint32_t kPictureAcross = 256;
 constexpr uint32_t kPictureAlong = 512;
 constexpr uint32_t kBlur = 8;
 constexpr uint32_t kPictureIdleFrames = 2;
+constexpr uint32_t kTopBytes = 400 * 240 * 3;
+constexpr uint32_t kBottomBytes = 320 * 240 * 3;
 uint32_t g_view = kTopView;
 C3D_Tex g_pictures[2]{};
 std::atomic<int> g_picture{-1};
 std::atomic<uint32_t> g_picture_frame{0};
+std::atomic<bool> g_fades_with_top{false};
+std::atomic<uint8_t*> g_shown_top{nullptr};
+uint8_t* g_shown_bottom = nullptr;
 C3D_Tex g_frozen{};
 C3D_Tex g_blurred{};
 bool g_have_frozen = false;
@@ -1309,14 +1315,14 @@ void draw_picture(C3D_Tex& texture, C3D_RenderTarget* target, float width) {
     g_state_word = ~0u;
 }
 
-void draw_pictures() {
+void draw_pictures(bool dark) {
     g_views_before = g_views_drawn;
     g_views_drawn = 0;
     const int picture = g_picture;
     const bool pad = (g_views_before & 1u << kPadView) != 0;
     if (pad && g_blurred.data) {
         draw_picture(g_blurred, g_bottom, 400.0f);
-    } else if (picture >= 0) {
+    } else if (picture >= 0 && !dark) {
         draw_picture(g_pictures[picture], g_bottom, 320.0f);
     }
     if (g_have_frozen && (g_views_before & 1u << kMenuView) != 0) {
@@ -1335,7 +1341,8 @@ bool begin_frame() {
             g_flush_textures = false;
         }
         C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
-        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, kBottomColor, 0);
+        const bool dark = g_fades_with_top && top_dark();
+        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, dark ? kBottomDark : kBottomColor, 0);
         C3D_FrameDrawOn(g_bottom);
         g_used = 0;
         reset_raw();
@@ -1347,7 +1354,7 @@ bool begin_frame() {
         g_view_height = g_next_view_height;
         g_frame++;
         g_in_frame = true;
-        draw_pictures();
+        draw_pictures(dark);
         use_view();
     }
     return true;
@@ -1438,12 +1445,13 @@ void freeze_top_picture() {
     g_freeze = true;
 }
 
-bool set_bottom_picture(const uint16_t* pixels) {
+bool set_bottom_picture(const uint16_t* pixels, bool fades_with_top) {
     if (!g_ready) {
         return false;
     }
     if (!pixels) {
         g_picture = -1;
+        g_fades_with_top = false;
         return true;
     }
     const int next = g_picture == 0 ? 1 : 0;
@@ -1458,13 +1466,17 @@ bool set_bottom_picture(const uint16_t* pixels) {
     }
     GSPGPU_FlushDataCache(g_pictures[next].data, g_pictures[next].size);
     g_picture_frame = g_frame;
+    g_fades_with_top = fades_with_top;
     g_picture = next;
     return true;
 }
 
 bool top_dark() {
     constexpr uint8_t kDark = 12;
-    const uint8_t* shown = g_ready ? gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr) : nullptr;
+    const uint8_t* shown = g_shown_top;
+    if (shown) {
+        GSPGPU_InvalidateDataCache(shown, kTopBytes);
+    }
     for (uint32_t x = 20; shown && x < 400; x += 40) {
         for (uint32_t y = 20; y < 240; y += 40) {
             const uint8_t* c = shown + (x * 240 + y) * 3;
@@ -1495,7 +1507,23 @@ bool canvas_copy(uint32_t) {
 }
 
 int64_t service_presents() {
-    return -1;
+    constexpr int64_t kWatchUs = 16000;
+    constexpr u64 kWatchTicks = SYSCLOCK_ARM11 / 1000000 * kWatchUs;
+    static u64 checked = 0;
+    static uint8_t* darkened = nullptr;
+    if (!g_fades_with_top) {
+        darkened = nullptr;
+        return -1;
+    }
+    if (svcGetSystemTick() - checked >= kWatchTicks) {
+        checked = svcGetSystemTick();
+        if (g_shown_bottom && g_shown_bottom != darkened && top_dark()) {
+            darkened = g_shown_bottom;
+            std::memset(darkened, 0, kBottomBytes);
+            GSPGPU_FlushDataCache(darkened, kBottomBytes);
+        }
+    }
+    return kWatchUs;
 }
 
 uint32_t take_interpolated_frames() {
@@ -1955,6 +1983,8 @@ void copy_to_framebuffer(int, int y, int, int height, bool, const CopyFilter&) {
                 shown_below = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
             }
         }
+        g_shown_top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
+        g_shown_bottom = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
         C3D_FrameEnd(0);
         g_in_frame = false;
         if (g_freeze.exchange(false)) {

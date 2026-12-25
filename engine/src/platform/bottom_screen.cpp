@@ -258,7 +258,7 @@ void show(const State& state) {
     static std::vector<uint16_t> pixels(kWidth * kHeight);
     const bool drawn = compose(state, pixels.data());
 #ifdef __3DS__
-    if (!gx::render::set_bottom_picture(drawn ? pixels.data() : nullptr)) {
+    if (!gx::render::set_bottom_picture(drawn ? pixels.data() : nullptr, state.screen == Screen::Loading)) {
         return;
     }
 #endif
