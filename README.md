@@ -1,3 +1,9 @@
+> [!TIP]
+> **Here for the Nintendo Switch or Switch 2?** Start with **[README-BUILD.md](README-BUILD.md)**. It shows how to build PokéPark Switch
+> and PokéPark Switch 2 from your own European disc image, on Windows, macOS or Linux.
+>
+> The rest of this page is about WondersBeyondRecomp, the PC version this port is based on. Its downloads are not for the Switch.
+
 <div align="center">
 
 <img src="game/res/pokepark2.png" width="140" alt="WondersBeyondRecomp icon">
