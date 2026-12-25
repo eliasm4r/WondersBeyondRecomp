@@ -459,7 +459,8 @@
         { "label": "Galego", "set": { "system/interface_language": "gl" } },
         { "label": "Deutsch", "set": { "system/interface_language": "de" } },
         { "label": "Italiano", "set": { "system/interface_language": "it" } },
-        { "label": "Nederlands", "set": { "system/interface_language": "nl" } }
+        { "label": "Nederlands", "set": { "system/interface_language": "nl" } },
+        { "label": "Português", "set": { "system/interface_language": "pt" } }
       ],
       "defaults": { "system/interface_language": "en" }
     },

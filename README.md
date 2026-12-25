@@ -46,7 +46,7 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 - **Quality of life**: faster text, skippable cutscenes, free camera, cheats, a hard mode and HD photos.
 - **Save sync** between your devices with a code, and automatic save backups.
 - **Discord Rich Presence**, an update check and an anonymous player count (a random number, the system and the version, nothing else).
-- Menu in **English, French, German, Spanish, Italian, Dutch and Galician**.
+- Menu in **English, French, German, Spanish, Italian, Dutch, Galician and Brazilian Portuguese**.
 
 <br>
 

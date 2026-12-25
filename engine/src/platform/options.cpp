@@ -57,7 +57,7 @@ constexpr Language kLanguages[] = {{"auto", nullptr}, {"en", "English"},  {"de",
                                    {"es", "Español"}, {"it", "Italiano"}, {"nl", "Nederlands"}};
 
 constexpr Language kInterfaceLanguages[] = {{"fr", "Français"}, {"en", "English"}, {"es", "Español"}, {"gl", "Galego"},
-                                            {"de", "Deutsch"},  {"it", "Italiano"}, {"nl", "Nederlands"}};
+                                            {"de", "Deutsch"},  {"it", "Italiano"}, {"nl", "Nederlands"}, {"pt", "Português"}};
 
 constexpr int kMaxScale = 6;
 constexpr int kMaxPhoneScale = 3;
