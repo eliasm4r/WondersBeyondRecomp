@@ -87,6 +87,7 @@ Other regions are planned.
 - **Linux and Steam Deck**: download the Linux zip for your processor, unzip it and start `Setup.sh`. It brings its own compiler. On the Steam Deck, use "Add to Steam" on the new menu entry to play in gaming mode.
 - **macOS** (Apple Silicon): download the macOS zip, unzip it and start `Setup.command`. It needs Apple's Command Line Tools and offers to install them.
 - **Android** (64-bit, Vulkan or OpenGL ES 3.2): download **`WondersBeyondRecomp.apk`** from the [latest release](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest), install it, then pick your disc image in the app. Touch controls are included. You can also build the app yourself with `python tools/android_tools.py`.
+- **Nintendo Switch and Switch 2** (early test version, for consoles that run homebrew): build it from this source and your own disc image with one script for Linux, macOS or Windows, see [Building PokéPark Switch](docs/BUILD-SWITCH.md).
 
 <br>
 

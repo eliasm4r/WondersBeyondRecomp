@@ -50,7 +50,11 @@ The kernel ends the program without a crash log on an invalid memory access, so 
 
 ## Build
 
-Build on the Linux filesystem, not the VirtualBox shared folder:
+The usual way is the build script, see [docs/BUILD-SWITCH.md](../docs/BUILD-SWITCH.md). It uses the ready-made shaders in
+`engine/src/gpu/vk_shaders/ready.tar.xz`. After a change to the shaders, build by hand as below, then pack them again:
+`python3 tools/ready_shaders.py <build folder>/engine/vk_shaders`. The script refuses shaders that do not match the source.
+
+By hand, on this project's development computer. Build on the Linux filesystem, not the VirtualBox shared folder:
 
 ```sh
 export DEVKITPRO=/opt/devkitpro
