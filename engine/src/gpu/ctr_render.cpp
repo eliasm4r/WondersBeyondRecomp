@@ -587,8 +587,27 @@ void translate_tev(const bool present[3]) {
         uint32_t alpha_constant = 0;
         bool color_used = false;
         bool alpha_used = false;
-        Part color = build_part(color_input((ce >> 12) & 15), color_input((ce >> 8) & 15), color_input((ce >> 4) & 15), color_input(ce & 15), ce, false,
-                                color_constant, color_used);
+        Input from = color_input((ce >> 12) & 15);
+        const Input to = color_input((ce >> 8) & 15);
+        const Input mix = color_input((ce >> 4) & 15);
+        const Input added = color_input(ce & 15);
+        if (from.kind == Kind::Constant && to.kind == Kind::Constant && ((from.constant ^ to.constant) & 0x00FFFFFFu) != 0 && slot + 1 < kSlots &&
+            (mix.kind == Kind::Texture0 || mix.kind == Kind::Texture1 || mix.kind == Kind::Texture2 || mix.kind == Kind::Raster)) {
+            C3D_TexEnv* held = C3D_GetTexEnv(static_cast<int>(slot));
+            C3D_TexEnvInit(held);
+            C3D_TexEnvSrc(held, C3D_RGB, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+            C3D_TexEnvSrc(held, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
+            C3D_TexEnvFunc(held, C3D_Both, GPU_REPLACE);
+            C3D_TexEnvColor(held, from.constant);
+            from = kind_input(Kind::Previous, false);
+            for (int& stage : writer[1]) {
+                if (slot > 0 && stage == static_cast<int>(slot) - 1) {
+                    stage = static_cast<int>(slot);
+                }
+            }
+            slot++;
+        }
+        Part color = build_part(from, to, mix, added, ce, false, color_constant, color_used);
         Part alpha = build_part(alpha_input((ae >> 13) & 7), alpha_input((ae >> 10) & 7), alpha_input((ae >> 7) & 7), opaque ? kind_input(Kind::One, true) : alpha_input((ae >> 4) & 7), ae, true,
                                 alpha_constant, alpha_used);
         C3D_TexEnv* env = C3D_GetTexEnv(static_cast<int>(slot));
@@ -715,13 +734,15 @@ void restart_frame() {
 
 constexpr size_t kAllocatorReserve = 16384;
 
-bool init_texture(C3D_Tex* texture, uint32_t width, uint32_t height, GPU_TEXCOLOR format, bool video) {
+bool init_texture(C3D_Tex* texture, uint32_t width, uint32_t height, GPU_TEXCOLOR format, bool video, uint32_t smaller = 0) {
     const size_t bits = format == GPU_RGBA8 ? 32 : format == GPU_L8 || format == GPU_LA4 ? 8 : 16;
-    const size_t bytes = static_cast<size_t>(width) * height * bits / 8 + kAllocatorReserve;
-    if (video && vramSpaceFree() > bytes && C3D_TexInitVRAM(texture, static_cast<u16>(width), static_cast<u16>(height), format)) {
+    const size_t bytes = static_cast<size_t>(width) * height * bits / 8 * (smaller ? 4 : 3) / 3 + kAllocatorReserve;
+    C3D_TexInitParams params = {static_cast<u16>(width), static_cast<u16>(height), static_cast<u8>(smaller), format, GPU_TEX_2D, true};
+    if (video && vramSpaceFree() > bytes && C3D_TexInitWithParams(texture, nullptr, params)) {
         return true;
     }
-    return linearSpaceFree() > bytes && C3D_TexInit(texture, static_cast<u16>(width), static_cast<u16>(height), format);
+    params.onVram = false;
+    return linearSpaceFree() > bytes && C3D_TexInitWithParams(texture, nullptr, params);
 }
 
 uint8_t* take_staging(size_t bytes) {
@@ -824,6 +845,28 @@ GPU_TEXTURE_WRAP_PARAM wrap(uint32_t mode) {
     return mode == 1 ? GPU_REPEAT : mode == 2 ? GPU_MIRRORED_REPEAT : GPU_CLAMP_TO_EDGE;
 }
 
+constexpr uint32_t kSmallerLevels = 2;
+
+std::vector<uint32_t> halved(const std::vector<uint32_t>& from, uint32_t width, uint32_t height) {
+    std::vector<uint32_t> to(static_cast<size_t>(width) * height);
+    for (uint32_t i = 0; i < width * height; i++) {
+        const size_t corner = static_cast<size_t>(i / width) * 4 * width + static_cast<size_t>(i % width) * 2;
+        uint32_t sum[3] = {};
+        uint32_t alpha = 0;
+        const size_t below = corner + static_cast<size_t>(width) * 2;
+        for (size_t at : {corner, corner + 1, below, below + 1}) {
+            const uint32_t a = from[at] >> 24;
+            alpha += a;
+            for (uint32_t k = 0; k < 3; k++) {
+                sum[k] += (from[at] >> (8 * k) & 0xFF) * a;
+            }
+        }
+        const uint32_t weight = std::max<uint32_t>(1, alpha);
+        to[i] = sum[0] / weight | sum[1] / weight << 8 | sum[2] / weight << 16 | alpha / 4 << 24;
+    }
+    return to;
+}
+
 C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
     TextureRequest request = describe_texture(map);
     copy = nullptr;
@@ -854,6 +897,10 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
             key = (key ^ palette[i]) * 1099511628211ull;
         }
     }
+    const bool shrunk = kViews[g_view].bottom;
+    if (shrunk) {
+        key = (key ^ 1) * 1099511628211ull;
+    }
     auto found = g_textures.find(key);
     if (found != g_textures.end()) {
         found->second.used = g_frame;
@@ -871,13 +918,18 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
     const std::vector<uint32_t>& pixels = levels[0];
     bool gray = request.format <= 3;
     GPU_TEXCOLOR color_format = gray ? GPU_LA4 : request.format == 4 ? GPU_RGB565 : request.format == 14 ? GPU_RGBA5551 : GPU_RGBA4;
-    uint32_t limit = gray ? kMaxGrayTextureSide : kMaxTextureSide;
+    uint32_t limit = gray || shrunk ? kMaxGrayTextureSide : kMaxTextureSide;
     uint32_t width = fitted_side(request.width, limit);
     uint32_t height = fitted_side(request.height, limit);
+    uint32_t smaller = 0;
+    while (shrunk && smaller < kSmallerLevels && std::min(width, height) >> (smaller + 1) >= 8) {
+        smaller++;
+    }
+    std::vector<uint32_t> reduced(smaller ? static_cast<size_t>(width) * height : 0);
     Texture texture;
     texture.used = g_frame;
     auto allocate = [&] {
-        return init_texture(&texture.tex, width, height, color_format, true);
+        return init_texture(&texture.tex, width, height, color_format, true, smaller);
     };
     if (!allocate()) {
         make_room();
@@ -908,8 +960,23 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
             return nullptr;
         }
     }
-    uint32_t tiles_per_row = width / 8;
     uint8_t* staging = take_staging(static_cast<size_t>(width) * height * (gray ? 1 : 2));
+    const auto put = [&](uint32_t across_level, uint32_t x, uint32_t flipped, uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
+        const uint32_t index = ((flipped / 8) * (across_level / 8) + x / 8) * 64 + morton(x & 7, flipped & 7);
+        if (gray) {
+            staging[index] = static_cast<uint8_t>((r & 0xF0) | (a >> 4));
+            return;
+        }
+        uint16_t texel;
+        if (color_format == GPU_RGB565) {
+            texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
+        } else if (color_format == GPU_RGBA5551) {
+            texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | (a >> 7));
+        } else {
+            texel = static_cast<uint16_t>((r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | (a >> 4));
+        }
+        std::memcpy(staging + index * 2, &texel, sizeof texel);
+    };
     const uint32_t across = std::max<uint32_t>(1, request.width / width);
     const uint32_t down = std::max<uint32_t>(1, request.height / height);
     for (uint32_t y = 0; y < height; y++) {
@@ -930,21 +997,10 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
             const uint32_t g = sum[1] / (across * down);
             const uint32_t b = sum[2] / (across * down);
             const uint32_t a = sum[3] / (across * down);
-            uint32_t tile = (flipped / 8) * tiles_per_row + x / 8;
-            uint32_t index = tile * 64 + morton(x & 7, flipped & 7);
-            if (gray) {
-                staging[index] = static_cast<uint8_t>((r & 0xF0) | (a >> 4));
-                continue;
+            put(width, x, flipped, r, g, b, a);
+            if (smaller) {
+                reduced[static_cast<size_t>(y) * width + x] = r | g << 8 | b << 16 | a << 24;
             }
-            uint16_t texel;
-            if (color_format == GPU_RGB565) {
-                texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
-            } else if (color_format == GPU_RGBA5551) {
-                texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | (a >> 7));
-            } else {
-                texel = static_cast<uint16_t>((r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | (a >> 4));
-            }
-            std::memcpy(staging + index * 2, &texel, sizeof texel);
         }
     }
     GSPGPU_FlushDataCache(staging, width * height * (gray ? 1 : 2));
@@ -953,7 +1009,24 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
     flush_vertices();
     C3D_TexLoadImage(&texture.tex, staging, GPU_TEXFACE_2D, 0);
     g_queued += 2;
-    C3D_TexSetFilter(&texture.tex, GPU_LINEAR, GPU_NEAREST);
+    for (uint32_t level = 1; level <= smaller; level++) {
+        const uint32_t w = width >> level;
+        const uint32_t h = height >> level;
+        reduced = halved(reduced, w, h);
+        staging = take_staging(static_cast<size_t>(w) * h * (gray ? 1 : 2));
+        for (uint32_t i = 0; i < w * h; i++) {
+            const uint32_t c = reduced[i];
+            const auto ink = [&](uint32_t value) { return request.format == 0 ? std::min<uint32_t>(255, value * 3 / 2) : value; };
+            put(w, i % w, h - 1 - i / w, ink(c & 0xFF), c >> 8 & 0xFF, c >> 16 & 0xFF, ink(c >> 24));
+        }
+        GSPGPU_FlushDataCache(staging, w * h * (gray ? 1 : 2));
+        make_room();
+        C3D_TexLoadImage(&texture.tex, staging, GPU_TEXFACE_2D, static_cast<int>(level));
+        g_queued += 1;
+    }
+    C3D_TexSetFilter(&texture.tex, GPU_LINEAR, smaller ? GPU_LINEAR : GPU_NEAREST);
+    C3D_TexSetFilterMipmap(&texture.tex, GPU_LINEAR);
+    C3D_TexSetLodBias(&texture.tex, -0.5f);
     C3D_TexSetWrap(&texture.tex, wrap(params.wrap_s), wrap(params.wrap_t));
     return &g_textures.emplace(key, texture).first->second.tex;
 }

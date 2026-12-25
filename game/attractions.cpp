@@ -153,6 +153,93 @@ bool pressed(uint32_t buttons, bool& before) {
     return started;
 }
 
+bool guest_text_starts(uint32_t address, const char* text) {
+    for (size_t i = 0; text[i]; i++) {
+        if (rd8(address + static_cast<uint32_t>(i)) != static_cast<uint8_t>(text[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+struct Kept {
+    uint32_t address;
+    uint32_t value;
+};
+
+void change(std::vector<Kept>& kept, uint32_t address, uint32_t value) {
+    kept.push_back({address, rd32(address)});
+    wr32(address, value);
+}
+
+void change(std::vector<Kept>& kept, uint32_t address, float value) {
+    kept.push_back({address, rd32(address)});
+    wrf32(address, value);
+}
+
+void enlarge_text(std::vector<Kept>& kept, uint32_t pane) {
+    constexpr float kLarger = 1.4f;
+    constexpr float kFontWidth = 40.0f;
+    constexpr float kRibbonHigh = 64.0f;
+    constexpr float kTimeRoom = 205.0f;
+    constexpr float kTimeLeft = 22.0f;
+    constexpr uint32_t kLeft = 0x2C;
+    constexpr uint32_t kUp = 0x30;
+    constexpr uint32_t kWide = 0x4C;
+    constexpr uint32_t kHigh = 0x50;
+    constexpr uint32_t kText = 0xD8;
+    constexpr uint32_t kGlyphWide = 0xE8;
+    constexpr uint32_t kGlyphHigh = 0xEC;
+    constexpr uint32_t kSpacing = 0xF4;
+    const bool time = guest_text_starts(pane + 0xBC, "TextTime");
+    const uint32_t text = rd32(pane + kText);
+    const uint32_t length = rd16(pane + 0xFE);
+    const float wide = rdf32(pane + kGlyphWide);
+    const float high = rdf32(pane + kGlyphHigh);
+    const float width = static_cast<float>(text_width(text, length)) * wide / kFontWidth + rdf32(pane + kSpacing) * static_cast<float>(length);
+    if (!text || width <= 0.0f) {
+        return;
+    }
+    float lines = 1.0f;
+    for (uint32_t i = 0; i < length; i++) {
+        lines += rd16(text + 2 * i) == '\n' ? 1.0f : 0.0f;
+    }
+    const float room = time ? kTimeRoom : rdf32(pane + kWide);
+    const float room_high = lines > 1.0f ? std::max(rdf32(pane + kHigh), kRibbonHigh) : high * kLarger;
+    const float larger = std::clamp(std::min(room / width, room_high / (high * lines)), 1.0f, kLarger);
+    change(kept, pane + kGlyphWide, wide * larger);
+    change(kept, pane + kGlyphHigh, high * larger);
+    if (time) {
+        change(kept, pane + kLeft, rdf32(pane + kLeft) - kTimeLeft);
+    }
+    if (rd8(pane + 0x100) / 3 == 0) {
+        change(kept, pane + kUp, rdf32(pane + kUp) + high * lines * (larger - 1.0f) / 2.0f);
+    }
+}
+
+void make_readable(std::vector<Kept>& kept, uint32_t pane, int depth) {
+    constexpr uint32_t kTextBox = 0x8046d290;
+    constexpr uint32_t kPicture = 0x8046d218;
+    constexpr uint32_t kWider = 0x44;
+    constexpr uint32_t kHigher = 0x48;
+    constexpr uint32_t kChildren = 0x14;
+    constexpr int kDeepest = 12;
+    const uint32_t name = pane + 0xBC;
+    if (rd32(pane) == kTextBox) {
+        enlarge_text(kept, pane);
+    } else if (rd32(pane) == kPicture && (guest_text_starts(name, "Place") || guest_text_starts(name, "Colon"))) {
+        change(kept, pane + kWider, rdf32(pane + kWider) * 1.15f);
+        change(kept, pane + kHigher, rdf32(pane + kHigher) * 1.25f);
+    } else if (rd32(pane) == kPicture && guest_text_starts(name, "Text0")) {
+        change(kept, pane + kWider, rdf32(pane + kWider) * 1.04f);
+        change(kept, pane + kHigher, rdf32(pane + kHigher) * 1.25f);
+    }
+    const uint32_t head = pane + kChildren;
+    for (uint32_t node = rd32(head); depth < kDeepest && node != head; node = rd32(node)) {
+        make_readable(kept, node - 4, depth + 1);
+    }
+}
+
 void draw_menu_layout(Cpu& c, HleFunction original) {
     constexpr auto kFreezeAgain = std::chrono::milliseconds(700);
     static bool confirm = false;
@@ -171,17 +258,15 @@ void draw_menu_layout(Cpu& c, HleFunction original) {
         }
     } else {
         g_menu_step = g_hud_step;
+        std::vector<Kept> kept;
+        if (const uint32_t root = rd32(c.r[3] + 0x40)) {
+            make_readable(kept, root, 0);
+        }
         draw_layout_in(c, original, gx::render::kMenuView);
-    }
-}
-
-bool guest_text_starts(uint32_t address, const char* text) {
-    for (size_t i = 0; text[i]; i++) {
-        if (rd8(address + static_cast<uint32_t>(i)) != static_cast<uint8_t>(text[i])) {
-            return false;
+        for (const Kept& before : kept) {
+            wr32(before.address, before.value);
         }
     }
-    return true;
 }
 
 bool draw_pad_layout(Cpu& c, HleFunction original) {

@@ -103,7 +103,7 @@ int glyph_of(uint32_t font, uint16_t code) {
     return -1;
 }
 
-int drawn_width(uint32_t font, int glyph) {
+int glyph_width(uint32_t font, int glyph, uint32_t part) {
     uint32_t end = font + rd32(font + 8);
     for (uint32_t block = font + rd16(font + 0xc); block + 8 <= end;) {
         uint32_t size = rd32(block + 4);
@@ -114,7 +114,7 @@ int drawn_width(uint32_t font, int glyph) {
             int first = rd16(block + 8);
             int last = rd16(block + 10);
             if (glyph >= first && glyph <= last) {
-                return rd8(block + 0x10 + 3 * static_cast<uint32_t>(glyph - first) + 1);
+                return rd8(block + 0x10 + 3 * static_cast<uint32_t>(glyph - first) + part);
             }
         }
         block += size;
@@ -841,6 +841,22 @@ void texture_bind(Cpu& c, HleFunction original) {
     }
 }
 
+int text_width(uint32_t text, uint32_t length) {
+    if (g_fonts.empty()) {
+        return 0;
+    }
+    const uint32_t font = g_fonts.front().address;
+    int widest = 0;
+    int width = 0;
+    for (uint32_t i = 0; i < length; i++) {
+        const uint16_t code = rd16(text + 2 * i);
+        const int glyph = code < 0x20 ? -1 : glyph_of(font, code);
+        width = code == '\n' ? 0 : width + (glyph < 0 ? 0 : glyph_width(font, glyph, 2));
+        widest = std::max(widest, width);
+    }
+    return widest;
+}
+
 void font_resource(Cpu& c, HleFunction original) {
     uint32_t address = c.r[4];
     original(c);
@@ -887,7 +903,7 @@ void font_resource(Cpu& c, HleFunction original) {
         font.width[i] = font.cell_width;
         if (font.glyph[i] >= 0) {
             any = true;
-            int width = drawn_width(address, font.glyph[i]);
+            int width = glyph_width(address, font.glyph[i], 1);
             if (width > 0 && width < font.cell_width) {
                 font.width[i] = width;
             }
