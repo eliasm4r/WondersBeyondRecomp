@@ -1287,7 +1287,12 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
         active = false;
     }
     bool usable = !active && scene && enabled() && !g_boot_fast && disc::seconds_since_read("/Movie/") >= 0.5;
-    bool held = usable && (input::held(0) & input::kButtonPlus) != 0;
+#ifdef WP_3DS
+    constexpr uint32_t kSkipButtons = input::kButtonPlus | input::kButtonTwo;
+#else
+    constexpr uint32_t kSkipButtons = input::kButtonPlus;
+#endif
+    bool held = usable && (input::held(0) & kSkipButtons) != 0;
     if (!held) {
         state.armed = usable;
         state.since = 0;

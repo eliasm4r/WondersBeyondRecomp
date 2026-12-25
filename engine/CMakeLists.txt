@@ -59,6 +59,7 @@ add_library(wp_engine STATIC
     src/platform/hint.cpp
     src/platform/system_stats.cpp
     src/platform/ui_text.cpp
+    src/platform/bottom_screen.cpp
     src/platform/color.cpp
     src/platform/control_names.cpp
     src/platform/options.cpp

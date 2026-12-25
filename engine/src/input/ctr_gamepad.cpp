@@ -1,6 +1,7 @@
 #include "wp/gamepad.h"
 
 #include "wp/attraction.h"
+#include "wp/bottom_screen.h"
 #include "wp/input.h"
 #include "wp/padmap.h"
 
@@ -175,6 +176,11 @@ State poll(uint32_t slot, bool sideways) {
     state.stick_x = g_left_x;
     state.stick_y = g_left_y;
     aim(state);
+    if (attraction::mode() != attraction::Mode::Aim && (g_held & KEY_TOUCH)) {
+        touchPosition touch;
+        hidTouchRead(&touch);
+        b |= bottom::touched_buttons(bottom::shown(), touch.px, touch.py);
+    }
     return state;
 }
 

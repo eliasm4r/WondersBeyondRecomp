@@ -8,6 +8,7 @@
 #include "wp/native_movie.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdio>
 #include <cstring>
 #include <unordered_map>
@@ -21,6 +22,8 @@
 #include "wp_3ds_shader_shbin.h"
 
 namespace wp::gx::render {
+
+void use_mode(bool raw);
 
 namespace {
 
@@ -49,13 +52,37 @@ bool g_failed = false;
 bool g_in_frame = false;
 C3D_RenderTarget* g_target = nullptr;
 C3D_RenderTarget* g_bottom = nullptr;
-bool g_on_bottom = false;
-bool g_bottom_drawn = false;
 constexpr uint32_t kBottomColor = 0x12305AFF;
-constexpr float kBottomCenterX = 0.67f;
-constexpr float kBottomCenterY = -0.533f;
-constexpr float kBottomScaleY = 2.6f;
-constexpr float kBottomScaleX = kBottomScaleY * 400.0f / 320.0f;
+struct ViewShape {
+    bool bottom;
+    float x;
+    float y;
+    float scale;
+    float place_x;
+    float place_y;
+    int first_row;
+    int last_row;
+};
+constexpr ViewShape kViews[kViewCount] = {
+    {false, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0, 240},     {true, 0.67f, -0.533f, 1.9f, -0.469f, -0.175f, 48, 222}, {false, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0, 176},
+    {false, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 203, 240}, {true, -0.069f, 0.136f, 0.88f, 0.0f, 0.0f, 0, 240},     {true, -0.011f, 0.0f, 1.0f, 0.0f, 0.0f, 0, 240}};
+constexpr float kBottomStretch = 400.0f / 320.0f;
+constexpr uint32_t kPictureAcross = 256;
+constexpr uint32_t kPictureAlong = 512;
+constexpr float kPausedLight = 0.6f;
+constexpr uint32_t kPictureIdleFrames = 2;
+uint32_t g_view = kTopView;
+C3D_Tex g_pictures[2]{};
+std::atomic<int> g_picture{-1};
+std::atomic<uint32_t> g_picture_frame{0};
+C3D_Tex g_frozen{};
+bool g_have_frozen = false;
+std::atomic<bool> g_freeze{false};
+uint32_t g_views_drawn = 0;
+uint32_t g_views_before = 0;
+
+void make_pictures();
+
 DVLB_s* g_shader_binary = nullptr;
 shaderProgram_s g_program;
 Vertex* g_vertices = nullptr;
@@ -656,6 +683,16 @@ void flush_vertices() {
     }
 }
 
+void use_view() {
+    const ViewShape& view = kViews[g_view];
+    C3D_FrameDrawOn(view.bottom ? g_bottom : g_target);
+    if (view.first_row > 0 || view.last_row < 240) {
+        C3D_SetScissor(GPU_SCISSOR_NORMAL, static_cast<u32>(240 - view.last_row), 0, static_cast<u32>(240 - view.first_row), view.bottom ? 320 : 400);
+    } else {
+        C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    }
+}
+
 void restart_frame() {
     flush_pending();
     flush_vertices();
@@ -665,7 +702,7 @@ void restart_frame() {
     C3D_RenderTargetSetOutput(g_target, GFX_TOP, GFX_LEFT, kDisplayTransfer);
     C3D_RenderTargetSetOutput(g_bottom, GFX_BOTTOM, GFX_LEFT, kDisplayTransfer);
     C3D_FrameBegin(0);
-    C3D_FrameDrawOn(g_on_bottom ? g_bottom : g_target);
+    use_view();
     g_used = 0;
     g_flushed = 0;
     reset_raw();
@@ -984,6 +1021,7 @@ bool ready() {
     BufInfo_Init(&g_raw_buffers);
     BufInfo_Add(&g_raw_buffers, g_raw, sizeof(RawVertex), 5, 0x43210);
     C3D_CullFace(GPU_CULL_NONE);
+    make_pictures();
     log::write("video", "3DS renderer ready, %lu KB of linear memory left", static_cast<unsigned long>(linearSpaceFree() >> 10));
     g_ready = true;
     return true;
@@ -1057,6 +1095,93 @@ void apply_state() {
     }
 }
 
+bool make_picture(C3D_Tex& texture) {
+    if (!init_texture(&texture, kPictureAcross, kPictureAlong, GPU_RGB565, false)) {
+        texture.data = nullptr;
+        return false;
+    }
+    C3D_TexSetFilter(&texture, GPU_LINEAR, GPU_LINEAR);
+    C3D_TexSetWrap(&texture, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    return true;
+}
+
+uint32_t picture_texel(uint32_t x, uint32_t y) {
+    const uint32_t row = kPictureAlong - 1 - x;
+    return ((row / 8) * (kPictureAcross / 8) + y / 8) * 64 + morton(y & 7, row & 7);
+}
+
+void make_pictures() {
+    for (C3D_Tex& texture : g_pictures) {
+        make_picture(texture);
+    }
+}
+
+void freeze_top(const uint8_t* shown) {
+    if (!g_frozen.data && !make_picture(g_frozen)) {
+        return;
+    }
+    uint16_t* out = static_cast<uint16_t*>(g_frozen.data);
+    for (uint32_t x = 0; x < 400; x++) {
+        for (uint32_t y = 0; y < 240; y++) {
+            const uint8_t* c = shown + (x * 240 + 239 - y) * 3;
+            out[picture_texel(x, y)] = static_cast<uint16_t>((c[2] >> 3) << 11 | (c[1] >> 2) << 5 | c[0] >> 3);
+        }
+    }
+    GSPGPU_FlushDataCache(g_frozen.data, g_frozen.size);
+    g_have_frozen = true;
+}
+
+void draw_picture(C3D_Tex& texture, C3D_RenderTarget* target, float width, float light) {
+    if (!texture.data) {
+        return;
+    }
+    use_mode(false);
+    C3D_FrameDrawOn(target);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    for (int i = 0; i < 6; i++) {
+        C3D_TexEnv* env = C3D_GetTexEnv(i);
+        C3D_TexEnvInit(env);
+        if (i == 0) {
+            C3D_TexEnvSrc(env, C3D_Both, GPU_TEXTURE0, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Both, GPU_MODULATE);
+        }
+    }
+    C3D_TexEnvBufUpdate(C3D_Both, 0);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    C3D_TexBind(0, &texture);
+    g_bound[0] = nullptr;
+    const float down = 240.0f / kPictureAcross;
+    const float along = width / kPictureAlong;
+    const float corners[6][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+    Vertex* out = g_vertices + g_used;
+    for (int i = 0; i < 6; i++) {
+        const float x = corners[i][0];
+        const float y = corners[i][1];
+        out[i] = {{x * 2.0f - 1.0f, 1.0f - y * 2.0f, 0.5f, 1.0f}, {light, light, light, 1.0f}, {{y * down, x * along}, {0.0f, 0.0f}, {0.0f, 0.0f}}};
+    }
+    C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(g_used), 6);
+    g_used += 6;
+    g_env_key = ~0ull;
+    g_blend_word = ~0u;
+    g_state_word = ~0u;
+}
+
+void draw_pictures() {
+    g_views_before = g_views_drawn;
+    g_views_drawn = 0;
+    const int picture = g_picture;
+    if (picture >= 0) {
+        draw_picture(g_pictures[picture], g_bottom, 320.0f, 1.0f);
+    }
+    const bool menu = (g_views_before & 1u << kMenuView) != 0;
+    const bool pad = (g_views_before & 1u << kPadView) != 0;
+    if (g_have_frozen && (menu || pad)) {
+        draw_picture(g_frozen, g_target, 400.0f, pad ? kPausedLight : 1.0f);
+    }
+}
+
 bool begin_frame() {
     if (!ready()) {
         return false;
@@ -1068,10 +1193,8 @@ bool begin_frame() {
             g_flush_textures = false;
         }
         C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
-        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, g_bottom_drawn ? kBottomColor : 0x000000FF, 0);
-        g_bottom_drawn = g_on_bottom;
+        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, kBottomColor, 0);
         C3D_FrameDrawOn(g_bottom);
-        C3D_FrameDrawOn(g_on_bottom ? g_bottom : g_target);
         g_used = 0;
         reset_raw();
         g_queued = 0;
@@ -1082,6 +1205,8 @@ bool begin_frame() {
         g_view_height = g_next_view_height;
         g_frame++;
         g_in_frame = true;
+        draw_pictures();
+        use_view();
     }
     return true;
 }
@@ -1155,16 +1280,58 @@ Canvas shared_canvas() {
 
 void set_canvas_kind(int) {}
 
-void draw_on_bottom(bool bottom) {
-    if (bottom == g_on_bottom) {
+void set_view(uint32_t view) {
+    if (view == g_view || view >= kViewCount) {
         return;
     }
-    g_on_bottom = bottom;
+    g_view = view;
+    g_views_drawn |= 1u << view;
     if (g_in_frame) {
         flush_pending();
-        C3D_FrameDrawOn(bottom ? g_bottom : g_target);
-        g_bottom_drawn |= bottom;
+        use_view();
     }
+}
+
+void freeze_top_picture() {
+    g_freeze = true;
+}
+
+bool set_bottom_picture(const uint16_t* pixels) {
+    if (!g_ready) {
+        return false;
+    }
+    if (!pixels) {
+        g_picture = -1;
+        return true;
+    }
+    const int next = g_picture == 0 ? 1 : 0;
+    if (!g_pictures[next].data || g_frame - g_picture_frame < kPictureIdleFrames) {
+        return false;
+    }
+    uint16_t* out = static_cast<uint16_t*>(g_pictures[next].data);
+    for (uint32_t y = 0; y < 240; y++) {
+        for (uint32_t x = 0; x < 320; x++) {
+            out[picture_texel(x, y)] = pixels[y * 320 + x];
+        }
+    }
+    GSPGPU_FlushDataCache(g_pictures[next].data, g_pictures[next].size);
+    g_picture_frame = g_frame;
+    g_picture = next;
+    return true;
+}
+
+bool top_colors(uint16_t& fill, uint16_t& band) {
+    const uint8_t* shown = g_ready ? gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr) : nullptr;
+    if (!shown) {
+        return false;
+    }
+    auto color = [&](uint32_t x, uint32_t y) {
+        const uint8_t* c = shown + (x * 240 + 239 - y) * 3;
+        return static_cast<uint16_t>((c[2] >> 3) << 11 | (c[1] >> 2) << 5 | c[0] >> 3);
+    };
+    fill = color(6, 120);
+    band = color(6, 236);
+    return true;
 }
 
 bool canvas_copy(uint32_t) {
@@ -1327,9 +1494,10 @@ void raw_uniforms(const RawDraw& draw, float uniforms[kRawUniforms][4]) {
         uniforms[1][k] = draw.rows[1][k] * y_scale + draw.rows[3][k] * y_shift;
         uniforms[2][k] = draw.rows[2][k];
         uniforms[3][k] = draw.rows[3][k];
-        if (g_on_bottom) {
-            uniforms[0][k] = (uniforms[0][k] - kBottomCenterX * uniforms[3][k]) * kBottomScaleX;
-            uniforms[1][k] = (uniforms[1][k] - kBottomCenterY * uniforms[3][k]) * kBottomScaleY;
+        if (kViews[g_view].bottom) {
+            const ViewShape& view = kViews[g_view];
+            uniforms[0][k] = (uniforms[0][k] - view.x * uniforms[3][k]) * view.scale * kBottomStretch + view.place_x * uniforms[3][k];
+            uniforms[1][k] = (uniforms[1][k] - view.y * uniforms[3][k]) * view.scale + view.place_y * uniforms[3][k];
         }
     }
     for (int u = 0; u < 3; u++) {
@@ -1564,9 +1732,10 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
         out[i] = {{in.x, in.y * y_scale + in.w * y_shift, in.z, in.w},
                   {in.color[channel][0], in.color[channel][1], in.color[channel][2], in.color[channel][3]},
                   {{in.uv[c0][0] / q0, in.uv[c0][1] / q0}, {in.uv[c1][0] / q1, in.uv[c1][1] / q1}, {in.uv[c2][0] / q2, in.uv[c2][1] / q2}}};
-        if (g_on_bottom) {
-            out[i].position[0] = (out[i].position[0] - kBottomCenterX * in.w) * kBottomScaleX;
-            out[i].position[1] = (out[i].position[1] - kBottomCenterY * in.w) * kBottomScaleY;
+        if (kViews[g_view].bottom) {
+            const ViewShape& view = kViews[g_view];
+            out[i].position[0] = (out[i].position[0] - view.x * in.w) * view.scale * kBottomStretch + view.place_x * in.w;
+            out[i].position[1] = (out[i].position[1] - view.y * in.w) * view.scale + view.place_y * in.w;
         }
         for (int u = 0; u < 3; u++) {
             if (const CopyTexture* copy = copies[u]) {
@@ -1632,6 +1801,10 @@ void copy_to_framebuffer(int, int y, int, int height, bool, const CopyFilter&) {
         }
         C3D_FrameEnd(0);
         g_in_frame = false;
+        if (g_freeze.exchange(false)) {
+            gspWaitForPPF();
+            freeze_top(gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr));
+        }
         if (shown) {
             gspWaitForPPF();
             write_picture("sdmc:/pokepark2/shot_bottom.bmp", shown_below, 320);

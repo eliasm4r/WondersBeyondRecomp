@@ -17,6 +17,7 @@ void mark_frame();
 bool frames_finished();
 #endif
 void mark_right_anchor(bool on);
+void mark_view(uint32_t view);
 void process();
 void profile_current_thread(const char* path);
 bool take_finish_interrupt();

@@ -3069,9 +3069,9 @@ void load_bp(uint32_t word) {
 void load_cp(uint8_t reg, uint32_t value) {
     flush_run();
     if (reg == kCpRightAnchor) {
-        g_right_anchor = value != 0;
+        g_right_anchor = value == 1;
 #ifdef __3DS__
-        render::draw_on_bottom(g_right_anchor);
+        render::set_view(value);
 #endif
         return;
     }
@@ -3456,10 +3456,14 @@ bool linked_mode() {
     return cp_base != 0 && pi_base == cp_base;
 }
 
-void mark_right_anchor(bool on) {
+void mark_view(uint32_t view) {
     push(kCommandLoadCp, 1);
     push(kCpRightAnchor, 1);
-    push(on ? 1 : 0, 4);
+    push(view, 4);
+}
+
+void mark_right_anchor(bool on) {
+    mark_view(on ? 1 : 0);
 }
 
 #ifdef __3DS__

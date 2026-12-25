@@ -19,10 +19,15 @@
 #include <vector>
 
 #include "wp/attraction.h"
+#include "wp/bottom_screen.h"
 #include "wp/canvas.h"
+#include "wp/disc.h"
 #include "wp/gx.h"
+#include "wp/gx_render.h"
+#include "wp/input.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/settings.h"
 
 namespace wp::game {
 
@@ -72,6 +77,9 @@ uint64_t g_hud_step = 0;
 uint64_t g_map_step = 0;
 uint64_t g_choice_step = 0;
 uint64_t g_frame_step = 0;
+#ifdef __3DS__
+uint64_t g_title_step = 0;
+#endif
 std::chrono::steady_clock::time_point g_hud_drawn{};
 bool g_skipping = false;
 bool g_skipping_framed = false;
@@ -119,6 +127,138 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
     original(c);
 }
 
+#ifdef __3DS__
+namespace {
+
+constexpr uint32_t kMenuLayoutReturn = 0x80143b1c;
+
+void draw_layout_in(Cpu& c, HleFunction original, uint32_t view) {
+    constexpr uint32_t kShown = 0x2C;
+    const Cpu before = c;
+    const uint8_t shown = rd8(before.r[3] + kShown);
+    wr8(before.r[3] + kShown, 1);
+    gx::mark_view(view);
+    original(c);
+    gx::mark_view(gx::render::kTopView);
+    wr8(before.r[3] + kShown, shown);
+    c = before;
+}
+
+bool pressed(uint32_t buttons, bool& before) {
+    const bool now = (input::held(0) & buttons) != 0;
+    const bool started = now && !before;
+    before = now;
+    return started;
+}
+
+void draw_menu_layout(Cpu& c, HleFunction original) {
+    constexpr auto kFreezeAgain = std::chrono::milliseconds(700);
+    static bool confirm = false;
+    static std::chrono::steady_clock::time_point frozen{};
+    const uint32_t name = c.r[3] + 0x0C;
+    if (rd8(c.r[3] + 0x2C) == 0) {
+        original(c);
+    } else if (guest_text_is(name, "MnStStartTitle") || guest_text_is(name, "MnStStartTitle_EU")) {
+        g_title_step = g_hud_step;
+        draw_layout_in(c, original, gx::render::kTitleView);
+        draw_layout_in(c, original, gx::render::kNoticeView);
+        const auto now = std::chrono::steady_clock::now();
+        if (pressed(input::kButtonTwo | input::kButtonA, confirm) && now - frozen > kFreezeAgain) {
+            frozen = now;
+            gx::render::freeze_top_picture();
+        }
+    } else {
+        draw_layout_in(c, original, gx::render::kMenuView);
+    }
+}
+
+bool guest_text_starts(uint32_t address, const char* text) {
+    for (size_t i = 0; text[i]; i++) {
+        if (rd8(address + static_cast<uint32_t>(i)) != static_cast<uint8_t>(text[i])) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool draw_pad_layout(Cpu& c, HleFunction original) {
+    constexpr auto kPadGone = std::chrono::milliseconds(150);
+    static std::chrono::steady_clock::time_point drawn{};
+    const uint32_t name = c.r[3] + 0x0C;
+    if (g_scene != kScenePark || rd8(c.r[3] + 0x2C) == 0) {
+        return false;
+    }
+    const auto now = std::chrono::steady_clock::now();
+    if (guest_text_starts(name, "MnPs")) {
+        drawn = now;
+    } else if (now - drawn > kPadGone || !guest_text_is(name, "MnFdKeyGuide")) {
+        return false;
+    }
+    draw_layout_in(c, original, gx::render::kPadView);
+    return true;
+}
+
+int friend_count(uint32_t save) {
+    constexpr uint32_t kFriendship = 0x28;
+    constexpr uint32_t kStride = 8;
+    constexpr int kSlots = 260;
+    constexpr int kFriendPoints = 20;
+    int friends = 0;
+    for (int i = 0; i < kSlots; i++) {
+        friends += rd16(save + kFriendship + i * kStride) >= kFriendPoints;
+    }
+    return friends;
+}
+
+void show_bottom(Cpu& c, bool scene, bool loading) {
+    constexpr uint32_t kSaveBerries = 0x1474;
+    constexpr uint32_t kSaveZone = 0x14a6;
+    constexpr uint64_t kCountSteps = 30;
+    constexpr uint64_t kShownSteps = 4;
+    constexpr auto kRunnerTime = std::chrono::milliseconds(100);
+    static const settings::LiveFlag skipping("game.skip_movies", "WP_SKIP_MOVIES");
+    static std::string language;
+    static bool pad = false;
+    static int friends = 0;
+    const std::string spoken = disc::game_language();
+    if (!spoken.empty() && spoken != language) {
+        language = spoken;
+        const std::string path = "game/screens/" + language + ".pak";
+        log::write("video", "bottom screen pictures %s: %s", path.c_str(), bottom::open(path.c_str()) ? "read" : "missing");
+    }
+    bottom::State state;
+    if (g_scene == kSceneTitle) {
+        state.screen = g_title_step != 0 && g_hud_step - g_title_step <= kShownSteps ? bottom::Screen::Title : bottom::Screen::Night;
+    } else if (g_scene != kScenePark) {
+        state.screen = bottom::Screen::Dusk;
+    } else if (loading) {
+        state.screen = bottom::Screen::Loading;
+        if (!gx::render::top_colors(state.fill, state.band)) {
+            return;
+        }
+    } else if (scene) {
+        state.screen = bottom::Screen::Dusk;
+        state.skip = skipping();
+        state.step = static_cast<int>(std::chrono::steady_clock::now().time_since_epoch() / kRunnerTime % (11 * 12));
+    } else if (const uint32_t save = save_data(c)) {
+        state.screen = bottom::Screen::Book;
+        state.zone = rd16(save + kSaveZone);
+        state.chapter = rd16(save);
+        state.berries = static_cast<int>(rd32(save + kSaveBerries));
+        if (g_hud_step % kCountSteps == 0 || friends == 0) {
+            friends = friend_count(save);
+        }
+        state.friends = friends;
+        if (pressed(input::kButtonPlus, pad)) {
+            gx::render::freeze_top_picture();
+        }
+    }
+    bottom::show(state);
+}
+
+}
+#endif
+
 void layout_draw(Cpu& c, HleFunction original) {
     constexpr uint32_t kHudLayoutReturn = 0x80143248;
     constexpr uint32_t kLayoutName = 0x0C;
@@ -138,6 +278,15 @@ void layout_draw(Cpu& c, HleFunction original) {
             g_choice_step = g_hud_step;
         }
     }
+#ifdef __3DS__
+    if (g_scene == kSceneTitle && c.lr == kMenuLayoutReturn) {
+        draw_menu_layout(c, original);
+        return;
+    }
+    if (draw_pad_layout(c, original) || (bottom::shown() == bottom::Screen::Loading && guest_text_is(c.r[3] + kLayoutName, "MnFdLoading"))) {
+        return;
+    }
+#endif
     if (minimap) {
         gx::mark_right_anchor(true);
     }
@@ -172,6 +321,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     bool scene = park && !loading && !choice_shown && (framed || g_hud_step - g_map_step > kSceneHiddenSteps);
     bool over = !park || loading || choice_shown || (g_skipping_framed ? frame_gone : map_shown);
     g_skipping = skip_scene(c, scene, over, g_scene == kSceneTitle);
+#ifdef __3DS__
+    show_bottom(c, scene || g_skipping, loading);
+#endif
     modifiers_frame(c, park);
     achievements_frame(c, park, g_scene == kSceneTitle);
     if (attraction::mode() == attraction::Mode::Shake) {

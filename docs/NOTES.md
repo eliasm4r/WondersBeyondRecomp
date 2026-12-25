@@ -1925,3 +1925,11 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 - Cake Contraption: the stylus is the pointer (a touch also shoots a twelfth of a second later, once the pointer has moved), and the circle pad or the d-pad moves it too.
 - Jumping to a zone from code needs the zone in the save as well (0x14a6), not only in the arguments of `FieldDataLoad`: without it the scene builds the actors of the old zone and calls a null virtual function at 800158ec.
 - Queued commands are limited to 4 MB, and each buffer reserves the size of the previous one, not its capacity: hundreds of small messages with 40 KB buffers filled the heap.
+
+## 3DS bottom screen
+
+- `tools/screens_3ds.py game/extracted/files <sd>/pokepark2/game/screens` makes one pack per language (about 2.9 MB) from the player's own disc: the title scene, the night sky, the notebook, the dusk scene, one patch per zone name and per story goal, digits and the running silhouettes. Nothing taken from the game is kept in the repository.
+- `engine/src/platform/bottom_screen.cpp` composes a 320x240 picture from a small state, only when that state changes, and does not depend on the console: `tests/engine/bottom_screen_tests.cpp` runs it on a PC. The renderer copies the picture into one of two textures and draws it before the layouts sent to the bottom screen.
+- `kViews` in `ctr_render.cpp` says where a marked layout goes: the map on the left page, the title without its prompt on the top screen (two bands of rows), the menu and the pad on the bottom screen. While the menu or the pad is open, the top screen shows the picture kept when the button was pressed.
+- The current goal is the `GU_nnnn` text of `Guide.msbt` with the largest number not above the chapter (first halfword of the save). Berries are at 0x1474 and the zone at 0x14a6. Friends are the friendship values of 20 or more (0x28, eight bytes apart): this gives the pad's own number on the one save it was compared with, the writer of that number was not found.
+- Without its pack a language keeps the plain bottom screen.
