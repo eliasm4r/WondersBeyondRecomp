@@ -3,6 +3,10 @@
 The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro`. Names, versions and tags are explained in
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
+`pokeparks1-0.1-prerelease.nro` (25 December 2026) is the first Switch 1 build since `final2` and has everything shared that was added for
+`play3` to `play10`, among it faster loading. It **has not run on a console yet**. Build it like the one under "Switch 1 straight-line
+shaders", with `-DWP_CODE_OPT=-O2`, in `/home/opencode/wonders-beyond-SW-switch1-build`.
+
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
 
