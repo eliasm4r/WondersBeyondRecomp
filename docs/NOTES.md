@@ -1190,7 +1190,20 @@ the pause menu and the crash in the texture-object init `f_80070fc0`.
   4 times faster did not help (the script does not wait on sounds). A real skip would need the event script
   interpreter (vtable 0x80439628) to finish its waits at once.
 
+## Lost graphics device (Direct3D 11)
+
+- When the driver hangs or is reset, every Direct3D object is dead and `GetDeviceRemovedReason` fails. `recover_device`,
+  called once per picture from `copy_to_framebuffer`, then drops the recorded frame, releases every object, creates a new
+  device (20 tries, 250 ms apart, while the driver restarts) and requeues every specialised shader.
+- Kept models come back by themselves: `reset_kept` changes the generation, so `draw_kept` refuses the old ones.
+  EFB copies that lived only on the graphics card are lost until the game draws them again.
+- `WP_D3D_LOSE=300` runs the same path every 300 pictures on a healthy card. It cannot imitate the failed calls between the
+  real loss and the next picture.
+
 ## Button icons
+
+- `Coverage::text` draws at 4 times the size, measures the ink and moves its middle to the middle of the box: the line height
+  of the font put capitals up to 1.5 pixels too high on a 30-pixel key.
 
 - `game/prompts.cpp`, `game.button_icons` (Game tab, live, on by default). Idea from the rival PP2 recomp
   (`hle_prompts.c`); its icons are Icons8 pictures, so ours are drawn by code (distance fields: rings, keycaps,
