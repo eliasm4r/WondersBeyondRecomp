@@ -1,7 +1,8 @@
 # Switch 2 build
 
-`build/dist/WondersBeyondRecomp-Switch2-play10.nro` carries everything the Switch 1 port gained over to the Switch 2
-and draws with Vulkan at 1080p. The first hardware test is below; `play7` ran for about 12 minutes handheld and docked without a fault; `play8` ran for 109 s docked, slow at first (see there); `play9` ran for 16 minutes docked and handheld without a fault; `play10` **has not run on the console yet**. Everything below marked "expected" comes from
+**PokéPark Switch 2**, version 0.1-prerelease: `build/dist/pokeparks2-0.1-prerelease.nro`. It is `play10` with a new name, icon and version
+number (see [Versions](#versions)). It carries everything the Switch 1 port gained over to the Switch 2
+and draws with Vulkan at 1080p. The first hardware test is below; `play7` ran for about 12 minutes handheld and docked without a fault; `play8` ran for 109 s docked, slow at first (see there); `play9` ran for 16 minutes docked and handheld without a fault; `play10` works according to the user, without a log. Everything below marked "expected" comes from
 the code and from other ports' notes, not from a measurement.
 
 `play1` showed no frame rate counter on the console: its font was looked for among the system's fonts, and the console has
@@ -13,7 +14,7 @@ Copy the whole `switch/WBrecomp` folder of the Switch 1 card, with the saves in 
 
 ```text
 switch/WBrecomp/
-  WondersBeyondRecomp-Switch2-play10.nro
+  pokeparks2-0.1-prerelease.nro
   game/extracted/...
   (settings, virtual NAND and logs from the Switch 1, if there are any)
 ```
@@ -54,17 +55,29 @@ Build on the Linux filesystem, not the VirtualBox shared folder:
 ```sh
 export DEVKITPRO=/opt/devkitpro
 export DEVKITA64="$DEVKITPRO/devkitA64"
-cmake -S . -B /home/opencode/WBrecomp-switch2-build -G Ninja \
+cmake -S . -B /home/opencode/wonders-beyond-SW-switch2-build -G Ninja \
   -DCMAKE_TOOLCHAIN_FILE="$DEVKITPRO/libounce/cmake/Switch2.cmake" \
   -DCMAKE_BUILD_TYPE=Release \
   -DCMAKE_CXX_FLAGS_RELEASE="-O2 -DNDEBUG -g0" -DWP_CODE_OPT=-O2 \
   -DWP_SWITCH_DIAGNOSTICS=ON \
   -DWP_GLSLC=/home/opencode/WBrecomp-android-toolchain/android-ndk-r30/shader-tools/linux-x86_64/glslc
-cmake --build /home/opencode/WBrecomp-switch2-build --target pokepark2_nro --parallel 5
+cmake --build /home/opencode/wonders-beyond-SW-switch2-build --target pokepark2_nro --parallel 5
 ```
 
-Set `TMPDIR` to a folder on the main disk if `/tmp` is small. The output is `WondersBeyondRecomp.nro` in the build folder; the copy
+Set `TMPDIR` to a folder on the main disk if `/tmp` is small. The output is `pokeparks2-<version>.nro` in the build folder; the copy
 in `build/dist` is made by hand.
+
+## Versions
+
+The title, file name and version of both consoles are set in the main `CMakeLists.txt` (`WP_SWITCH_TITLE`, `WP_SWITCH_FILE`, `WP_VERSION`);
+the icon is `switch/icon.jpg`, made from `newicon.png` (256x256, baseline JPEG).
+
+- Every build that is handed out gets the next number: 0.1-prerelease, 0.2-prerelease, ... 0.9, 0.10. No 1.0 and no dropping of
+  "prerelease" unless the user asks. Each console counts for itself.
+- Each one is tagged in Git: `switch-2-v0.1-prerelease`, `switch-1-v0.1-prerelease`.
+- The first line of `pokepark2.log` names the version. The options menu shows it too (Advanced).
+- Based on WondersBeyondRecomp 0.8.1-alpha. Builds up to `play10` carried that number.
+- The folder on the SD card is still `switch/WBrecomp`.
 
 ## Port notes
 

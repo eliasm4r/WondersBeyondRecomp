@@ -92,8 +92,9 @@ if(TARGET SDL3::SDL3)
 endif()
 if(WP_SWITCH)
     nx_generate_nacp(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/pokepark2.nacp"
-        NAME "Wonders Beyond Recomp" AUTHOR "WondersBeyondRecomp" VERSION "${WP_VERSION}")
-    nx_create_nro(pokepark2 OUTPUT "${CMAKE_BINARY_DIR}/WondersBeyondRecomp.nro"
+        NAME "${WP_SWITCH_TITLE}" AUTHOR "WondersBeyondRecomp" VERSION "${WP_VERSION}")
+    nx_create_nro(pokepark2 OUTPUT "${CMAKE_BINARY_DIR}/${WP_SWITCH_FILE}-${WP_VERSION}.nro"
+        ICON "${CMAKE_SOURCE_DIR}/switch/icon.jpg"
         NACP "${CMAKE_CURRENT_BINARY_DIR}/pokepark2.nacp")
 endif()
 

@@ -500,7 +500,7 @@ int main(int argc, char** argv) {
     WP_SWITCH_MARK("default log configured");
     if (const char* log_path = std::getenv("WP_LOG_FILE")) {
         WP_SWITCH_MARK("engine log: first write, path=%s", log_path);
-        wp::log::write("boot", "log started");
+        wp::log::write("boot", "log started, version %s", wp::update::version());
         WP_SWITCH_MARK("engine log: first write completed; redirecting stderr");
         std::freopen(log_path, "a", stderr);
         WP_SWITCH_MARK("engine log: stderr redirect attempted");

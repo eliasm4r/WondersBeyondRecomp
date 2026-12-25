@@ -1,5 +1,8 @@
 # Switch port diagnostics
 
+The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro`. Names, versions and tags are explained in
+[`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
+
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
 
