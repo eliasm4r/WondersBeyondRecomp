@@ -8,6 +8,7 @@
 #include "wp/cpu.h"
 #include "wp/gx.h"
 #include "wp/hle.h"
+#include "wp/hle_audio.h"
 #include "wp/locals.h"
 
 namespace wp::native {
@@ -248,14 +249,12 @@ void normal_matrix34(Cpu& c, HleFunction) {
     c.r[3] = inverted;
 }
 
-void reverb(Cpu& c, HleFunction original) {
+namespace {
+
+void run_reverb(const uint32_t* values) {
     constexpr int kSamples = 96;
-    const uint32_t state = c.r[4];
-    if (local::rd32(state + 0x10C) || local::rd32(state + 0x138) || local::rd32(state + 0x13C)) {
-        original(c);
-        return;
-    }
-    const uint32_t constants = c.r[2];
+    const uint32_t state = values[3];
+    const uint32_t constants = values[4];
     const float tap_gain[3] = {load(state + 0x20), load(state + 0x24), load(state + 0x28)};
     const float comb_gain[3] = {load(state + 0x8C), load(state + 0x90), load(state + 0x94)};
     const float pass_gain = load(state + 0xF8);
@@ -269,7 +268,7 @@ void reverb(Cpu& c, HleFunction original) {
     int32_t* channel[3];
     float out[3][kSamples];
     for (uint32_t side = 0; side < 3; side++) {
-        channel[side] = reinterpret_cast<int32_t*>(host(local::rd32(c.r[3] + side * 4)));
+        channel[side] = reinterpret_cast<int32_t*>(host(values[side]));
         const uint32_t line = local::rd32(state + side * 4);
         Delay taps[3] = {{line, state + 0x0C, state + 0x18}, {line, state + 0x10, state + 0x18}, {line, state + 0x14, state + 0x18}};
         Delay before_combs;
@@ -335,6 +334,29 @@ void reverb(Cpu& c, HleFunction original) {
             channel[side][i] = static_cast<int32_t>(__builtin_bswap32(static_cast<uint32_t>(static_cast<int32_t>(mixed[side] * level))));
         }
     }
+}
+
+}
+
+void reverb(Cpu& c, HleFunction original) {
+    const uint32_t state = c.r[4];
+    if (local::rd32(state + 0x10C) || local::rd32(state + 0x138) || local::rd32(state + 0x13C)) {
+        original(c);
+        return;
+    }
+    const uint32_t values[5] = {local::rd32(c.r[3]), local::rd32(c.r[3] + 4), local::rd32(c.r[3] + 8), state, c.r[2]};
+#ifdef __3DS__
+    hle_audio::run_beside(run_reverb, values);
+#else
+    run_reverb(values);
+#endif
+}
+
+void reverb_change(Cpu& c, HleFunction original) {
+#ifdef __3DS__
+    hle_audio::finish_beside();
+#endif
+    original(c);
 }
 
 void load_channels(Cpu& c, HleFunction) {

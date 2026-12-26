@@ -24,5 +24,9 @@ void start_dma();
 void stop_dma();
 void set_aux(int bus, bool output, uint32_t address, uint32_t small_data);
 void run_due_frames(Cpu& c);
+#ifdef __3DS__
+void run_beside(void (*run)(const uint32_t*), const uint32_t values[5]);
+void finish_beside();
+#endif
 
 }

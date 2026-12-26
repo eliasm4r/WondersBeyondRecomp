@@ -16,3 +16,7 @@ address,name
 0x800315e0,build_views
 0x802a6c30,draw_done
 0x8000f1e0,timer_period
+0x802b9270,reverb_change
+0x802b9300,reverb_change
+0x802b94a0,reverb_change
+0x802b9570,reverb_change

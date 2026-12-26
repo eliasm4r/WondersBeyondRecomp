@@ -329,11 +329,19 @@ void run_due_frames(Cpu& c) {
     }
     for (int frames = 0; frames < 4 && now >= g_next_frame && g_running; frames++) {
         g_next_frame += period;
+#ifdef __3DS__
+        finish_beside();
+#else
         mix_frame();
+#endif
         run_interrupt_callback(c, g_layout.resume_callback);
         if (g_dma_callback) {
             run_interrupt_callback(c, g_dma_callback);
         }
+#ifdef __3DS__
+        constexpr uint32_t kNothing[5] = {};
+        run_beside([](const uint32_t*) { mix_frame(); }, kNothing);
+#endif
     }
 }
 
