@@ -19,6 +19,7 @@
 
 #include "wp/fast_clock.h"
 #include "../../game/achievement_rules.h"
+#include "../../game/control_texts.h"
 #include "wp/fiber.h"
 #include "wp/touch.h"
 #include "wp/attraction.h"
@@ -630,6 +631,55 @@ void test_presence_session() {
     std::vector<uint8_t> message;
     int opcode = 0;
     CHECK(wp::relay::unframe(huge, message, opcode) && opcode == 8);
+}
+
+std::vector<uint8_t> message_file(const std::vector<std::u16string>& texts) {
+    std::vector<uint8_t> block;
+    auto add = [&block](uint32_t value, int bytes) {
+        for (int shift = 8 * (bytes - 1); shift >= 0; shift -= 8) {
+            block.push_back(static_cast<uint8_t>(value >> shift));
+        }
+    };
+    add(static_cast<uint32_t>(texts.size()), 4);
+    uint32_t start = 4 + 4 * static_cast<uint32_t>(texts.size());
+    for (const std::u16string& text : texts) {
+        add(start, 4);
+        start += 2 * static_cast<uint32_t>(text.size() + 1);
+    }
+    for (const std::u16string& text : texts) {
+        for (const char16_t unit : text) {
+            add(unit, 2);
+        }
+        add(0, 2);
+    }
+    std::vector<uint8_t> file(48, 0);
+    std::memcpy(file.data(), "MsgStdBn", 8);
+    std::memcpy(file.data() + 32, "TXT2", 4);
+    file[38] = static_cast<uint8_t>(block.size() >> 8);
+    file[39] = static_cast<uint8_t>(block.size());
+    file.insert(file.end(), block.begin(), block.end());
+    return file;
+}
+
+void test_control_texts() {
+    const std::u16string page{0x0e, 0, 4, 0};
+    const std::u16string shake{0x0e, 2, 3, 0};
+    const std::u16string two{0x0e, 2, 7, 0};
+    const std::vector<std::u16string> before = {u"Hold " + two + u" to go.\nShake the\nWii Remote to jump." + page + u"Wii Menu\nhere.", u"Nothing to change\nhere."};
+    std::vector<std::u16string> after = {u"Hold " + two + u" to go.\nPress " + shake + u" to jump." + page + u"Wii Menu\nhere.", before[1]};
+    std::vector<uint8_t> file = message_file(before);
+    CHECK(wp::game::correct_control_texts(file.data(), file.size()) == 1);
+    after[0].resize(before[0].size(), u'\0');
+    const std::vector<uint8_t> expected = message_file(after);
+    CHECK(std::equal(file.begin(), file.begin() + 60 + 2 * 45, expected.begin()));
+    CHECK(wp::game::correct_control_texts(file.data(), file.size()) == 0);
+    for (size_t cut = 0; cut < file.size(); cut++) {
+        std::vector<uint8_t> shorter(message_file(before));
+        shorter.resize(cut);
+        CHECK(wp::game::correct_control_texts(shorter.data(), shorter.size()) == 0);
+    }
+    std::vector<uint8_t> torn = message_file({u"Shake the Wii Remote" + std::u16string{0x0e, 2, 3, 0x7fff}});
+    CHECK(wp::game::correct_control_texts(torn.data(), torn.size()) == 0);
 }
 
 void test_achievement_rules() {
@@ -3712,6 +3762,7 @@ int main() {
     test_hollywood_registers();
     test_linked_fifo_registers();
     test_draw_tokens();
+    test_control_texts();
     test_wiimote_speaker_decoder();
     test_touch();
     std::free(wp::g_memory);

@@ -1,5 +1,7 @@
 #include "prompts.h"
 
+#include "control_texts.h"
+
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -34,13 +36,13 @@ constexpr int kMaxCell = 64 * 64;
 constexpr int kFormatI4 = 0;
 constexpr int kLevels = 15;
 
-enum Button { kMove, kA, kB, kHome, kPlus, kMinus, kOne, kTwo };
+enum Button { kMove, kA, kB, kShake, kPlus, kMinus, kOne, kTwo };
 
-constexpr keymap::Action kKeyActions[kButtons] = {keymap::Action::Up,   keymap::Action::A,     keymap::Action::B,   keymap::Action::Home,
+constexpr keymap::Action kKeyActions[kButtons] = {keymap::Action::Up,   keymap::Action::A,     keymap::Action::B,   keymap::Action::Shake,
                                                   keymap::Action::Plus, keymap::Action::Minus, keymap::Action::One, keymap::Action::Two};
-constexpr int kPadActions[kButtons] = {-1, 0, 1, 6, 4, 5, 2, 3};
+constexpr int kPadActions[kButtons] = {-1, 0, 1, 7, 4, 5, 2, 3};
 
-enum class Look { Original, Key, Arrow, Space, Mouse, Face, Shape, Pill, Stick, KeyCluster, Arrows, Menu, View, House };
+enum class Look { Original, Key, Arrow, Space, Mouse, Face, Shape, Pill, Stick, KeyCluster, Arrows, Menu, View, House, Shake };
 
 struct Prompt {
     Look look = Look::Original;
@@ -361,6 +363,11 @@ void draw_prompt(Coverage& target, const Prompt& prompt) {
         target.line(mid - s * 0.22f, mid - s * 0.01f, mid, mid - s * 0.22f, stroke);
         target.line(mid, mid - s * 0.22f, mid + s * 0.22f, mid - s * 0.01f, stroke);
         target.box(mid - s * 0.14f, mid - s * 0.06f, mid + s * 0.14f, mid + s * 0.2f, stroke / 4.0f, stroke);
+        break;
+    case Look::Shake:
+        target.ring(mid, mid, mid - inset, stroke);
+        arrow(target, mid, mid, s * 0.27f, 2, stroke);
+        arrow(target, mid, mid, s * 0.27f, 3, stroke);
         break;
     case Look::Arrows:
         for (int i = 0; i < 4; i++) {
@@ -780,6 +787,9 @@ void update_prompts() {
         prompts[i] = pad ? pad_prompt(i) : key_prompt(i);
         key += describe(prompts[i]);
     }
+    if (prompts[kShake].look == Look::Original) {
+        prompts[kShake].look = Look::Shake;
+    }
     if (key == g_drawn) {
         return;
     }
@@ -792,6 +802,20 @@ void update_prompts() {
     for (const Picture& picture : g_pictures) {
         draw_picture(picture, prompts[picture.button]);
     }
+}
+
+void message_file_init(Cpu& c, HleFunction original) {
+    constexpr uint32_t kFileSize = 0x12;
+    constexpr uint32_t kLargestFile = 0x200000;
+    const uint32_t file = c.r[3];
+    if (file && !real_wiimote::present(0)) {
+        const uint32_t size = rd16(file + kFileSize) << 16 | rd16(file + kFileSize + 2);
+        const int changed = size <= kLargestFile ? correct_control_texts(host(file), size) : 0;
+        if (changed > 0) {
+            log::write("game", "message file %08x: %d texts name the player's own controls", file, changed);
+        }
+    }
+    original(c);
 }
 
 void texture_bind(Cpu& c, HleFunction original) {

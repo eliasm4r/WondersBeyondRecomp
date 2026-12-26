@@ -130,6 +130,11 @@ std::string pad_button(int physical, padmap::Family family) {
     if (physical < 0 || physical >= padmap::kPhysicalCount) {
         return "";
     }
+#ifdef __3DS__
+    if (physical >= padmap::kLeftShoulder && physical <= padmap::kRightTrigger) {
+        family = padmap::Family::Switch;
+    }
+#endif
     const char* name = kPadNames[physical][static_cast<int>(family)];
     return std::strncmp(name, "pad.", 4) == 0 ? ui::label(name) : name;
 }

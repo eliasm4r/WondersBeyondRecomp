@@ -19,7 +19,7 @@ namespace {
 constexpr float kThreshold = 0.35f;
 constexpr float kAimDeadZone = 0.15f;
 constexpr float kAimSpeed = 1.6f;
-constexpr float kAimLimit = 0.98f;
+constexpr float kAimLimit = 0.92f;
 constexpr u64 kTouchShotDelay = SYSCLOCK_ARM11 / 12;
 constexpr char kSeparators[] = " ,;\t\r\n";
 

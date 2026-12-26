@@ -74,3 +74,4 @@ address,name
 0x8006ccd0,GlowDraw
 0x80261f40,DrawModelShape
 0x801330a0,LoadingPokemonUpdate
+0x803d7d80,MessageFileInit
