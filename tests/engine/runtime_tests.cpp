@@ -3503,6 +3503,32 @@ void test_linked_fifo_registers() {
     wp::mmio::write16(0xCC000002, 0);
 }
 
+void test_draw_tokens() {
+    constexpr uint32_t kControl = 0xCC00100A;
+    constexpr uint32_t kToken = 0xCC00100E;
+    auto send = [](uint32_t token) {
+        wp::gx::push(0x61, 1);
+        wp::gx::push(0x48000000u | token, 4);
+        CHECK(wp::gx::wait_for_token(std::chrono::seconds(5)));
+    };
+    wp::mmio::write16(kControl, 0x0001);
+    send(0x101);
+    CHECK(wp::gx::take_token_interrupt());
+    CHECK(wp::mmio::read16(kToken) == 0x101);
+    send(0x102);
+    CHECK(wp::mmio::read16(kToken) == 0x101);
+    wp::mmio::write16(kControl, 0x0005);
+    CHECK(wp::gx::take_token_interrupt());
+    CHECK(wp::mmio::read16(kToken) == 0x102);
+    CHECK(!wp::gx::take_token_interrupt());
+    send(0x103);
+    send(0x104);
+    CHECK(wp::gx::take_token_interrupt());
+    CHECK(wp::mmio::read16(kToken) == 0x104);
+    CHECK(!wp::gx::take_token_interrupt());
+    wp::mmio::write16(kControl, 0);
+}
+
 struct FiberRun {
     wp::fiber::Handle main = nullptr;
     wp::fiber::Handle other = nullptr;
@@ -3685,6 +3711,7 @@ int main() {
     test_software_fma();
     test_hollywood_registers();
     test_linked_fifo_registers();
+    test_draw_tokens();
     test_wiimote_speaker_decoder();
     test_touch();
     std::free(wp::g_memory);
