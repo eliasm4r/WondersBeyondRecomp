@@ -892,23 +892,86 @@ constexpr uint32_t kFontSheetWidth = 128;
 constexpr uint32_t kFontSheetHeight = 256;
 
 std::vector<uint32_t> halved(const std::vector<uint32_t>& from, uint32_t width, uint32_t height) {
+    constexpr uint32_t kPairs = 0x00FF00FF;
     std::vector<uint32_t> to(static_cast<size_t>(width) * height);
-    for (uint32_t i = 0; i < width * height; i++) {
-        const size_t corner = static_cast<size_t>(i / width) * 4 * width + static_cast<size_t>(i % width) * 2;
-        uint32_t sum[3] = {};
-        uint32_t alpha = 0;
-        const size_t below = corner + static_cast<size_t>(width) * 2;
-        for (size_t at : {corner, corner + 1, below, below + 1}) {
-            const uint32_t a = from[at] >> 24;
-            alpha += a;
-            for (uint32_t k = 0; k < 3; k++) {
-                sum[k] += (from[at] >> (8 * k) & 0xFF) * a;
+    size_t i = 0;
+    for (uint32_t y = 0; y < height; y++) {
+        const uint32_t* above = from.data() + static_cast<size_t>(y) * 4 * width;
+        const uint32_t* below = above + static_cast<size_t>(width) * 2;
+        for (uint32_t x = 0; x < width; x++, i++) {
+            const uint32_t c[4] = {above[x * 2], above[x * 2 + 1], below[x * 2], below[x * 2 + 1]};
+            const uint32_t alpha = (c[0] >> 24) + (c[1] >> 24) + (c[2] >> 24) + (c[3] >> 24);
+            if (alpha == 0) {
+                continue;
             }
+            if (alpha == 4 * 255) {
+                const uint32_t red_blue = (c[0] & kPairs) + (c[1] & kPairs) + (c[2] & kPairs) + (c[3] & kPairs);
+                const uint32_t green = (c[0] & 0xFF00) + (c[1] & 0xFF00) + (c[2] & 0xFF00) + (c[3] & 0xFF00);
+                to[i] = (red_blue >> 2 & kPairs) | (green >> 2 & 0xFF00) | 0xFF000000u;
+                continue;
+            }
+            uint32_t sum[3] = {};
+            for (uint32_t texel : c) {
+                for (uint32_t k = 0; k < 3; k++) {
+                    sum[k] += (texel >> (8 * k) & 0xFF) * (texel >> 24);
+                }
+            }
+            to[i] = sum[0] / alpha | sum[1] / alpha << 8 | sum[2] / alpha << 16 | alpha / 4 << 24;
         }
-        const uint32_t weight = std::max<uint32_t>(1, alpha);
-        to[i] = sum[0] / weight | sum[1] / weight << 8 | sum[2] / weight << 16 | alpha / 4 << 24;
     }
     return to;
+}
+
+void average_row(const uint32_t* from, uint32_t stride, uint32_t from_width, uint32_t* to, uint32_t width, uint32_t down) {
+    constexpr uint32_t kPairs = 0x00FF00FF;
+    const uint32_t across = std::max<uint32_t>(1, from_width >> __builtin_ctz(width));
+    const uint32_t count = across * down;
+    const uint32_t width_bits = static_cast<uint32_t>(__builtin_ctz(width));
+    if (count == 1 && from_width == width) {
+        std::memcpy(to, from, width * sizeof *to);
+        return;
+    }
+    for (uint32_t x = 0; x < width; x++) {
+        const uint32_t* corner = from + (x * from_width >> width_bits);
+        uint32_t red_blue = 0;
+        uint32_t green_alpha = 0;
+        for (uint32_t v = 0; v < down; v++) {
+            for (uint32_t u = 0; u < across; u++) {
+                const uint32_t c = corner[v * stride + u];
+                red_blue += c & kPairs;
+                green_alpha += c >> 8 & kPairs;
+            }
+        }
+        if ((count & (count - 1)) == 0) {
+            const uint32_t bits = static_cast<uint32_t>(__builtin_ctz(count));
+            to[x] = (red_blue >> bits & kPairs) | (green_alpha >> bits & kPairs) << 8;
+        } else {
+            to[x] = (red_blue & 0xFFFF) / count | (green_alpha & 0xFFFF) / count << 8 | (red_blue >> 16) / count << 16 | (green_alpha >> 16) / count << 24;
+        }
+    }
+}
+
+template <typename Texel, typename Pack>
+void store_texels(uint8_t* staging, uint32_t width, uint32_t flipped, const uint32_t* row, Pack pack) {
+    static constexpr uint8_t kAcross[8] = {0, 1, 4, 5, 16, 17, 20, 21};
+    Texel* tiles = reinterpret_cast<Texel*>(staging) + (flipped / 8) * width * 8 + morton(0, flipped & 7);
+    for (uint32_t x = 0; x < width; x += 8, tiles += 64) {
+        for (uint32_t i = 0; i < 8; i++) {
+            tiles[kAcross[i]] = static_cast<Texel>(pack(row[x + i]));
+        }
+    }
+}
+
+void store_row(uint8_t* staging, uint32_t width, uint32_t flipped, const uint32_t* row, GPU_TEXCOLOR format) {
+    if (format == GPU_LA4) {
+        store_texels<uint8_t>(staging, width, flipped, row, [](uint32_t c) { return (c & 0xF0) | c >> 28; });
+    } else if (format == GPU_RGB565) {
+        store_texels<uint16_t>(staging, width, flipped, row, [](uint32_t c) { return (c & 0xF8) << 8 | (c >> 5 & 0x07E0) | (c >> 19 & 0x1F); });
+    } else if (format == GPU_RGBA5551) {
+        store_texels<uint16_t>(staging, width, flipped, row, [](uint32_t c) { return (c & 0xF8) << 8 | (c >> 5 & 0x07C0) | (c >> 18 & 0x3E) | c >> 31; });
+    } else {
+        store_texels<uint16_t>(staging, width, flipped, row, [](uint32_t c) { return (c & 0xF0) << 8 | (c >> 4 & 0x0F00) | (c >> 16 & 0xF0) | c >> 28; });
+    }
 }
 
 C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
@@ -955,16 +1018,21 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
         return nullptr;
     }
     g_uploads++;
-    std::vector<std::vector<uint32_t>> levels = decode_levels(request);
-    if (levels.empty() || levels[0].size() < static_cast<size_t>(request.width) * request.height) {
-        return nullptr;
-    }
-    const std::vector<uint32_t>& pixels = levels[0];
     bool gray = request.format <= 3;
     GPU_TEXCOLOR color_format = gray ? GPU_LA4 : request.format == 4 ? GPU_RGB565 : request.format == 14 ? GPU_RGBA5551 : GPU_RGBA4;
     uint32_t limit = gray || shrunk ? kMaxGrayTextureSide : kMaxTextureSide;
     uint32_t width = fitted_side(request.width, limit);
     uint32_t height = fitted_side(request.height, limit);
+    uint32_t level = 0;
+    while (level + 1 < request.levels && request.width >> (level + 1) >= width && request.height >> (level + 1) >= height) {
+        level++;
+    }
+    const uint32_t from_width = request.width >> level;
+    const uint32_t from_height = request.height >> level;
+    const std::vector<uint32_t> pixels = decode_texture(request.source + request.offsets[level], from_width, from_height, request.format, request.tlut, request.tlut_format);
+    if (pixels.size() < static_cast<size_t>(from_width) * from_height) {
+        return nullptr;
+    }
     uint32_t smaller = 0;
     while (shrunk && smaller < kSmallerLevels && std::min(width, height) >> (smaller + 1) >= 8) {
         smaller++;
@@ -1005,46 +1073,13 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
         }
     }
     uint8_t* staging = take_staging(static_cast<size_t>(width) * height * (gray ? 1 : 2));
-    const auto put = [&](uint32_t across_level, uint32_t x, uint32_t flipped, uint32_t r, uint32_t g, uint32_t b, uint32_t a) {
-        const uint32_t index = ((flipped / 8) * (across_level / 8) + x / 8) * 64 + morton(x & 7, flipped & 7);
-        if (gray) {
-            staging[index] = static_cast<uint8_t>((r & 0xF0) | (a >> 4));
-            return;
-        }
-        uint16_t texel;
-        if (color_format == GPU_RGB565) {
-            texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 2) << 5 | (b >> 3));
-        } else if (color_format == GPU_RGBA5551) {
-            texel = static_cast<uint16_t>((r >> 3) << 11 | (g >> 3) << 6 | (b >> 3) << 1 | (a >> 7));
-        } else {
-            texel = static_cast<uint16_t>((r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | (a >> 4));
-        }
-        std::memcpy(staging + index * 2, &texel, sizeof texel);
-    };
-    const uint32_t across = std::max<uint32_t>(1, request.width / width);
-    const uint32_t down = std::max<uint32_t>(1, request.height / height);
+    std::vector<uint32_t> row(width);
+    const uint32_t down = std::max<uint32_t>(1, from_height / height);
     for (uint32_t y = 0; y < height; y++) {
-        uint32_t source_y = y * request.height / height;
-        uint32_t flipped = height - 1 - y;
-        for (uint32_t x = 0; x < width; x++) {
-            uint32_t source_x = x * request.width / width;
-            uint32_t sum[4] = {};
-            for (uint32_t v = 0; v < down; v++) {
-                for (uint32_t u = 0; u < across; u++) {
-                    const uint32_t c = pixels[static_cast<size_t>(source_y + v) * request.width + source_x + u];
-                    for (uint32_t k = 0; k < 4; k++) {
-                        sum[k] += (c >> (8 * k)) & 0xFF;
-                    }
-                }
-            }
-            const uint32_t r = sum[0] / (across * down);
-            const uint32_t g = sum[1] / (across * down);
-            const uint32_t b = sum[2] / (across * down);
-            const uint32_t a = sum[3] / (across * down);
-            put(width, x, flipped, r, g, b, a);
-            if (smaller) {
-                reduced[static_cast<size_t>(y) * width + x] = r | g << 8 | b << 16 | a << 24;
-            }
+        average_row(pixels.data() + static_cast<size_t>(y * from_height / height) * from_width, from_width, from_width, row.data(), width, down);
+        store_row(staging, width, height - 1 - y, row.data(), color_format);
+        if (smaller) {
+            std::copy(row.begin(), row.end(), reduced.begin() + static_cast<ptrdiff_t>(y) * width);
         }
     }
     GSPGPU_FlushDataCache(staging, width * height * (gray ? 1 : 2));
@@ -1053,19 +1088,26 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
     flush_vertices();
     C3D_TexLoadImage(&texture.tex, staging, GPU_TEXFACE_2D, 0);
     g_queued += 2;
-    for (uint32_t level = 1; level <= smaller; level++) {
-        const uint32_t w = width >> level;
-        const uint32_t h = height >> level;
+    for (uint32_t step = 1; step <= smaller; step++) {
+        const uint32_t w = width >> step;
+        const uint32_t h = height >> step;
         reduced = halved(reduced, w, h);
         staging = take_staging(static_cast<size_t>(w) * h * (gray ? 1 : 2));
-        for (uint32_t i = 0; i < w * h; i++) {
-            const uint32_t c = reduced[i];
-            const auto ink = [&](uint32_t value) { return request.format == 0 ? std::min<uint32_t>(255, value * 3 / 2) : value; };
-            put(w, i % w, h - 1 - i / w, ink(c & 0xFF), c >> 8 & 0xFF, c >> 16 & 0xFF, ink(c >> 24));
+        for (uint32_t y = 0; y < h; y++) {
+            const auto from = reduced.begin() + static_cast<ptrdiff_t>(y) * w;
+            std::copy(from, from + w, row.begin());
+            if (request.format == 0) {
+                for (uint32_t x = 0; x < w; x++) {
+                    const uint32_t ink = std::min<uint32_t>(255, (row[x] & 0xFF) * 3 / 2);
+                    const uint32_t cover = std::min<uint32_t>(255, (row[x] >> 24) * 3 / 2);
+                    row[x] = ink | (row[x] & 0x00FFFF00) | cover << 24;
+                }
+            }
+            store_row(staging, w, h - 1 - y, row.data(), color_format);
         }
         GSPGPU_FlushDataCache(staging, w * h * (gray ? 1 : 2));
         make_room();
-        C3D_TexLoadImage(&texture.tex, staging, GPU_TEXFACE_2D, static_cast<int>(level));
+        C3D_TexLoadImage(&texture.tex, staging, GPU_TEXFACE_2D, static_cast<int>(step));
         g_queued += 1;
     }
     C3D_TexSetFilter(&texture.tex, GPU_LINEAR, smaller ? GPU_LINEAR : GPU_NEAREST);
