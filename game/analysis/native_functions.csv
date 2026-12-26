@@ -20,3 +20,9 @@ address,name
 0x802b9300,reverb_change
 0x802b94a0,reverb_change
 0x802b9570,reverb_change
+0x802ab1c0,load_position_matrix
+0x802ab300,load_texture_matrix
+0x802a86d0,load_light
+0x80274150,copy_lights
+0x802742b0,view_lights
+0x802a6b70,draw_sync

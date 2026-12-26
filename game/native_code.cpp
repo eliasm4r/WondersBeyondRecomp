@@ -105,12 +105,35 @@ bool normal_matrix(uint32_t from, float* out) {
     return true;
 }
 
+template <size_t Bytes> void send(const void* data) {
+#ifdef __3DS__
+    gx::push_block<Bytes>(data);
+#else
+    for (size_t i = 0; i < Bytes; i++) {
+        local::wr8(kFifoAddress, static_cast<const uint8_t*>(data)[i]);
+    }
+#endif
+}
+
+template <uint32_t Words> void send_transform(uint32_t index, uint32_t from) {
+    constexpr uint8_t kLoadTransform = 0x10;
+    const uint8_t head[5] = {kLoadTransform, 0, Words - 1, static_cast<uint8_t>(index >> 8), static_cast<uint8_t>(index)};
+    send<sizeof head>(head);
+    send<Words * 4>(host(from));
+}
+
 void set_light_register(uint32_t index, uint32_t value) {
     constexpr uint8_t kLoadLighting = 0x10;
-    local::wr8(kFifoAddress, kLoadLighting);
-    local::wr16(kFifoAddress, 0);
-    local::wr16(kFifoAddress, static_cast<uint16_t>(index));
-    local::wr32(kFifoAddress, value);
+    uint8_t command[9] = {kLoadLighting, 0, 0, static_cast<uint8_t>(index >> 8), static_cast<uint8_t>(index)};
+    value = __builtin_bswap32(value);
+    std::memcpy(command + 5, &value, sizeof value);
+    send<sizeof command>(command);
+}
+
+void turn(const float* m, const float* v, float* out) {
+    for (int row = 0; row < 3; row++) {
+        out[row] = m[row * 4] * v[0] + m[row * 4 + 1] * v[1] + m[row * 4 + 2] * v[2];
+    }
 }
 
 uint32_t with_lights(uint32_t control, uint32_t lights, bool from_register) {
@@ -430,17 +453,108 @@ void load_texture_object(Cpu& c, HleFunction original) {
         uint32_t address;
         uint32_t ids;
     } registers[] = {{object, 0x3CD8}, {object + 4, 0x3CD0}, {object + 8, 0x3CC8}, {region, 0x3CC0}, {region + 4, 0x3CB8}, {object + 12, 0x3CB0}};
+    uint8_t commands[30];
+    uint8_t* at = commands;
     for (const auto& entry : registers) {
-        const uint32_t value = (local::rd32(entry.address) & 0xFFFFFF) | local::rd8(c.r[13] - entry.ids + map) << 24;
-        local::wr32(entry.address, value);
-        local::wr8(kFifoAddress, kLoadBp);
-        local::wr32(kFifoAddress, value);
+        uint8_t* stored = host(entry.address);
+        stored[0] = local::rd8(c.r[13] - entry.ids + map);
+        at[0] = kLoadBp;
+        std::memcpy(at + 1, stored, 4);
+        at += 5;
     }
+    send<sizeof commands>(commands);
     const uint32_t context = local::rd32(c.r[2] - kContext);
     local::wr32(context + map * 4 + 0x564, local::rd32(object + 8));
     local::wr32(context + map * 4 + 0x584, local::rd32(object));
     local::wr32(context + 0x5FC, local::rd32(context + 0x5FC) | 1);
     local::wr16(context + 2, 0);
+}
+
+void load_position_matrix(Cpu& c, HleFunction) {
+    send_transform<12>(c.r[4] * 4, c.r[3]);
+}
+
+void load_texture_matrix(Cpu& c, HleFunction original) {
+    constexpr uint32_t kFirstPost = 0x40;
+    const uint32_t index = c.r[4] < kFirstPost ? c.r[4] * 4 : (c.r[4] - kFirstPost) * 4 + 0x500;
+    if (c.r[5] == 0) {
+        send_transform<12>(index, c.r[3]);
+    } else if (c.r[5] == 1) {
+        send_transform<8>(index, c.r[3]);
+    } else {
+        original(c);
+    }
+}
+
+void load_light(Cpu& c, HleFunction) {
+    constexpr uint32_t kContext = 0x5388;
+    constexpr uint8_t kLoadTransform = 0x10;
+    const uint32_t light = static_cast<uint32_t>(31 - std::countl_zero(c.r[4]));
+    const uint8_t head[17] = {kLoadTransform, 0, 0x0F, 0x06, static_cast<uint8_t>((light & 7) << 4)};
+    send<sizeof head>(head);
+    send<52>(host(c.r[3] + 0x0C));
+    local::wr16(local::rd32(c.r[2] - kContext) + 2, 1);
+}
+
+void copy_lights(Cpu& c, HleFunction) {
+    constexpr uint32_t kLight = 0x44;
+    constexpr uint32_t kOn = 4;
+    const uint32_t to = c.r[3];
+    const uint32_t from = c.r[4];
+    const uint32_t lights = local::rd16(from);
+    const uint32_t ambients = local::rd16(from + 2);
+    if (local::rd16(to) < lights || local::rd16(to + 2) < ambients) {
+        c.r[3] = 0;
+        return;
+    }
+    const uint32_t light_to = local::rd32(to + 4);
+    const uint32_t light_from = local::rd32(from + 4);
+    for (uint32_t at = 0; at < lights * kLight; at += kLight) {
+        if (local::rd32(light_from + at) & kOn) {
+            copy_words<kLight / 4>(light_from + at, light_to + at);
+        } else {
+            local::wr32(light_to + at, local::rd32(light_to + at) & ~kOn);
+        }
+    }
+    std::memmove(host(local::rd32(to + 8)), host(local::rd32(from + 8)), lights * 4);
+    std::memmove(host(local::rd32(to + 12)), host(local::rd32(from + 12)), ambients * 12);
+    c.r[3] = 1;
+}
+
+void view_lights(Cpu& c, HleFunction) {
+    constexpr uint32_t kLight = 0x44;
+    constexpr uint32_t kOn = 4;
+    constexpr uint32_t kSpecular = 8;
+    constexpr uint32_t kSetSpecular = 0x802A85A0;
+    const uint32_t count = std::min<uint32_t>(c.r[5], local::rd16(c.r[3]));
+    const uint32_t lights = local::rd32(c.r[3] + 4);
+    float view[12];
+    load_floats<12>(view, c.r[4]);
+    for (uint32_t light = lights; light < lights + count * kLight; light += kLight) {
+        const uint32_t flags = local::rd32(light);
+        if (!(flags & kOn)) {
+            continue;
+        }
+        float before[3];
+        float after[3];
+        load_floats<3>(before, light + 4 + 0x34);
+        turn(view, before, after);
+        if (flags & kSpecular) {
+            c.r[3] = light + 4;
+            c.f[1] = -after[0];
+            c.f[2] = -after[1];
+            c.f[3] = -after[2];
+            call(c, kSetSpecular);
+            continue;
+        }
+        save_floats<3>(light + 4 + 0x34, after);
+        load_floats<3>(before, light + 4 + 0x28);
+        turn(view, before, after);
+        for (int i = 0; i < 3; i++) {
+            after[i] += view[i * 4 + 3];
+        }
+        save_floats<3>(light + 4 + 0x28, after);
+    }
 }
 
 void load_textures(Cpu& c, HleFunction) {
@@ -512,6 +626,13 @@ void draw_done(Cpu& c, HleFunction original) {
         gx::mark_frame();
         return;
     }
+#endif
+    original(c);
+}
+
+void draw_sync(Cpu& c, HleFunction original) {
+#ifdef WP_3DS
+    gx::expect_token(static_cast<uint16_t>(c.r[3]));
 #endif
     original(c);
 }

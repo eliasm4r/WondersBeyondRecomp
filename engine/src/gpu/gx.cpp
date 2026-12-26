@@ -3470,65 +3470,76 @@ void mark_right_anchor(bool on) {
 namespace {
 
 uint8_t g_staged[2048];
-size_t g_staged_bytes = 0;
-bool g_plain_pipe = false;
-bool g_token_next = false;
+bool g_pipe_linked = false;
+uint32_t g_unsettled = 0;
 
 void take_staged() {
-    if (g_staged_bytes == 0) {
+    if (g_pipe.at == g_staged) {
         return;
     }
-    g_fifo.insert(g_fifo.end(), g_staged, g_staged + g_staged_bytes);
-    g_staged_bytes = 0;
+    if (g_pipe_linked) {
+        g_unsettled += static_cast<uint32_t>(g_pipe.at - g_staged);
+    }
+    g_fifo.insert(g_fifo.end(), g_staged, g_pipe.at);
+    g_pipe.at = g_staged;
 }
 
-bool plain_pipe() {
-    uint32_t pi_base = register32(kPiFifoBase) & kFifoPhysicalMask;
-    uint32_t cp_base = cp_register(kCpFifoBaseLow) & kFifoPhysicalMask;
-    return (cp_base == 0 || pi_base == cp_base) && !linked_mode();
+uint32_t advance(uint32_t address, uint32_t base, uint32_t end, uint32_t bursts) {
+    if (address < base || address > end) {
+        return address + bursts * kGatherPipeSize;
+    }
+    const uint32_t slots = (end - base) / kGatherPipeSize + 1;
+    return base + ((address - base) / kGatherPipeSize + bursts) % slots * kGatherPipeSize;
 }
 
-template <typename T> void stage(T value, T stored) {
-    if (!g_plain_pipe) {
-        g_plain_pipe = plain_pipe();
-        if (!g_plain_pipe) {
-            push(value, sizeof value);
-            return;
+bool open_pipe() {
+    take_staged();
+    if (g_fifo.size() >= kFlushThreshold) {
+        process();
+    }
+    if (g_pipe.end == g_staged) {
+        const uint32_t pi_base = register32(kPiFifoBase) & kFifoPhysicalMask;
+        const uint32_t cp_base = cp_register(kCpFifoBaseLow) & kFifoPhysicalMask;
+        if (cp_base == 0 || pi_base == cp_base) {
+            g_pipe_linked = linked_mode();
+            g_pipe.end = g_staged + sizeof g_staged - kPipeBlock;
         }
     }
-    std::memcpy(g_staged + g_staged_bytes, &stored, sizeof stored);
-    g_staged_bytes += sizeof stored;
-    if (g_staged_bytes > sizeof g_staged - sizeof(uint32_t)) {
-        take_staged();
-        if (g_fifo.size() >= kFlushThreshold) {
-            process();
-        }
+    return g_pipe.end != g_staged;
+}
+
+}
+
+Pipe g_pipe{g_staged, g_staged};
+
+void push_slow(uint32_t value, unsigned bytes) {
+    if (!open_pipe()) {
+        push(value, bytes);
+        return;
+    }
+    const uint32_t stored = __builtin_bswap32(value << (8 * (4 - bytes)));
+    std::memcpy(g_pipe.at, &stored, sizeof stored);
+    g_pipe.at += bytes;
+}
+
+void push_block_slow(const void* data, size_t bytes) {
+    if (open_pipe()) {
+        std::memcpy(g_pipe.at, data, bytes);
+        g_pipe.at += bytes;
+        return;
+    }
+    for (size_t i = 0; i < bytes; i++) {
+        push(static_cast<const uint8_t*>(data)[i], 1);
     }
 }
 
-}
-
-void push8(uint8_t value) {
-    g_token_next = value == 0x61;
-    stage(value, value);
-}
-
-void push16(uint16_t value) {
-    g_token_next = false;
-    stage(value, __builtin_bswap16(value));
-}
-
-void push32(uint32_t value) {
-    if (g_token_next && (value >> 24) == kBpTokenInterrupt) {
-        g_token_sent = value & 0xFFFF;
-    }
-    g_token_next = false;
-    stage(value, __builtin_bswap32(value));
+void expect_token(uint16_t token) {
+    g_token_sent = token;
 }
 
 void mark_frame() {
-    push8(0x61);
-    push32(kBpDrawDone << 24 | kFrameMark);
+    push_fast<uint8_t>(0x61);
+    push_fast<uint32_t>(kBpDrawDone << 24 | kFrameMark);
     g_marks_sent++;
     process();
 }
@@ -3537,14 +3548,36 @@ bool frames_finished() {
     return g_marks_reached.load() == g_marks_sent.load();
 }
 
+void settle_pipe() {
+    take_staged();
+    if (g_unsettled == 0) {
+        return;
+    }
+    const uint32_t gathered = g_gather_count + g_unsettled;
+    const uint32_t bursts = gathered / kGatherPipeSize;
+    g_gather_count = gathered % kGatherPipeSize;
+    g_unsettled = 0;
+    const uint32_t pi_write = register32(kPiFifoWritePointer);
+    const uint32_t pi_base = register32(kPiFifoBase) & kFifoPointerMask;
+    const uint32_t pi_end = register32(kPiFifoEnd) & kFifoPointerMask;
+    store32(kPiFifoWritePointer, (pi_write & ~kFifoPhysicalMask) | advance(pi_write & kFifoPointerMask, pi_base, pi_end, bursts));
+    const uint32_t cp_base = cp_register(kCpFifoBaseLow) & kFifoPointerMask;
+    const uint32_t cp_end = cp_register(kCpFifoEndLow) & kFifoPointerMask;
+    const uint32_t cp_write = advance(cp_register(kCpWritePointerLow) & kFifoPointerMask, cp_base, cp_end, bursts);
+    set_cp_register(kCpWritePointerLow, cp_write);
+    set_cp_register(kCpReadPointerLow, cp_write);
+    set_cp_register(kCpDistanceLow, 0);
+}
+
 void pipe_changed() {
-    g_plain_pipe = false;
+    settle_pipe();
+    g_pipe.end = g_staged;
 }
 #endif
 
 void push(uint64_t value, unsigned bytes) {
 #ifdef __3DS__
-    take_staged();
+    settle_pipe();
 #endif
     uint64_t swapped = __builtin_bswap64(value << (8 * (8 - bytes)));
     const uint8_t* data = reinterpret_cast<const uint8_t*>(&swapped);

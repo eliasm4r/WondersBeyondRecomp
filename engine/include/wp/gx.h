@@ -5,14 +5,17 @@
 #include <cstdint>
 #include <functional>
 
+#ifdef __3DS__
+#include "wp/pipe.h"
+#endif
+
 namespace wp::gx {
 
 void push(uint64_t value, unsigned bytes);
 #ifdef __3DS__
-void push8(uint8_t value);
-void push16(uint16_t value);
-void push32(uint32_t value);
+void expect_token(uint16_t token);
 void pipe_changed();
+void settle_pipe();
 void mark_frame();
 bool frames_finished();
 #endif

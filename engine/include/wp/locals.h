@@ -3,6 +3,9 @@
 #include <bit>
 
 #include "wp/cpu.h"
+#ifdef __3DS__
+#include "wp/pipe.h"
+#endif
 
 namespace wp::local {
 
@@ -10,6 +13,20 @@ constexpr uint32_t kPastCached = 0xC0000000;
 
 [[gnu::always_inline]] constexpr bool outside_cached(uint32_t address) {
     return __builtin_expect(address >= kPastCached, 0);
+}
+
+[[gnu::always_inline]] inline bool is_pipe(uint32_t address) {
+#ifdef __3DS__
+    return __builtin_constant_p(address) && address == kFifoAddress;
+#else
+    return false;
+#endif
+}
+
+template <typename T> [[gnu::always_inline]] inline void push_pipe(T value) {
+#ifdef __3DS__
+    gx::push_fast(value);
+#endif
 }
 
 [[gnu::cold]] uint8_t rd8_outside(uint32_t address);
@@ -26,6 +43,10 @@ constexpr uint32_t kPastCached = 0xC0000000;
 }
 
 [[gnu::always_inline]] inline void wr8(uint32_t address, uint8_t value) {
+    if (is_pipe(address)) {
+        push_pipe(value);
+        return;
+    }
     outside_cached(address) ? wr8_outside(address, value) : ram_wr8(address, value);
 }
 
@@ -34,6 +55,10 @@ constexpr uint32_t kPastCached = 0xC0000000;
 }
 
 [[gnu::always_inline]] inline void wr16(uint32_t address, uint16_t value) {
+    if (is_pipe(address)) {
+        push_pipe(value);
+        return;
+    }
     outside_cached(address) ? wr16_outside(address, value) : ram_wr16(address, value);
 }
 
@@ -42,6 +67,10 @@ constexpr uint32_t kPastCached = 0xC0000000;
 }
 
 [[gnu::always_inline]] inline void wr32(uint32_t address, uint32_t value) {
+    if (is_pipe(address)) {
+        push_pipe(value);
+        return;
+    }
     outside_cached(address) ? wr32_outside(address, value) : ram_wr32(address, value);
 }
 

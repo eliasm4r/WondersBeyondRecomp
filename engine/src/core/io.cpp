@@ -49,6 +49,11 @@ template <typename T, typename Swap>
 T read_memory(uint32_t address, Swap swap) {
     T value;
     note_plain_access(address, sizeof value, false);
+#ifdef WP_3DS
+    if (address - 0xCC000000u < 0x4000u) {
+        gx::settle_pipe();
+    }
+#endif
     std::memcpy(&value, host(address), sizeof value);
     return swap(value);
 }
