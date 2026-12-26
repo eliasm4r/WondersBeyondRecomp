@@ -4,14 +4,60 @@ The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
-loading. It has not run on a console. The current builds are the two of [0.3-prerelease](#03-prerelease-less-work-for-the-processor).
+loading. It has not run on a console. The current builds are the two of [0.4-prerelease](#04-prerelease-the-games-own-code).
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
 
+## 0.4-prerelease: the game's own code
+
+`pokeparks1-0.4-prerelease-deko3d.nro` and `pokeparks1-0.4-prerelease-opengl.nro`. **Neither has run on a console yet.** The deko3d build is the one
+to work on for 60 fps.
+
+### What 0.3 showed on the console
+
+Both ran for almost ten minutes without a crash, handheld, 1020 MHz, mostly in the open world. The ways walked were not the same.
+
+| | OpenGL | deko3d |
+| --- | --- | --- |
+| Median | 22 fps | 27 fps |
+| Seconds at 45 fps or more | 18% | 30% |
+| Seconds below 30 fps | 70% | 55% |
+| Drawing thread per picture, below 26 fps | 22.6 ms | 14.6 ms |
+| Game thread per picture, below 26 fps | 48.7 ms | 46.0 ms |
+| Graphics chip per picture, 35 to 50 fps | 12.3 ms | 15.3 ms |
+
+* The game thread is full, with the same functions at the top in both. Its time is spread over 361 pages of 4 KB of translated code.
+* Even without that, OpenGL's drawing thread would need too long for 60 fps.
+* The times of the graphics chip are only comparable at the same speed: in slow pictures it also waits for commands, and that is counted.
+  deko3d needs more of it than OpenGL for the same pictures.
+
+### What is new
+
+* **The game's code is arranged by use** (`WP_TRAINING`, `tools/training.py`, `switch/training.bin`). A build that counts every branch ran
+  for five minutes in the emulator, through the intro into the first cave, and the compiler puts together what runs and moves away what does
+  not. The functions it saw take 90% of the time the game's own code needs in the slow stretches of the open world (recordings of 0.3). A
+  function that has changed since is compiled without the counts, and `-DWP_TRAINING=OFF` leaves them out altogether.
+* Calls through pointers that nearly always reach the same function compare the pointer and call it directly
+  (`game/analysis/direct_calls.csv`, from the recordings of 0.3). For the others the table is an eighth of its size.
+* The save and restore helpers of the game's compiler handle two registers at a time.
+* Graphics commands go to their buffer in the translated code itself, not through a call for every value (`wp/memory.h`, `gx.cpp`).
+* Mixer and reverb work on several values at once, with the same result to the bit (`hle_audio.cpp`, `game/reverb.cpp`).
+* Asking the time and looking for finished work cost less, and an interrupt keeps 1.3 KB of registers instead of 4.8 KB.
+* deko3d: the graphics chip's early depth rejection (zcull) is on. `WP_DEKO_ZCULL=0` in `environment.txt` turns it off.
+
+To count again: build with `-DWP_TRAINING=collect` and a profile name, play, and run
+`python3 tools/training.py pack logs/training-<name>.bin <build folder>`. The program writes the counts every 20 seconds.
+
+### Still open
+
+* In the emulator, 0.3 stopped a few times while it loaded the area after the intro (`ARCInitHandle: bad archive format`, or without a message):
+  the game looks for a file in an archive that is not complete or damaged. Never seen on a console. Slow reads alone do not cause it (eight runs on
+  a PC with reads delayed by up to 250 ms). `WP_DUMP_HANG=sdmc:/switch/WBrecomp/hang.bin` keeps the game's memory when it happens.
+
 ## 0.3-prerelease: less work for the processor
 
-Again two files, `pokeparks1-0.3-prerelease-opengl.nro` and `pokeparks1-0.3-prerelease-deko3d.nro`. **Neither has run on a console yet.**
+Again two files, `pokeparks1-0.3-prerelease-opengl.nro` and `pokeparks1-0.3-prerelease-deko3d.nro`.
 
 ### What 0.2 showed on the console
 
@@ -92,7 +138,7 @@ the whole renderer, and a difference between them comes from the layer below it.
   run a build once, copy the file from the SD card over that one, and raise the number in `kShaderFile` if old files must not be used any more.
 * deko3d 0.5.0 uses the colour's factor for alpha when blending; the values are sent past it.
 * `-DWP_DEKO_CHECKS=ON` links the library that checks every call and writes mistakes to the log.
-* The graphics chip's early depth rejection (zcull) is off, as in the deko3d port this was learned from. It may be worth a test later.
+* The graphics chip's early depth rejection (zcull) is off, as in the deko3d port this was learned from. On since 0.4.
 
 ### Measuring
 

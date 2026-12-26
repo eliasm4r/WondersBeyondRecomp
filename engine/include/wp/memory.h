@@ -219,6 +219,21 @@ WP_GUEST_INLINE void wrf64(uint32_t address, double value) {
     wr64(address, bits);
 }
 
+namespace gx {
+
+/// Where the next value for the graphics pipe goes. The translated code writes it there itself, up to the limit; everything
+/// beyond that is up to push8() and the others (gpu/gx.cpp).
+struct Pipe {
+    uint8_t* at;       // null while the pipe is closed
+    uint8_t* limit;    // 8 bytes before the end of the room there is; null while the pipe is closed
+    uint8_t* after_bp; // equal to at when the last value was the command byte of a BP register write
+};
+extern WP_GUEST_DIRECT Pipe g_pipe;
+constexpr uint8_t kPipeBpCommand = 0x61;
+constexpr uint32_t kPipeTokenRegister = 0x48; // Writes of this BP register are counted, so they go through push32().
+
+}
+
 #ifdef WP_FAST_GUEST
 namespace gx {
 void push8(uint8_t value);
@@ -242,15 +257,50 @@ WP_GUEST_INLINE double rdf64_ram(uint32_t address) { uint64_t b = rd64_ram(addre
 WP_GUEST_INLINE void wrf32_ram(uint32_t address, float value) { uint32_t b; std::memcpy(&b, &value, sizeof b); wr32_ram(address, b); }
 WP_GUEST_INLINE void wrf64_ram(uint32_t address, double value) { uint64_t b; std::memcpy(&b, &value, sizeof b); wr64_ram(address, b); }
 
+namespace gx {
+
+WP_GUEST_INLINE void put8(uint8_t value) {
+    uint8_t* at = g_pipe.at;
+    if (__builtin_expect(at >= g_pipe.limit, 0)) {
+        push8(value);
+        return;
+    }
+    store_guest(at, value);
+    g_pipe.at = at + sizeof value;
+    if (value == kPipeBpCommand) {
+        g_pipe.after_bp = at + sizeof value;
+    }
+}
+WP_GUEST_INLINE void put16(uint16_t value) {
+    uint8_t* at = g_pipe.at;
+    if (__builtin_expect(at >= g_pipe.limit, 0)) {
+        push16(value);
+        return;
+    }
+    store_guest(at, __builtin_bswap16(value));
+    g_pipe.at = at + sizeof value;
+}
+WP_GUEST_INLINE void put32(uint32_t value) {
+    uint8_t* at = g_pipe.at;
+    if (__builtin_expect(at >= g_pipe.limit || (value >> 24) == kPipeTokenRegister, 0)) {
+        push32(value);
+        return;
+    }
+    store_guest(at, __builtin_bswap32(value));
+    g_pipe.at = at + sizeof value;
+}
+
+}
+
 // *_fifo: almost certainly a value for the graphics command pipe.
 WP_GUEST_INLINE void wr8_fifo(uint32_t address, uint8_t value) {
-    if (__builtin_expect(address == kFifoAddress, 1)) gx::push8(value); else wr8(address, value);
+    if (__builtin_expect(address == kFifoAddress, 1)) gx::put8(value); else wr8(address, value);
 }
 WP_GUEST_INLINE void wr16_fifo(uint32_t address, uint16_t value) {
-    if (__builtin_expect(address == kFifoAddress, 1)) gx::push16(value); else wr16(address, value);
+    if (__builtin_expect(address == kFifoAddress, 1)) gx::put16(value); else wr16(address, value);
 }
 WP_GUEST_INLINE void wr32_fifo(uint32_t address, uint32_t value) {
-    if (__builtin_expect(address == kFifoAddress, 1)) gx::push32(value); else wr32(address, value);
+    if (__builtin_expect(address == kFifoAddress, 1)) gx::put32(value); else wr32(address, value);
 }
 WP_GUEST_INLINE void wrf32_fifo(uint32_t address, float value) { uint32_t b; std::memcpy(&b, &value, sizeof b); wr32_fifo(address, b); }
 

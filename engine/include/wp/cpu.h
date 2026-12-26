@@ -468,6 +468,51 @@ inline void update_cr1(Cpu& c) {
     c.cr[1] = static_cast<uint8_t>((c.fpscr >> 28) & 0xF);
 }
 
+#ifdef WP_FAST_GUEST
+// What the register save and restore helpers of the guest compiler do (recompiler/localize.py): registers first to 31 to or
+// from the end of the stack frame, whose address is in r11. Two at a time.
+WP_GUEST_INLINE uint64_t swap_words(uint64_t value) {
+#ifdef __aarch64__
+    asm("rev32 %0, %1" : "=r"(value) : "r"(value));
+    return value;
+#else
+    value = __builtin_bswap64(value);
+    return value << 32 | value >> 32;
+#endif
+}
+
+template <uint32_t first>
+WP_GUEST_INLINE void save_registers(Cpu& c) {
+    uint8_t* const at = ram(c.r[11] - 4 * (32 - first));
+    if constexpr (first % 2 != 0) {
+        store_guest(at, static_cast<uint32_t>(__builtin_bswap32(c.r[first])));
+    }
+#pragma GCC unroll 16
+    for (uint32_t i = first + first % 2; i < 32; i += 2) {
+        uint64_t pair;
+        std::memcpy(&pair, c.r + i, sizeof pair);
+        store_guest(at + 4 * (i - first), swap_words(pair));
+    }
+}
+
+template <uint32_t first>
+WP_GUEST_INLINE void restore_registers(Cpu& c) {
+    const uint8_t* const at = ram(c.r[11] - 4 * (32 - first));
+    if constexpr (first % 2 != 0) {
+        uint32_t value;
+        load_guest(value, at);
+        c.r[first] = __builtin_bswap32(value);
+    }
+#pragma GCC unroll 16
+    for (uint32_t i = first + first % 2; i < 32; i += 2) {
+        uint64_t pair;
+        load_guest(pair, at + 4 * (i - first));
+        pair = swap_words(pair);
+        std::memcpy(c.r + i, &pair, sizeof pair);
+    }
+}
+#endif
+
 struct QuantizerFactors {
     float load[64];
     float store[64];

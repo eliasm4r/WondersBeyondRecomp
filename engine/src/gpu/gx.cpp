@@ -157,6 +157,7 @@ constexpr uint32_t kCopyToFramebuffer = 1u << 14;
 constexpr uint32_t kBpDrawDone = 0x45;
 constexpr uint32_t kBpToken = 0x47;
 constexpr uint32_t kBpTokenInterrupt = 0x48;
+static_assert(kBpTokenInterrupt == kPipeTokenRegister);
 constexpr uint32_t kCopyClear = 1u << 11;
 constexpr uint32_t kPixelFormatRgba6Z24 = 1;
 constexpr uint32_t kPixelFormatZ24 = 3;
@@ -2835,9 +2836,9 @@ void set_cp_register(uint32_t low, uint32_t value) {
     store16(low + 2, static_cast<uint16_t>(value >> 16));
 }
 
-// Room for one more value of 8 bytes after a full pipe.
-uint8_t g_gather_pipe[kGatherPipeSize + 8];
+uint8_t g_gather_pipe[kGatherPipeSize];
 unsigned g_gather_count = 0;
+Pipe g_pipe{};
 
 namespace {
 
@@ -2908,21 +2909,97 @@ struct PipeTarget {
 };
 
 PipeTarget g_target;
-bool g_bp_next = false; // The last value was the command byte of a BP register write.
 
 // Values collect here first: adding to the vector for each one costs more than the rest of the work.
 constexpr size_t kStageSize = 4096;
 uint8_t g_stage[kStageSize + kMostPushedBytes];
 size_t g_staged = 0;
 
-void flush_stage() {
-    g_fifo.insert(g_fifo.end(), g_stage, g_stage + g_staged);
-    g_staged = 0;
-}
-
 // The display list the game is putting together in memory, until it sends commands somewhere else.
 uint32_t g_list_from = 0;
 uint32_t g_list_to = 0;
+
+// The translated code writes values straight to g_pipe.at, which is a place in g_stage or in the display list in memory.
+// What the write-gather pipe and its registers do with them is made up for in one go, when somebody is about to look
+// (settle_pipe). Up to g_settled that has happened.
+uint8_t* g_settled = nullptr;
+// While the pipe is closed or leads to a display list: the last value sent anywhere else was the command byte of a BP
+// register write.
+bool g_bp_next = false;
+constexpr size_t kLargestValue = 8;
+
+// Takes bytes into the write-gather pipe, which passes on 32 at a time.
+void gather(const uint8_t* data, size_t count) {
+    for (size_t done = 0; done < count;) {
+        const size_t part = std::min<size_t>(count - done, kGatherPipeSize - g_gather_count);
+        std::memcpy(g_gather_pipe + g_gather_count, data + done, part);
+        g_gather_count += static_cast<unsigned>(part);
+        done += part;
+        if (g_gather_count == kGatherPipeSize) {
+            gather_pipe_burst();
+            g_gather_count = 0;
+        }
+    }
+}
+
+void settle() {
+    const size_t count = static_cast<size_t>(g_pipe.at - g_settled);
+    if (count == 0) {
+        return;
+    }
+    if (g_target.mode == PipeTarget::kList) {
+        const uint32_t pointer = load_register(g_memory, kPiFifoWritePointer);
+        const uint32_t address = pointer & kFifoPhysicalMask;
+        const uint32_t next = address + static_cast<uint32_t>(count);
+        g_list_from = g_list_to == 0 ? address : std::min(g_list_from, address);
+        g_list_to = std::max(g_list_to, next);
+        store_register(g_memory, kPiFifoWritePointer, (pointer & ~kFifoPhysicalMask) | next);
+    } else {
+        if (g_target.mode == PipeTarget::kLinked) {
+            gather(g_settled, count);
+        }
+        g_staged += count;
+    }
+    g_settled = g_pipe.at;
+}
+
+void open_pipe() {
+    if (g_target.mode == PipeTarget::kList) {
+        constexpr uint32_t kAtOnce = 1u << 16;
+        const uint32_t address = load_register(g_memory, kPiFifoWritePointer) & kFifoPhysicalMask;
+        g_pipe.at = g_memory + address;
+        g_pipe.limit = g_memory + std::min(address + kAtOnce, kFifoPhysicalMask);
+    } else {
+        g_pipe.at = g_stage + g_staged;
+        g_pipe.limit = g_stage + kStageSize - kLargestValue;
+    }
+    g_settled = g_pipe.at;
+    g_pipe.after_bp = g_bp_next && g_target.mode != PipeTarget::kList ? g_pipe.at : nullptr;
+}
+
+void close_pipe() {
+    settle();
+    if (g_pipe.at && g_target.mode != PipeTarget::kList) {
+        g_bp_next = g_pipe.after_bp == g_pipe.at;
+    }
+    g_pipe = {};
+    g_settled = nullptr;
+}
+
+void flush_stage() {
+    settle();
+    g_fifo.insert(g_fifo.end(), g_stage, g_stage + g_staged);
+    g_staged = 0;
+    if (g_pipe.at && g_target.mode != PipeTarget::kList) {
+        close_pipe();
+        open_pipe();
+    }
+}
+
+// Commands that wait in g_stage, with those that are not accounted for yet.
+size_t staged() {
+    return g_staged + (g_target.mode != PipeTarget::kList ? static_cast<size_t>(g_pipe.at - g_settled) : 0);
+}
 
 PipeTarget::Mode find_target(uint32_t pi_raw, uint32_t cp_raw, uint16_t control_raw) {
     if (g_list_to > g_list_from) {
@@ -2945,8 +3022,8 @@ uint16_t swap_bytes(uint16_t value) { return __builtin_bswap16(value); }
 uint32_t swap_bytes(uint32_t value) { return __builtin_bswap32(value); }
 uint64_t swap_bytes(uint64_t value) { return __builtin_bswap64(value); }
 
-template <typename T>
-inline void push_value(T value) {
+// Makes sure that the pipe leads where the registers say and has room for this many bytes.
+void make_ready(size_t count) {
     const uint8_t* memory = g_memory;
     uint32_t pi_base;
     uint32_t cp_base;
@@ -2954,45 +3031,48 @@ inline void push_value(T value) {
     std::memcpy(&pi_base, memory + (kPiFifoBase & kAddressMask), sizeof pi_base);
     std::memcpy(&cp_base, memory + (kCpFifoBaseLow & kAddressMask), sizeof cp_base);
     std::memcpy(&control, memory + (kCpControl & kAddressMask), sizeof control);
-    PipeTarget::Mode mode = g_target.mode;
     if (__builtin_expect(pi_base != g_target.pi_base || cp_base != g_target.cp_base || control != g_target.control, 0)) {
-        mode = find_target(pi_base, cp_base, control);
+        close_pipe();
+        find_target(pi_base, cp_base, control);
     }
-    const T swapped = swap_bytes(value);
-    if (mode == PipeTarget::kList) {
-        uint32_t pointer = load_register(memory, kPiFifoWritePointer);
-        uint32_t address = pointer & kFifoPhysicalMask;
-        std::memcpy(g_memory + address, &swapped, sizeof swapped);
-        g_list_from = g_list_to == 0 ? address : std::min(g_list_from, address);
-        g_list_to = std::max(g_list_to, address + static_cast<uint32_t>(sizeof swapped));
-        store_register(g_memory, kPiFifoWritePointer, (pointer & ~kFifoPhysicalMask) | (address + static_cast<uint32_t>(sizeof swapped)));
-        return;
+    if (!g_pipe.at) {
+        open_pipe();
     }
-    if constexpr (sizeof value == 4) {
-        if (__builtin_expect(g_bp_next, 0) && (value >> 24) == kBpTokenInterrupt) {
-            g_token_sent = static_cast<uint32_t>(value) & 0xFFFF;
-        }
-    }
-    g_bp_next = sizeof value == 1 && value == 0x61;
-    if (mode == PipeTarget::kLinked) {
-        std::memcpy(g_gather_pipe + g_gather_count, &swapped, sizeof swapped);
-        g_gather_count += sizeof swapped;
-        if (g_gather_count >= kGatherPipeSize) {
-            gather_pipe_burst();
-            g_gather_count -= kGatherPipeSize;
-            std::memcpy(g_gather_pipe, g_gather_pipe + kGatherPipeSize, 8);
-        }
-    }
-    std::memcpy(g_stage + g_staged, &swapped, sizeof swapped);
-    g_staged += sizeof swapped;
-    if (__builtin_expect(g_staged >= kStageSize, 0)) {
-        flush_stage();
-        if (g_fifo.size() >= kFlushThreshold) {
-            process();
+    if (g_pipe.at + count > g_pipe.limit + kLargestValue) {
+        if (g_target.mode == PipeTarget::kList) {
+            close_pipe();
+            open_pipe();
+        } else {
+            flush_stage();
+            if (g_fifo.size() >= kFlushThreshold) {
+                process();
+            }
         }
     }
 }
 
+// For what the translated code does not write by itself.
+template <typename T>
+void push_value(T value) {
+    static_assert(sizeof value <= kLargestValue);
+    make_ready(sizeof value);
+    if constexpr (sizeof value == 4) {
+        if (g_pipe.after_bp == g_pipe.at && (value >> 24) == kBpTokenInterrupt && g_target.mode != PipeTarget::kList) {
+            g_token_sent = static_cast<uint32_t>(value) & 0xFFFF;
+        }
+    }
+    const T swapped = swap_bytes(value);
+    std::memcpy(g_pipe.at, &swapped, sizeof swapped);
+    g_pipe.at += sizeof swapped;
+    if (sizeof value == 1 && value == kPipeBpCommand) {
+        g_pipe.after_bp = g_pipe.at;
+    }
+}
+
+}
+
+void settle_pipe() {
+    close_pipe();
 }
 
 void push8(uint8_t value) {
@@ -3012,47 +3092,10 @@ void push64(uint64_t value) {
 }
 
 void push_bytes(const uint8_t* data, size_t count) {
-    const uint8_t* memory = g_memory;
-    uint32_t pi_base;
-    uint32_t cp_base;
-    uint16_t control;
-    std::memcpy(&pi_base, memory + (kPiFifoBase & kAddressMask), sizeof pi_base);
-    std::memcpy(&cp_base, memory + (kCpFifoBaseLow & kAddressMask), sizeof cp_base);
-    std::memcpy(&control, memory + (kCpControl & kAddressMask), sizeof control);
-    PipeTarget::Mode mode = g_target.mode;
-    if (pi_base != g_target.pi_base || cp_base != g_target.cp_base || control != g_target.control) {
-        mode = find_target(pi_base, cp_base, control);
-    }
-    if (mode == PipeTarget::kList) {
-        uint32_t pointer = register32(kPiFifoWritePointer);
-        uint32_t address = pointer & kFifoPhysicalMask;
-        std::memcpy(g_memory + address, data, count);
-        g_list_from = g_list_to == 0 ? address : std::min(g_list_from, address);
-        g_list_to = std::max(g_list_to, address + static_cast<uint32_t>(count));
-        store32(kPiFifoWritePointer, (pointer & ~kFifoPhysicalMask) | (address + static_cast<uint32_t>(count)));
-        return;
-    }
-    g_bp_next = false;
-    if (mode == PipeTarget::kLinked) {
-        for (size_t done = 0; done < count;) {
-            size_t part = std::min<size_t>(count - done, kGatherPipeSize - g_gather_count);
-            std::memcpy(g_gather_pipe + g_gather_count, data + done, part);
-            g_gather_count += static_cast<unsigned>(part);
-            done += part;
-            if (g_gather_count == kGatherPipeSize) {
-                gather_pipe_burst();
-                g_gather_count = 0;
-            }
-        }
-    }
-    std::memcpy(g_stage + g_staged, data, count);
-    g_staged += count;
-    if (__builtin_expect(g_staged >= kStageSize, 0)) {
-        flush_stage();
-        if (g_fifo.size() >= kFlushThreshold) {
-            process();
-        }
-    }
+    make_ready(count);
+    std::memcpy(g_pipe.at, data, count);
+    g_pipe.at += count;
+    g_pipe.after_bp = nullptr;
 }
 
 void push(uint64_t value, unsigned bytes) {
@@ -3467,7 +3510,7 @@ void process() {
         switch_profiler::watch_current_thread(switch_profiler::kGame);
 #endif
     }
-    if (g_staged != 0) {
+    if (staged() != 0) {
         flush_stage();
     }
     if (g_fifo.empty()) {
@@ -3488,7 +3531,7 @@ void process_soon() {
     constexpr size_t kEnough = 16384;
     constexpr std::chrono::microseconds kLongest(200);
     static std::chrono::steady_clock::time_point handed{};
-    size_t waiting = g_fifo.size() + g_staged;
+    size_t waiting = g_fifo.size() + staged();
     if (waiting == 0 && g_cpu_clock_known.load(std::memory_order_relaxed)) {
         return;
     }

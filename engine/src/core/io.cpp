@@ -31,6 +31,11 @@ bool exi_register(uint32_t address) {
     return (address >> 12) == 0xCD006 && (address & 0xFC0) == 0x800;
 }
 
+// The registers that say where the graphics pipe leads and how far it has got.
+bool pipe_register(uint32_t address) {
+    return (address >> 12) == 0xCC000 || (address >> 12) == 0xCC003;
+}
+
 const bool g_note_plain = std::getenv("WP_LOG_MMIO") != nullptr;
 
 // The game does most of its matrix work in the locked cache, which only lies behind the device registers by address.
@@ -72,6 +77,9 @@ uint16_t read16(uint32_t address) {
     if (dsp_register(address)) {
         return dsp::read16(address);
     }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
+    }
     return read_memory<uint16_t>(address, [](uint16_t v) { return __builtin_bswap16(v); });
 }
 
@@ -95,6 +103,9 @@ uint32_t read32(uint32_t address) {
     }
     if (exi_register(address)) {
         return exi::read32(address);
+    }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
     }
     return read_memory<uint32_t>(address, [](uint32_t v) { return __builtin_bswap32(v); });
 }
@@ -120,6 +131,9 @@ void write16(uint32_t address, uint16_t value) {
     if (dsp_register(address)) {
         dsp::write16(address, value);
         return;
+    }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
     }
     write_memory<uint16_t>(address, value, [](uint16_t v) { return __builtin_bswap16(v); });
 }
@@ -154,6 +168,9 @@ void write32(uint32_t address, uint32_t value) {
     if (exi_register(address)) {
         exi::write32(address, value);
         return;
+    }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
     }
     if (address == 0xCC001008) {
         write_memory<uint16_t>(address, static_cast<uint16_t>(value >> 16), [](uint16_t v) { return __builtin_bswap16(v); });

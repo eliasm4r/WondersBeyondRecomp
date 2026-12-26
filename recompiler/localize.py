@@ -17,10 +17,14 @@ the graphics pipe go straight to it.
 --hot names a text file with one address per line: functions that ran often in a recording from the console. The linker
 puts them next to each other, so that the processor finds more of them in its caches.
 
+--calls names a CSV file (return_address,target): calls through a pointer that nearly always reached the same function in a
+recording from the console. They compare the pointer with it and call it directly, which needs no table and tells the
+processor where it goes.
+
 --native names a CSV file (address,name) of guest functions with a native version: bool wp::game::name(Cpu&), which returns
 false to leave the call to the translated function.
 
-python3 recompiler/localize.py [--native FILE] [--hot FILE] OUTPUT_FOLDER generated/dol/*.cpp
+python3 recompiler/localize.py [--native FILE] [--hot FILE] [--calls FILE] OUTPUT_FOLDER generated/dol/*.cpp
 """
 import argparse
 import collections
@@ -33,6 +37,7 @@ CALL = re.compile(r"^( *)(?:(f_[0-9a-f]{8})\(c\)|wp::call\(c, [^;]*\));$", re.M)
 FIELD = re.compile(r"\bc\.(?:(?:r|f|ps1|cr)\[\d+\]|lr\b|ctr\b|fpscr\b|xer_(?:so|ov|ca|byte_count)\b)")
 RESUME = re.compile(r"^    if \(wp::g_resume_address != 0\).*?^    \}\n", re.M | re.S)
 SAVE_RESTORE = range(0x803FFC80, 0x803FFF00)
+INDIRECT = re.compile(r"^( *c\.lr = (0x[0-9a-f]{8})u;\n)( *)wp::call\(c, c\.ctr\);\n", re.M)
 SHORTEST = 1500
 
 MEMORY = {"rd8", "rd16", "rd32", "rd64", "wr8", "wr16", "wr32", "wr64", "rd16_reversed", "rd32_reversed", "wr16_reversed", "wr32_reversed",
@@ -50,6 +55,7 @@ KNOWN = MEMORY | VALUES | CARRY | CONDITION | FLOAT | PAIRED | QUANTIZED
 ROUNDED = PAIRED - {"ps_sel", "ps_merge", "ps_mr", "ps_neg", "ps_abs", "ps_nabs"}
 # These have a version for registers that all hold single precision values (ps_add_single and so on in wp/cpu.h).
 IN_SINGLE = {"ps_add", "ps_sub", "ps_mul", "ps_muls0", "ps_muls1", "ps_madd", "ps_madds0", "ps_madds1"}
+DIRECT = re.compile(r"\[\[likely\]\] (f_[0-9a-f]{8})\(c\); else wp::call\(")
 COUNTING = re.compile(r"^(L_\w+):\n *c\.r\[(\d+)\] = c\.r\[\2\] \+ (0x[0-9a-f]+u);\n *c\.ctr--;\n *if \(c\.ctr != 0\) \{\n *WP_POLL\(c\);\n *goto \1;\n *\}\n", re.M)
 
 PRELUDE = """#define WP_LOCAL_POLL do { if (--::wp::g_poll_counter == 0) [[unlikely]] { WP_LOCAL_STORE; ::wp::poll_interrupts(wp_cpu); WP_LOCAL_LOAD; } } while (0)
@@ -277,11 +283,33 @@ def local_comparisons(body):
 
 
 class Localizer:
-    def __init__(self, sources, native, hot):
+    def __init__(self, sources, native, hot, calls):
         self.native = native
         self.hot = hot
+        self.calls = calls
         self.helpers = {match[1]: known_places(match[2], True) for text in sources for match in FUNCTION.finditer(text) if int(match[1][2:], 16) in SAVE_RESTORE}
         self.counts = collections.Counter()
+
+    def helper(self, name):
+        """The body of a save or restore helper: for the integer registers, one step that handles two at a time."""
+        lines = self.expanded(name)
+        first = 32 - len(lines) // 2 if lines else 32
+        for pattern, step in ((r"wp::wr32_ram(ea, c.r[{}]);", "save_registers"), (r"c.r[{}] = wp::rd32_ram(ea);", "restore_registers")):
+            expected = [text for i in range(first, 32) for text in (f"ea = c.r[11] + {4 * (i - 32) & 0xFFFFFFFF:#x}u;", pattern.format(i))]
+            if lines and lines == expected:
+                self.counts["register helpers"] += 1
+                return f"    wp::{step}<{first}>(c);\n"
+        return self.helpers[name]
+
+    def direct_calls(self, body):
+        """Calls through a pointer that reached one function in a recording: compared with it first, then called directly."""
+        def direct(match):
+            target = self.calls.get(int(match[2], 16))
+            if target is None:
+                return match[0]
+            self.counts["direct calls"] += 1
+            return f"{match[1]}{match[3]}if (c.ctr == {target:#x}u) [[likely]] f_{target:08x}(c); else wp::call(c, c.ctr);\n"
+        return INDIRECT.sub(direct, body)
 
     def expanded(self, name):
         """The statements of a save or restore helper, following it into the next one, or None."""
@@ -307,7 +335,12 @@ class Localizer:
         return call[0] if lines is None else "\n".join(call[1] + line for line in lines)
 
     def convert(self, match):
-        text = self.converted(match)
+        """Every function has line numbers of its own: the compiler only accepts counts (WP_TRAINING) for a function whose file
+        and line are the same as before, and those would change with the folder of the build and with every other function."""
+        return f'#line 1 "{match[1]}"\n' + self.marked(match)
+
+    def marked(self, match):
+        text = self.direct_calls(self.converted(match))
         if match[1] in self.hot:
             self.counts["hot"] += 1
             text = f"[[gnu::hot]] void {match[1]}(wp::Cpu&);\n{text}"
@@ -331,7 +364,7 @@ class Localizer:
         original = COUNTING.sub(lambda loop: f"    c.r[{loop[2]}] = c.r[{loop[2]}] + {loop[3]} * c.ctr;\n    c.ctr = 0;\n", match[2])
         self.counts["counting loops"] += original != match[2]
         if name in self.helpers:
-            return f"void {name}(wp::Cpu& c) {{\n{self.helpers[name]}}}\n"
+            return f"void {name}(wp::Cpu& c) {{\n{self.helper(name)}}}\n"
         original = known_places(original)
         body = CALL.sub(self.written_out, original)
         resumes = RESUME.search(body)
@@ -372,6 +405,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--native", type=Path)
     parser.add_argument("--hot", type=Path)
+    parser.add_argument("--calls", type=Path)
     parser.add_argument("output", type=Path)
     parser.add_argument("sources", type=Path, nargs="+")
     options = parser.parse_args()
@@ -381,10 +415,19 @@ def main():
         with open(options.native, newline="") as handle:
             native = {f"f_{int(row['address'], 16):08x}": row["name"] for row in csv.DictReader(handle)}
     hot = {f"f_{int(line, 16):08x}" for line in options.hot.read_text().split()} if options.hot else set()
-    localizer = Localizer(texts.values(), native, hot)
+    calls = {}
+    if options.calls:
+        with open(options.calls, newline="") as handle:
+            calls = {int(row["return_address"], 16): int(row["target"], 16) for row in csv.DictReader(handle)}
+        known = {int(match[1][2:], 16) for text in texts.values() for match in FUNCTION.finditer(text)}
+        calls = {site: target for site, target in calls.items() if target in known}
+    localizer = Localizer(texts.values(), native, hot, calls)
     options.output.mkdir(parents=True, exist_ok=True)
     for path, text in texts.items():
-        result = PRELUDE + FUNCTION.sub(localizer.convert, text)
+        body = FUNCTION.sub(localizer.convert, text)
+        targets = sorted(set(DIRECT.findall(body)))
+        declared = "namespace wp { struct Cpu; }\n" + "".join(f"void {target}(wp::Cpu&);\n" for target in targets) if targets else ""
+        result = PRELUDE + declared + body
         target = options.output / path.name
         if not target.exists() or target.read_text() != result:
             target.write_text(result)

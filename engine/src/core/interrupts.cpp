@@ -1,8 +1,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 
 #include "wp/fast_clock.h"
 #include "wp/audio.h"
@@ -61,6 +63,39 @@ std::chrono::microseconds retrace_period() {
 Clock::time_point g_next_retrace = Clock::now() + kPalPeriod;
 bool g_in_interrupt = false;
 
+// The registers of interrupted code, kept and put back around an interrupt. Of the 1024 special registers only those the
+// game or the engine ever touch are kept: the rest never changes, and copying them took longer than most interrupts.
+class KeptCpu {
+public:
+    explicit KeptCpu(const Cpu& c) {
+        std::memcpy(m_registers, &c, sizeof m_registers);
+        uint32_t* to = m_special;
+        for (const Range& range : kUsed) {
+            std::memcpy(to, c.spr + range.first, range.count * sizeof *to);
+            to += range.count;
+        }
+    }
+
+    void put_back(Cpu& c) const {
+        std::memcpy(static_cast<void*>(&c), m_registers, sizeof m_registers);
+        const uint32_t* from = m_special;
+        for (const Range& range : kUsed) {
+            std::memcpy(c.spr + range.first, from, range.count * sizeof *from);
+            from += range.count;
+        }
+    }
+
+private:
+    struct Range {
+        uint32_t first;
+        uint32_t count;
+    };
+    static constexpr Range kUsed[] = {{0, 32}, {272, 16}, {528, 16}, {560, 16}, {912, 12}, {936, 24}, {1008, 12}};
+    static constexpr uint32_t kUsedCount = 32 + 16 + 16 + 16 + 12 + 24 + 12;
+    alignas(16) uint8_t m_registers[offsetof(Cpu, spr)];
+    uint32_t m_special[kUsedCount];
+};
+
 bool arm_video_interrupt() {
     bool armed = false;
     for (uint32_t address : kVideoInterruptRegisters) {
@@ -95,7 +130,9 @@ void deliver_decrementer(Cpu& c) {
     if (handler == 0 || context == 0) {
         return;
     }
-    Cpu interrupted = c;
+    const KeptCpu interrupted(c);
+    const uint32_t link = c.lr;
+    const uint32_t state = c.msr;
 #ifdef WP_TRACE
     size_t trace_depth = g_call_depth;
 #endif
@@ -108,9 +145,9 @@ void deliver_decrementer(Cpu& c) {
 #else
     if (_setjmp(point) == 0) {
 #endif
-        c = interrupted;
-        c.spr[26] = interrupted.lr;
-        c.spr[27] = interrupted.msr;
+        interrupted.put_back(c);
+        c.spr[26] = link;
+        c.spr[27] = state;
         c.msr &= ~kMsrExternalInterrupt;
         c.r[3] = kDecrementerException;
         c.r[4] = context;
@@ -118,7 +155,7 @@ void deliver_decrementer(Cpu& c) {
         call(c, handler);
     }
     forget_saved_context(context, &point);
-    c = interrupted;
+    interrupted.put_back(c);
 #ifdef WP_TRACE
     g_call_depth = trace_depth;
 #endif
@@ -130,37 +167,37 @@ void deliver_external_interrupt(Cpu& c, uint32_t index) {
     if (handler == 0) {
         return;
     }
-    Cpu saved = c;
+    const KeptCpu saved(c);
     g_in_interrupt = true;
     c.msr &= ~kMsrExternalInterrupt;
     c.r[3] = index;
     c.r[4] = rd32(kCurrentContext);
     call(c, handler);
-    c = saved;
+    saved.put_back(c);
     leave_interrupt();
     c.r[3] = 0;
     static const uint32_t select_thread = symbol_address("OSSelectThread");
     call(c, select_thread);
-    c = saved;
+    saved.put_back(c);
 }
 
 void deliver_callback(Cpu& c, uint32_t function) {
     if (function == 0) {
         return;
     }
-    Cpu saved = c;
+    const KeptCpu saved(c);
     bool was_in_interrupt = g_in_interrupt;
     g_in_interrupt = true;
     c.msr &= ~kMsrExternalInterrupt;
     call(c, function);
-    c = saved;
+    saved.put_back(c);
     g_in_interrupt = was_in_interrupt;
     if (!was_in_interrupt) {
         leave_interrupt();
         c.r[3] = 0;
         static const uint32_t select_thread = symbol_address("OSSelectThread");
         call(c, select_thread);
-        c = saved;
+        saved.put_back(c);
     }
 }
 
@@ -169,19 +206,19 @@ void deliver_video_interrupt(Cpu& c) {
     if (handler == 0 || !arm_video_interrupt()) {
         return;
     }
-    Cpu saved = c;
+    const KeptCpu saved(c);
     g_in_interrupt = true;
     c.msr &= ~kMsrExternalInterrupt;
     c.r[3] = kVideoInterrupt;
     c.r[4] = rd32(kCurrentContext);
     call(c, handler);
-    c = saved;
+    saved.put_back(c);
     video::present();
     leave_interrupt();
     c.r[3] = 0;
     static const uint32_t select_thread = symbol_address("OSSelectThread");
     call(c, select_thread);
-    c = saved;
+    saved.put_back(c);
 }
 
 }
@@ -238,12 +275,15 @@ void poll_interrupts(Cpu& c) {
         constexpr std::chrono::microseconds kLook(50); // Less than the time a decrementer is known to be near.
         static Clock::time_point look{};
         const Clock::time_point now = Clock::now();
-        if (now < look && look - now <= kLook && !gx::interrupt_waiting() && !decrementer_due()) {
-            quick_polls = 0;
-            if (decrementer_imminent()) {
-                g_poll_counter = 1;
+        if (now < look && look - now <= kLook && !gx::interrupt_waiting()) {
+            const DecrementerState decrementer = decrementer_state();
+            if (!decrementer.due) {
+                quick_polls = 0;
+                if (decrementer.imminent) {
+                    g_poll_counter = 1;
+                }
+                return;
             }
-            return;
         }
         look = now + kLook;
     }

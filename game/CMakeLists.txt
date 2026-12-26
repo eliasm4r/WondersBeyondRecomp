@@ -26,6 +26,7 @@ if(WP_FAST_GUEST)
     set(WP_LOCAL_DIR "${CMAKE_CURRENT_BINARY_DIR}/localized")
     set(WP_LOCAL_NATIVE "${CMAKE_CURRENT_SOURCE_DIR}/analysis/native_functions.csv")
     set(WP_LOCAL_HOT "${CMAKE_CURRENT_SOURCE_DIR}/analysis/hot_functions.txt")
+    set(WP_LOCAL_CALLS "${CMAKE_CURRENT_SOURCE_DIR}/analysis/direct_calls.csv")
     set(WP_LOCAL_SOURCES)
     foreach(source ${WP_DOL_SOURCES})
         get_filename_component(name "${source}" NAME)
@@ -33,9 +34,9 @@ if(WP_FAST_GUEST)
     endforeach()
     set(WP_LOCAL_STAMP "${WP_LOCAL_DIR}/localized.stamp")
     add_custom_command(OUTPUT "${WP_LOCAL_STAMP}" BYPRODUCTS ${WP_LOCAL_SOURCES}
-        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/recompiler/localize.py" --native "${WP_LOCAL_NATIVE}" --hot "${WP_LOCAL_HOT}" "${WP_LOCAL_DIR}" ${WP_DOL_SOURCES}
+        COMMAND Python3::Interpreter "${CMAKE_SOURCE_DIR}/recompiler/localize.py" --native "${WP_LOCAL_NATIVE}" --hot "${WP_LOCAL_HOT}" --calls "${WP_LOCAL_CALLS}" "${WP_LOCAL_DIR}" ${WP_DOL_SOURCES}
         COMMAND ${CMAKE_COMMAND} -E touch "${WP_LOCAL_STAMP}"
-        DEPENDS "${CMAKE_SOURCE_DIR}/recompiler/localize.py" "${WP_LOCAL_NATIVE}" "${WP_LOCAL_HOT}" ${WP_DOL_SOURCES} VERBATIM)
+        DEPENDS "${CMAKE_SOURCE_DIR}/recompiler/localize.py" "${WP_LOCAL_NATIVE}" "${WP_LOCAL_HOT}" "${WP_LOCAL_CALLS}" ${WP_DOL_SOURCES} VERBATIM)
     set_source_files_properties(${WP_LOCAL_SOURCES} PROPERTIES GENERATED TRUE OBJECT_DEPENDS "${WP_LOCAL_STAMP}")
     set(WP_DOL_SOURCES ${WP_LOCAL_SOURCES})
     set_property(SOURCE ${WP_DOL_SOURCES} ${WP_MODULE_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS WP_FAST_GUEST)
@@ -59,6 +60,7 @@ if(WP_FAST_GUEST)
     target_compile_options(pokepark2_code PRIVATE -ffp-contract=off)
 endif()
 target_compile_options(pokepark2_code PRIVATE -Wall -Wextra -Wno-unused-label -Wno-unused-parameter -Wno-clobbered)
+wp_training(pokepark2_code)
 
 if(ANDROID)
     add_library(pokepark2 SHARED)

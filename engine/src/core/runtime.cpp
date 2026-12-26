@@ -43,6 +43,7 @@ uint8_t* g_memory = nullptr;
 namespace {
 
 constexpr uint64_t kTimeBaseHz = 60750000;
+constexpr uint64_t kDecrementerWindow = kTimeBaseHz / 10000; // How long before it is due a decrementer counts as near.
 constexpr size_t kReportedFrames = 24;
 
 void dump_memory() {
@@ -244,16 +245,24 @@ void print_profile() {}
 
 namespace {
 
-// The functions called through pointers lately. Two share each place, so that a pair the game keeps alternating between
-// does not have to be searched for every time. Distances from search_and_call instead of pointers keep the table small.
+// The functions called through pointers so far. Most calls waited for this table to come from memory when it was spread over
+// 128 KB, so it is small and filled densely: eight functions share a line of the cache, and one that is not at its place is
+// at one of the next. Distances from search_and_call instead of pointers halve it.
 struct CalledFunction {
     uint32_t address = 0;
     int32_t distance = 0;
 };
-constexpr uint32_t kCalledPlaces = 8192;
-alignas(16) CalledFunction g_called[kCalledPlaces][2];
+constexpr uint32_t kCalledBits = 12;
+constexpr uint32_t kCalledPlaces = 1u << kCalledBits;
+constexpr uint32_t kMostCalled = kCalledPlaces * 3 / 4;
+alignas(64) CalledFunction g_called[kCalledPlaces];
+uint32_t g_called_count = 0;
 
-[[gnu::noinline]] void search_and_call(Cpu& c, uint32_t address, CalledFunction* place) {
+inline uint32_t called_place(uint32_t address) {
+    return (address * 0x9E3779B1u) >> (32 - kCalledBits);
+}
+
+[[gnu::noinline]] void search_and_call(Cpu& c, uint32_t address) {
     const FunctionEntry* end = g_function_table + g_function_count;
     const FunctionEntry* it = std::lower_bound(
         g_function_table, end, address,
@@ -266,29 +275,34 @@ alignas(16) CalledFunction g_called[kCalledPlaces][2];
     }
     intptr_t distance = reinterpret_cast<intptr_t>(it->function) - reinterpret_cast<intptr_t>(&search_and_call);
     if (distance == static_cast<int32_t>(distance) && distance != 0) {
-        place[1] = place[0];
-        place[0] = {address, static_cast<int32_t>(distance)};
+        if (g_called_count >= kMostCalled) { // Start over with those that are called now.
+            std::fill(std::begin(g_called), std::end(g_called), CalledFunction{});
+            g_called_count = 0;
+        }
+        uint32_t place = called_place(address);
+        while (g_called[place].distance != 0) {
+            place = (place + 1) & (kCalledPlaces - 1);
+        }
+        g_called[place] = {address, static_cast<int32_t>(distance)};
+        g_called_count++;
     }
     it->function(c);
-}
-
-inline void call_at(Cpu& c, int32_t distance) {
-    reinterpret_cast<void (*)(Cpu&)>(reinterpret_cast<intptr_t>(&search_and_call) + distance)(c);
 }
 
 }
 
 void call(Cpu& c, uint32_t address) {
-    CalledFunction* place = g_called[(address >> 2) & (kCalledPlaces - 1)];
-    if (__builtin_expect(place[0].address == address && place[0].distance != 0, 1)) {
-        call_at(c, place[0].distance);
-        return;
+    for (uint32_t place = called_place(address);; place = (place + 1) & (kCalledPlaces - 1)) {
+        const CalledFunction called = g_called[place];
+        if (__builtin_expect(called.address == address && called.distance != 0, 1)) {
+            reinterpret_cast<void (*)(Cpu&)>(reinterpret_cast<intptr_t>(&search_and_call) + called.distance)(c);
+            return;
+        }
+        if (called.distance == 0) {
+            search_and_call(c, address);
+            return;
+        }
     }
-    if (place[1].address == address && place[1].distance != 0) {
-        call_at(c, place[1].distance);
-        return;
-    }
-    search_and_call(c, address, place);
 }
 
 void missing_function(Cpu& c, uint32_t address) {
@@ -389,14 +403,22 @@ uint32_t get_decrementer(Cpu&) {
 // it: its 60 Hz input alarm and its 30 Hz frame alarm are due together, and the frame must see the input tick,
 // or it alternates between one and three logic steps and skips every other frame (15 fps).
 bool decrementer_imminent() {
-    constexpr uint64_t kWindow = kTimeBaseHz / 10000;
     // Once near it stays near until it is set again, so the clock need not be read any more.
-    g_decrementer_near = g_decrementer_near || time_base() + kWindow >= g_decrementer_deadline;
+    g_decrementer_near = g_decrementer_near || time_base() + kDecrementerWindow >= g_decrementer_deadline;
     return g_decrementer_armed && g_decrementer_near;
 }
 
 bool decrementer_due() {
     return g_decrementer_armed && time_base() >= g_decrementer_deadline;
+}
+
+DecrementerState decrementer_state() {
+    if (!g_decrementer_armed) {
+        return {false, false};
+    }
+    const uint64_t now = time_base();
+    g_decrementer_near = g_decrementer_near || now + kDecrementerWindow >= g_decrementer_deadline;
+    return {now >= g_decrementer_deadline, g_decrementer_near};
 }
 
 void decrementer_fired() {
@@ -426,7 +448,9 @@ uint64_t time_base() {
     static const clock::time_point origin = clock::now();
     static const uint64_t start = wall_clock_ticks();
     uint64_t elapsed = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(clock::now() - origin).count());
-    return start + elapsed / 1000000000ull * kTimeBaseHz + elapsed % 1000000000ull * kTimeBaseHz / 1000000000ull;
+    // 243 ticks are 4000 ns. This stays within 64 bits for two years.
+    static_assert(kTimeBaseHz / 1000 * 4000 == 243 * 1000000ull);
+    return start + elapsed * 243 / 4000;
 }
 
 }

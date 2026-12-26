@@ -1,7 +1,10 @@
 #include "reverb.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstring>
+#include <iterator>
+#include <type_traits>
 
 #include "wp/memory.h"
 #include "wp/threads.h"
@@ -49,38 +52,59 @@ constexpr uint32_t kOne = 0xFFFFADD0;
 constexpr uint32_t kLateScale = 0xFFFFADD4;
 constexpr uint32_t kCrosstalkScale = 0xFFFFADD8;
 
-float load(const uint8_t* at) {
-    uint32_t bits;
-    std::memcpy(&bits, at, sizeof bits);
-    bits = __builtin_bswap32(bits);
-    float value;
-    std::memcpy(&value, &bits, sizeof value);
+// Four values at once. The game's are big endian, so the bytes of each are turned around on the way in and out.
+typedef float Floats __attribute__((vector_size(16)));
+typedef int32_t Words __attribute__((vector_size(16)));
+typedef uint32_t Unsigned __attribute__((vector_size(16)));
+typedef uint8_t Bytes __attribute__((vector_size(16)));
+constexpr uint32_t kLanes = 4;
+
+// Calls work(place, how many) for a number of values: with the constant four as long as it can, so that the compiler knows it.
+template <typename Work>
+inline __attribute__((always_inline)) void in_fours(uint32_t count, Work work) {
+    uint32_t i = 0;
+    for (; i + kLanes <= count; i += kLanes) {
+        work(i, std::integral_constant<uint32_t, kLanes>{});
+    }
+    if (i < count) {
+        work(i, count - i);
+    }
+}
+
+template <typename Wide>
+inline Wide load_as(const uint8_t* at, uint32_t count) {
+    Bytes bytes{};
+    std::memcpy(&bytes, at, count * 4);
+    return reinterpret_cast<Wide>(__builtin_shufflevector(bytes, bytes, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12));
+}
+
+template <typename Wide>
+inline void store_as(uint8_t* at, Wide value, uint32_t count) {
+    Bytes bytes = reinterpret_cast<Bytes>(value);
+    bytes = __builtin_shufflevector(bytes, bytes, 3, 2, 1, 0, 7, 6, 5, 4, 11, 10, 9, 8, 15, 14, 13, 12);
+    std::memcpy(at, &bytes, count * 4);
+}
+
+inline Floats load(const uint8_t* at, uint32_t count) { return load_as<Floats>(at, count); }
+inline Words load_words(const uint8_t* at) { return load_as<Words>(at, kLanes); }
+
+// Up to four values of a block.
+inline Floats take(const float* from, uint32_t count) {
+    Floats value{};
+    std::memcpy(&value, from, count * sizeof(float));
     return value;
 }
 
-void store(uint8_t* at, float value) {
-    uint32_t bits;
-    std::memcpy(&bits, &value, sizeof bits);
-    bits = __builtin_bswap32(bits);
-    std::memcpy(at, &bits, sizeof bits);
+inline void keep(float* to, Floats value, uint32_t count) {
+    std::memcpy(to, &value, count * sizeof(float));
 }
 
-uint32_t load_word(const uint8_t* at) {
-    uint32_t value;
-    std::memcpy(&value, at, sizeof value);
-    return __builtin_bswap32(value);
-}
-
-void store_word(uint8_t* at, uint32_t value) {
-    value = __builtin_bswap32(value);
-    std::memcpy(at, &value, sizeof value);
-}
-
-uint32_t truncated(float value) {
-    if (!(value > -2147483648.0f)) {
-        return 0x80000000;
-    }
-    return value >= 2147483648.0f ? 0x7FFFFFFF : static_cast<uint32_t>(static_cast<int32_t>(value));
+// To whole numbers as the console does it: towards zero, and to the nearest end of the range outside of it.
+inline Words truncated(Floats value) {
+    const Words high = value >= 2147483648.0f;
+    const Words low = ~(value > -2147483648.0f);
+    const Floats inside = reinterpret_cast<Floats>(reinterpret_cast<Words>(value) & ~(high | low));
+    return __builtin_convertvector(inside, Words) | (high & 0x7FFFFFFF) | (low & INT32_MIN);
 }
 
 bool in_ram(uint32_t address, uint32_t bytes) {
@@ -95,8 +119,21 @@ struct Ring {
     uint32_t position;
     uint32_t size;
     uint8_t* at() const { return values + 4 * position; }
-    void step() { position = position + 1 < size ? position + 1 : 0; }
+
+    // Calls work(place in the ring, place in the block, how many) for a block of samples, in pieces that do not wrap around.
+    template <typename Work>
+    void pass(Work work) {
+        for (uint32_t done = 0; done < kSamples;) {
+            const uint32_t count = std::min<uint32_t>(kSamples - done, size - position);
+            uint8_t* place = at();
+            in_fours(count, [&](uint32_t i, auto lanes) { work(place + 4 * i, done + i, lanes); });
+            done += count;
+            position = position + count < size ? position + count : 0;
+        }
+    }
 };
+
+using Block = float[kSamples];
 
 struct Channel {
     uint8_t* early;
@@ -115,11 +152,34 @@ bool open_ring(Ring& ring, uint32_t line, uint32_t position, uint32_t size) {
     return size != 0 && size <= kLongestLine && position < size && in_ram(line, 4 * size);
 }
 
-float all_pass(Ring& ring, float value, float gain) {
-    float old = load(ring.at());
-    float kept = value + old * gain;
-    store(ring.at(), kept);
-    return old - kept * gain;
+void all_pass(Ring& ring, Block& block, float gain) {
+    ring.pass([&](uint8_t* place, uint32_t i, auto count) {
+        const Floats old = load(place, count);
+        const Floats kept = take(block + i, count) + old * gain;
+        store_as(place, kept, count);
+        keep(block + i, old - kept * gain, count);
+    });
+}
+
+// The early reflections: two taps and the oldest value of a ring the new values go into. A tap may follow the place that is
+// written closely, so a piece is never longer than the way between them.
+void reflect(uint8_t* line, uint32_t size, const uint32_t (&first)[3], const float (&gain)[3], const Block& input, Block& out) {
+    uint32_t at[3] = {first[0], first[1], first[2]};
+    const uint32_t behind = std::min(at[0] < at[2] ? at[2] - at[0] : size - (at[0] - at[2]), at[1] < at[2] ? at[2] - at[1] : size - (at[1] - at[2]));
+    for (uint32_t done = 0; done < kSamples;) {
+        const uint32_t count = std::min({static_cast<uint32_t>(kSamples) - done, behind, size - at[0], size - at[1], size - at[2]});
+        in_fours(count, [&](uint32_t i, auto lanes) {
+            uint8_t* oldest = line + 4 * (at[2] + i);
+            Floats sum = gain[0] * load(line + 4 * (at[0] + i), lanes) + gain[1] * load(line + 4 * (at[1] + i), lanes);
+            sum = gain[2] * load(oldest, lanes) + sum;
+            store_as(oldest, take(input + done + i, lanes), lanes);
+            keep(out + done + i, sum, lanes);
+        });
+        done += count;
+        for (uint32_t& position : at) {
+            position = position + count < size ? position + count : 0;
+        }
+    }
 }
 
 }
@@ -190,59 +250,74 @@ bool reverb_block(Cpu& c) {
     const float extra_gain = rdf32(state + kExtraGain);
     const float comb_gain[3] = {rdf32(state + kCombGains), rdf32(state + kCombGains + 4), rdf32(state + kCombGains + 8)};
 
-    for (uint32_t sample = 0; sample < 4 * kSamples; sample += 4) {
-        float mixed[kChannels];
-        for (int n = 0; n < kChannels; n++) {
-            Channel& channel = channels[n];
-            uint32_t word = load_word(channel.samples + sample);
+    // The game goes through all of this sample by sample. Every delay is a ring of its own, so one stage after the other over
+    // the whole block gives the same values in the same order, four at a time.
+    alignas(16) Block reflections[kChannels];
+    alignas(16) Block late[kChannels];
+    for (int n = 0; n < kChannels; n++) {
+        Channel& channel = channels[n];
+        alignas(16) Block input;
+        for (uint32_t i = 0; i < kSamples; i += kLanes) {
+            Words word = load_words(channel.samples + 4 * i);
             if (extra_input != 0) {
-                word += load_word(channel.extra_input + sample);
+                word = reinterpret_cast<Words>(reinterpret_cast<Unsigned>(word) + reinterpret_cast<Unsigned>(load_words(channel.extra_input + 4 * i)));
             }
-            const float input = static_cast<float>(static_cast<int32_t>(word));
-
-            uint8_t* oldest = channel.early + 4 * early[2];
-            float reflections = early_gain[0] * load(channel.early + 4 * early[0]) + early_gain[1] * load(channel.early + 4 * early[1]);
-            reflections = early_gain[2] * load(oldest) + reflections;
-            store(oldest, input);
-
-            float value = input;
-            if (delayed) {
-                value = load(channel.delay.at());
-                store(channel.delay.at(), input);
-                channel.delay.step();
-            }
-            float sum = zero;
-            for (int i = 0; i < 3; i++) {
-                float old = load(channel.comb[i].at());
-                sum = sum + old;
-                store(channel.comb[i].at(), value + old * comb_gain[i]);
-                channel.comb[i].step();
-            }
-            for (Ring& ring : channel.pass) {
-                sum = all_pass(ring, sum, pass_gain);
-                ring.step();
-            }
-            channel.smoothed = fresh * sum + smoothing * channel.smoothed;
-            float late = all_pass(channel.last, channel.smoothed, pass_gain);
-            channel.last.step();
-            mixed[n] = late * late_gain + reflections;
+            keep(input + i, __builtin_convertvector(word, Floats), kLanes);
         }
-        const float out[kChannels] = {
+        reflect(channel.early, early_size, early, early_gain, input, reflections[n]);
+        if (delayed) {
+            channel.delay.pass([&](uint8_t* place, uint32_t i, auto count) {
+                const Floats old = load(place, count);
+                store_as(place, take(input + i, count), count);
+                keep(input + i, old, count);
+            });
+        }
+        Block& sum = late[n];
+        std::fill(std::begin(sum), std::end(sum), zero);
+        for (int comb = 0; comb < 3; comb++) {
+            const float gain = comb_gain[comb];
+            channel.comb[comb].pass([&](uint8_t* place, uint32_t i, auto count) {
+                const Floats old = load(place, count);
+                keep(sum + i, take(sum + i, count) + old, count);
+                store_as(place, take(input + i, count) + old * gain, count);
+            });
+        }
+        for (Ring& ring : channel.pass) {
+            all_pass(ring, sum, pass_gain);
+        }
+    }
+    float smoothed[kChannels] = {channels[0].smoothed, channels[1].smoothed, channels[2].smoothed};
+    for (uint32_t i = 0; i < kSamples; i++) {
+        for (int n = 0; n < kChannels; n++) {
+            smoothed[n] = fresh * late[n][i] + smoothing * smoothed[n];
+            late[n][i] = smoothed[n];
+        }
+    }
+    for (int n = 0; n < kChannels; n++) {
+        channels[n].smoothed = smoothed[n];
+        all_pass(channels[n].last, late[n], pass_gain);
+        for (uint32_t i = 0; i < kSamples; i += kLanes) {
+            keep(late[n] + i, take(late[n] + i, kLanes) * late_gain + take(reflections[n] + i, kLanes), kLanes);
+        }
+    }
+    for (uint32_t i = 0; i < kSamples; i += kLanes) {
+        const Floats mixed[kChannels] = {take(late[0] + i, kLanes), take(late[1] + i, kLanes), take(late[2] + i, kLanes)};
+        const Floats out[kChannels] = {
             mixed[0] + (mixed[1] + mixed[2]) * crosstalk,
             mixed[1] + (mixed[0] + mixed[2]) * crosstalk,
             mixed[2] + (mixed[0] + mixed[1]) * crosstalk,
         };
         for (int n = 0; n < kChannels; n++) {
-            store_word(channels[n].samples + sample, truncated(out[n] * output_gain));
+            store_as(channels[n].samples + 4 * i, truncated(out[n] * output_gain), kLanes);
         }
         if (extra_output != 0) {
             for (int n = 0; n < kChannels; n++) {
-                store_word(channels[n].extra_output + sample, truncated(out[n] * extra_gain));
+                store_as(channels[n].extra_output + 4 * i, truncated(out[n] * extra_gain), kLanes);
             }
         }
-        for (uint32_t& position : early) {
-            position = position + 1 < early_size ? position + 1 : 0;
-        }
+    }
+    for (uint32_t& position : early) {
+        position = (position + kSamples) % early_size;
     }
 
     for (uint32_t i = 0; i < 3; i++) {

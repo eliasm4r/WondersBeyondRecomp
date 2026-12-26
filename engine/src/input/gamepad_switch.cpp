@@ -337,7 +337,12 @@ uint32_t mapped(const padmap::Pressed& pressed) {
 }
 
 bool connected(uint32_t slot) {
-    return snapshot(slot).connected;
+    if (slot >= kSlots || !enabled()) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lock(g_mutex);
+    refresh();
+    return g_snapshots[slot].connected;
 }
 
 bool camera_stick(float& x, float& y) {

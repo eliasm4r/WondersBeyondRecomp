@@ -13,6 +13,12 @@ namespace wp {
 [[noreturn]] void missing_function(Cpu& c, uint32_t address);
 [[noreturn]] void fatal_error(const char* message);
 bool decrementer_due();
+struct DecrementerState {
+    bool due;
+    bool imminent;
+};
+/// Both at once, for a single look at the clock.
+DecrementerState decrementer_state();
 bool decrementer_imminent();
 void decrementer_fired();
 std::chrono::microseconds ticks_ahead(uint64_t tick);
@@ -32,6 +38,8 @@ void long_jump(Cpu& c);
 void print_thread_stacks();
 void print_guest_registers();
 void print_guest_threads();
+/// WP_DUMP_HANG=file keeps all of the game's memory when it stops, to find out why. Does nothing without it.
+void keep_guest_memory();
 std::vector<uint32_t> guest_call_chain(uint32_t stack_pointer, size_t limit);
 uint32_t symbol_address(const char* name);
 void interrupt_left();

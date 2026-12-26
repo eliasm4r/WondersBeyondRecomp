@@ -2273,7 +2273,9 @@ bool Window::open() {
     }
     DkQueueMaker queue;
     dkQueueMakerDefaults(&queue, g.device);
-    queue.flags = DkQueueFlags_Graphics | DkQueueFlags_DisableZcull;
+    // The chip rejects hidden pixels in whole tiles before they are worked out. WP_DEKO_ZCULL=0 does without.
+    const char* zcull = std::getenv("WP_DEKO_ZCULL");
+    queue.flags = DkQueueFlags_Graphics | (zcull && *zcull == '0' ? DkQueueFlags_DisableZcull : DkQueueFlags_EnableZcull);
     queue.perWarpScratchMemorySize = kScratch;
     g.queue = dkQueueCreate(&queue);
     DkCmdBufMaker commands;

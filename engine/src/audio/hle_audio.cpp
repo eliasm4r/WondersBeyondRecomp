@@ -99,54 +99,92 @@ int16_t clamp16(int32_t value) {
     return static_cast<int16_t>(std::clamp(value, -32768, 32767));
 }
 
-int32_t read_sample(Voice& v) {
-    if (!v.running) {
-        return 0;
+// What follows the last sample of a voice: the start of its loop, or silence.
+void pass_end(Voice& v) {
+    v.current = v.loop;
+    if (!v.looping) {
+        v.running = false;
+    } else if (v.format == kAdpcm && !v.stream) {
+        v.scale = rd16(v.block + kLoopScale);
+        v.history1 = static_cast<int16_t>(rd16(v.block + kLoopHistory1));
+        v.history2 = static_cast<int16_t>(rd16(v.block + kLoopHistory2));
     }
-    int32_t sample = 0;
+}
+
+// The next samples of a voice, as many of them as can be read in one go: up to the end of the voice, and of the 14 samples
+// that share a scale. Returns how many those were.
+uint32_t read_some(Voice& v, int32_t* out, uint32_t wanted) {
+    if (!v.running) {
+        std::memset(out, 0, wanted * sizeof *out);
+        return wanted;
+    }
+    uint32_t count = v.current <= v.end ? std::min(wanted, v.end - v.current + 1) : wanted;
     switch (v.format) {
     case kAdpcm: {
+        const uint32_t header = v.current & ~15u;
         if ((v.current & 15) < 2) {
-            v.current = (v.current & ~15u) + 2;
+            v.current = header + 2;
+            count = v.current <= v.end ? std::min(wanted, v.end - v.current + 1) : wanted;
         }
+        const uint8_t* bytes = host(header >> 1);
         if ((v.current & 15) == 2) {
-            v.scale = rd8((v.current & ~15u) >> 1);
+            v.scale = bytes[0];
         }
-        uint8_t byte = rd8(v.current >> 1);
-        int32_t nibble = (v.current & 1) ? (byte & 15) : (byte >> 4);
-        if (nibble >= 8) {
-            nibble -= 16;
+        count = std::min(count, header + 16 - v.current);
+        const uint32_t pair = v.block + kAdpcmCoefficients + ((v.scale >> 4) & 7) * 4;
+        const int32_t c1 = static_cast<int16_t>(rd16(pair));
+        const int32_t c2 = static_cast<int16_t>(rd16(pair + 2));
+        const int shift = (v.scale & 15) + 11;
+        int32_t history1 = v.history1;
+        int32_t history2 = v.history2;
+        uint32_t place = v.current & 15;
+        for (uint32_t i = 0; i < count; i++, place++) {
+            const uint32_t byte = bytes[place >> 1];
+            const int32_t nibble = static_cast<int32_t>((place & 1 ? byte << 28 : byte << 24) & 0xF0000000u) >> 28;
+            // Added up in 32 bits that wrap around, as in the registers of the processor.
+            const uint32_t sum = static_cast<uint32_t>(c1 * history1) + static_cast<uint32_t>(c2 * history2) + (static_cast<uint32_t>(nibble) << shift) + 1024;
+            const int32_t sample = clamp16(static_cast<int32_t>(sum) >> 11);
+            history2 = history1;
+            history1 = sample;
+            out[i] = sample;
         }
-        uint32_t pair = v.block + kAdpcmCoefficients + ((v.scale >> 4) & 7) * 4;
-        int32_t c1 = static_cast<int16_t>(rd16(pair));
-        int32_t c2 = static_cast<int16_t>(rd16(pair + 2));
-        sample = clamp16((c1 * v.history1 + c2 * v.history2 + ((nibble << (v.scale & 15)) << 11) + 1024) >> 11);
-        v.history2 = v.history1;
-        v.history1 = sample;
+        v.history1 = history1;
+        v.history2 = history2;
         break;
     }
     case kPcm16:
-        sample = static_cast<int16_t>(rd16(v.current * 2));
+        for (uint32_t i = 0; i < count; i++) {
+            out[i] = static_cast<int16_t>(rd16((v.current + i) * 2));
+        }
         break;
     case kPcm8:
-        sample = static_cast<int8_t>(rd8(v.current)) * 256;
+        for (uint32_t i = 0; i < count; i++) {
+            out[i] = static_cast<int8_t>(rd8(v.current + i)) * 256;
+        }
         break;
     default:
+        std::memset(out, 0, count * sizeof *out);
         break;
     }
+    v.current += count - 1;
     if (v.current == v.end) {
-        v.current = v.loop;
-        if (!v.looping) {
-            v.running = false;
-        } else if (v.format == kAdpcm && !v.stream) {
-            v.scale = rd16(v.block + kLoopScale);
-            v.history1 = static_cast<int16_t>(rd16(v.block + kLoopHistory1));
-            v.history2 = static_cast<int16_t>(rd16(v.block + kLoopHistory2));
-        }
+        pass_end(v);
     } else {
         v.current++;
     }
-    return sample;
+    return count;
+}
+
+using FrameValues = int32_t[kFrameSamples];
+
+// The products wrap around at 32 bits, as they do in the registers of the processor.
+void add_scaled(int32_t* __restrict to, const int32_t* __restrict from, int32_t volume) {
+    if (volume == 0) {
+        return;
+    }
+    for (int i = 0; i < kFrameSamples; i++) {
+        to[i] += static_cast<int32_t>(static_cast<uint32_t>(from[i]) * static_cast<uint32_t>(volume)) >> 15;
+    }
 }
 
 void mix_voice(uint32_t block, int32_t* left, int32_t* right, AuxMix* aux) {
@@ -165,42 +203,56 @@ void mix_voice(uint32_t block, int32_t* left, int32_t* right, AuxMix* aux) {
     uint32_t fraction = rd16(block + kSrcFraction);
     int32_t last0 = static_cast<int16_t>(rd16(block + kSrcLast));
     int32_t last1 = static_cast<int16_t>(rd16(block + kSrcLast + 2));
-    int32_t envelope = rd16(block + kEnvelope);
-    int32_t surround = rd16(block + kMixSurround);
-    int32_t volume_left = rd16(block + kMixLeft) + surround / 2;
-    int32_t volume_right = rd16(block + kMixRight) + surround / 2;
-    int32_t aux_left[kAuxBuses] = {};
-    int32_t aux_right[kAuxBuses] = {};
-    int32_t aux_surround[kAuxBuses] = {};
-    int32_t sends = 0;
+    const int32_t envelope = rd16(block + kEnvelope);
+    const int32_t surround = rd16(block + kMixSurround);
+
+    // The voice at the rate of the output, between its samples: the last two of the frame before, then as many as it takes.
+    alignas(16) FrameValues voice;
+    const uint64_t wanted = (static_cast<uint64_t>(ratio) * kFrameSamples + fraction) >> 16;
+    constexpr uint32_t kMostAtOnce = 1024;
+    if (wanted <= kMostAtOnce) {
+        int32_t samples[2 + kMostAtOnce];
+        samples[0] = last0;
+        samples[1] = last1;
+        for (uint32_t have = 0; have < wanted;) {
+            have += read_some(v, samples + 2 + have, static_cast<uint32_t>(wanted) - have);
+        }
+        uint32_t place = fraction;
+        for (int32_t& s : voice) {
+            const int32_t* at = samples + (place >> 16);
+            s = at[0] + static_cast<int32_t>((static_cast<int64_t>(at[1] - at[0]) * static_cast<int32_t>(place & 0xFFFF)) >> 16);
+            place += ratio;
+        }
+        last0 = samples[wanted];
+        last1 = samples[wanted + 1];
+        fraction = place & 0xFFFF;
+    } else {
+        for (int32_t& s : voice) {
+            s = last0 + static_cast<int32_t>((static_cast<int64_t>(last1 - last0) * static_cast<int32_t>(fraction)) >> 16);
+            for (fraction += ratio; fraction >= 0x10000; fraction -= 0x10000) {
+                last0 = last1;
+                read_some(v, &last1, 1);
+            }
+        }
+    }
+    for (int32_t& s : voice) {
+        s = static_cast<int32_t>(static_cast<uint32_t>(s) * static_cast<uint32_t>(envelope)) >> 15;
+    }
+    int32_t filter_history = static_cast<int16_t>(rd16(block + kFilterHistory));
+    if (rd16(block + kFilterOn) != 0) {
+        const int32_t filter_a = rd16(block + kFilterA0);
+        const int32_t filter_b = rd16(block + kFilterB0);
+        for (int32_t& s : voice) {
+            s = filter_history = clamp16(static_cast<int32_t>(static_cast<uint32_t>(filter_a * s) + static_cast<uint32_t>(filter_b * filter_history)) >> 15);
+        }
+    }
+    add_scaled(left, voice, rd16(block + kMixLeft) + surround / 2);
+    add_scaled(right, voice, rd16(block + kMixRight) + surround / 2);
     for (int b = 0; b < kAuxBuses; b++) {
         if (g_aux_in[b]) {
-            aux_left[b] = rd16(block + kMixAuxLeft + 8 * b);
-            aux_right[b] = rd16(block + kMixAuxLeft + 8 * b + 4);
-            aux_surround[b] = rd16(block + kMixAuxSurround + 4 * b);
-        }
-        sends |= aux_left[b] | aux_right[b] | aux_surround[b];
-    }
-    bool filter = rd16(block + kFilterOn) != 0;
-    int32_t filter_history = static_cast<int16_t>(rd16(block + kFilterHistory));
-    int32_t filter_a = rd16(block + kFilterA0);
-    int32_t filter_b = rd16(block + kFilterB0);
-    for (int i = 0; i < kFrameSamples; i++) {
-        int32_t s = last0 + static_cast<int32_t>((static_cast<int64_t>(last1 - last0) * static_cast<int32_t>(fraction)) >> 16);
-        s = (s * envelope) >> 15;
-        if (filter) {
-            s = filter_history = clamp16((filter_a * s + filter_b * filter_history) >> 15);
-        }
-        left[i] += (s * volume_left) >> 15;
-        right[i] += (s * volume_right) >> 15;
-        for (int b = 0; sends && b < kAuxBuses; b++) {
-            aux[b].left[i] += (s * aux_left[b]) >> 15;
-            aux[b].right[i] += (s * aux_right[b]) >> 15;
-            aux[b].surround[i] += (s * aux_surround[b]) >> 15;
-        }
-        for (fraction += ratio; fraction >= 0x10000; fraction -= 0x10000) {
-            last0 = last1;
-            last1 = read_sample(v);
+            add_scaled(aux[b].left, voice, rd16(block + kMixAuxLeft + 8 * b));
+            add_scaled(aux[b].right, voice, rd16(block + kMixAuxLeft + 8 * b + 4));
+            add_scaled(aux[b].surround, voice, rd16(block + kMixAuxSurround + 4 * b));
         }
     }
     write_pair(block + kCurrentAddress, v.current);
@@ -216,12 +268,41 @@ void mix_voice(uint32_t block, int32_t* left, int32_t* right, AuxMix* aux) {
     }
 }
 
+// One channel of an effect bus, to and from the game's memory. The buses are ordinary memory, checked once for all of it.
+void write_channel(uint32_t address, const int32_t* values) {
+    if (slow_address(address) || slow_address(address + kAuxChannel)) {
+        for (int i = 0; i < kFrameSamples; i++) {
+            wr32(address + i * 4, static_cast<uint32_t>(values[i]));
+        }
+        return;
+    }
+    alignas(16) uint32_t swapped[kFrameSamples];
+    for (int i = 0; i < kFrameSamples; i++) {
+        swapped[i] = __builtin_bswap32(static_cast<uint32_t>(values[i]));
+    }
+    std::memcpy(host(address), swapped, sizeof swapped);
+}
+
+void read_channel(uint32_t address, int32_t* values) {
+    if (slow_address(address) || slow_address(address + kAuxChannel)) {
+        for (int i = 0; i < kFrameSamples; i++) {
+            values[i] = static_cast<int32_t>(rd32(address + i * 4));
+        }
+        return;
+    }
+    alignas(16) uint32_t swapped[kFrameSamples];
+    std::memcpy(swapped, host(address), sizeof swapped);
+    for (int i = 0; i < kFrameSamples; i++) {
+        values[i] = static_cast<int32_t>(__builtin_bswap32(swapped[i]));
+    }
+}
+
 void mix_frame() {
     uint32_t blocks = rd32(g_layout.voices);
     uint32_t count = rd32(g_layout.voice_count);
-    int32_t left[kFrameSamples] = {};
-    int32_t right[kFrameSamples] = {};
-    AuxMix aux[kAuxBuses];
+    alignas(16) int32_t left[kFrameSamples] = {};
+    alignas(16) int32_t right[kFrameSamples] = {};
+    alignas(16) AuxMix aux[kAuxBuses];
     std::memset(aux, 0, sizeof aux);
     for (uint32_t i = 0; blocks && i < count; i++) {
         uint32_t block = blocks + i * kVoiceSize;
@@ -234,17 +315,19 @@ void mix_frame() {
         uint32_t from = g_aux_out[b];
         int32_t back = g_small_data ? rd16(g_small_data + static_cast<uint32_t>(g_layout.aux_return[b])) : 0;
         if (in) {
-            for (int i = 0; i < kFrameSamples; i++) {
-                wr32(in + i * 4, static_cast<uint32_t>(aux[b].left[i]));
-                wr32(in + kAuxChannel + i * 4, static_cast<uint32_t>(aux[b].right[i]));
-                wr32(in + 2 * kAuxChannel + i * 4, static_cast<uint32_t>(aux[b].surround[i]));
-            }
+            write_channel(in, aux[b].left);
+            write_channel(in + kAuxChannel, aux[b].right);
+            write_channel(in + 2 * kAuxChannel, aux[b].surround);
         }
         if (from && back) {
+            alignas(16) AuxMix wet;
+            read_channel(from, wet.left);
+            read_channel(from + kAuxChannel, wet.right);
+            read_channel(from + 2 * kAuxChannel, wet.surround);
             for (int i = 0; i < kFrameSamples; i++) {
-                int64_t l = static_cast<int32_t>(rd32(from + i * 4));
-                int64_t r = static_cast<int32_t>(rd32(from + kAuxChannel + i * 4));
-                int64_t s = static_cast<int32_t>(rd32(from + 2 * kAuxChannel + i * 4));
+                int64_t l = wet.left[i];
+                int64_t r = wet.right[i];
+                int64_t s = wet.surround[i];
                 left[i] += static_cast<int32_t>(((l + s / 2) * back) >> 15);
                 right[i] += static_cast<int32_t>(((r + s / 2) * back) >> 15);
             }
