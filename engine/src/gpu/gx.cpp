@@ -1609,6 +1609,28 @@ void publish_box(uint32_t list, const float low[3], const float high[3]) {
 }
 #ifdef __3DS__
 std::vector<DrawJob>* g_list_jobs = nullptr;
+uint32_t g_kept_turn = 0;
+
+struct MatrixLoad {
+    uint8_t command;
+    uint32_t word;
+};
+
+struct Mesh;
+
+struct ListStep {
+    uint32_t loads = 0;
+    uint32_t jobs = 0;
+    uint32_t vertices = 0;
+    uint32_t indices = 0;
+    uint32_t turn = 0;
+    uint32_t format = 0;
+    KeptList* list = nullptr;
+    Mesh* mesh = nullptr;
+};
+
+std::vector<MatrixLoad>* g_list_loads = nullptr;
+std::vector<ListStep>* g_list_steps = nullptr;
 #endif
 uint32_t g_kept_drawn = 0;
 uint32_t g_kept_decoded = 0;
@@ -1622,6 +1644,10 @@ uint32_t g_kept_different = 0;
 uint64_t mix(uint64_t hash, uint64_t value) {
     hash = (hash ^ value) * 1099511628211ull;
     return hash ^ (hash >> 29);
+}
+
+uint32_t format_word() {
+    return g_format.stride | (g_format.inputs << 8) | (g_format.normal ? 1u << 16 : 0) | (g_format.indices ? 1u << 17 : 0) | (g_format.lit ? 1u << 18 : 0);
 }
 
 KeptList* find_kept(const DrawJob* jobs, uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices) {
@@ -1643,7 +1669,7 @@ KeptList* find_kept(const DrawJob* jobs, uint32_t first, uint32_t end, uint32_t 
                          end - first,
                          vertices,
                          indices,
-                         g_format.stride | (g_format.inputs << 8) | (g_format.normal ? 1u << 16 : 0) | (g_format.indices ? 1u << 17 : 0) | (g_format.lit ? 1u << 18 : 0),
+                         format_word(),
                          g_vcd_low,
                          g_vcd_high};
     uint64_t key = mix(render::hash_bytes(reinterpret_cast<const uint8_t*>(words), sizeof words), render::hash_bytes(reinterpret_cast<const uint8_t*>(g_vat), sizeof g_vat));
@@ -1802,6 +1828,9 @@ std::unordered_map<const KeptList*, Mesh> g_meshes;
 #endif
 
 void forget_kept() {
+#ifdef __3DS__
+    g_kept_turn++;
+#endif
     g_kept.clear();
 #ifdef __3DS__
     g_meshes.clear();
@@ -2776,6 +2805,13 @@ void draw_primitive(uint8_t command, const uint8_t* data, uint32_t count, const 
 #ifdef __3DS__
     if (g_list_jobs) {
         g_list_jobs->push_back(g_run.back());
+        if (g_list_steps->empty()) {
+            g_list_steps->emplace_back();
+        }
+        ListStep& step = g_list_steps->back();
+        step.jobs++;
+        step.vertices += count;
+        step.indices += index_count(g_run.back());
     }
 #endif
     if (g_run.size() == kRunLimit) {
@@ -3013,15 +3049,16 @@ std::atomic<uint32_t> g_marks_reached{0};
 uint64_t g_register_serial = 0;
 
 void load_bp(uint32_t word) {
-    flush_run();
     uint32_t reg = word >> 24;
     uint32_t value = word & 0xFFFFFF;
 #ifdef __3DS__
     const bool action = (reg >= 0x45 && reg <= 0x67) || reg == kBpMask || (reg >= 0xE0 && reg <= 0xE7);
-    g_register_serial += action || g_bp_mask != 0xFFFFFF || g_bp[reg] != value;
-#else
-    g_register_serial++;
+    if (!action && g_bp_mask == 0xFFFFFF && g_bp[reg] == value) {
+        return;
+    }
 #endif
+    flush_run();
+    g_register_serial++;
     g_stats.bp_writes++;
     note_register(0, reg, value);
     if (reg == kBpMask) {
@@ -3095,14 +3132,15 @@ void load_cp(uint8_t reg, uint32_t value) {
 
 void write_xf(uint32_t address, uint32_t value) {
     if (address < kXfSize) {
+#ifdef __3DS__
+        if (g_xf[address] == value) {
+            return;
+        }
+#endif
         flush_run();
         if (address >= 0x1000) {
             note_register(2, address, value);
-#ifdef __3DS__
-            g_register_serial += g_xf[address] != value;
-#else
             g_register_serial++;
-#endif
         } else if (address < render::kPaletteRows * 4 || (address >= render::kNormalWords && address < render::kNormalWords + render::kNormalRows * 4)) {
             g_palette_serial++;
         }
@@ -3117,6 +3155,16 @@ void write_xf_block(uint32_t address, uint32_t count, const uint8_t* source) {
         }
         return;
     }
+#ifdef __3DS__
+    while (count != 0 && g_xf[address] == be32(source)) {
+        address++;
+        source += 4;
+        count--;
+    }
+    if (count == 0) {
+        return;
+    }
+#endif
     flush_run();
     for (uint32_t i = 0; i < count; i++) {
         g_xf[address + i] = be32(source + 4 * i);
@@ -3127,6 +3175,15 @@ void write_xf_block(uint32_t address, uint32_t count, const uint8_t* source) {
 }
 
 void indexed_xf_load(uint8_t command, uint32_t word) {
+#ifdef __3DS__
+    if (g_list_jobs) {
+        if (g_list_steps->empty() || g_list_steps->back().jobs != 0) {
+            g_list_steps->emplace_back();
+        }
+        g_list_steps->back().loads++;
+        g_list_loads->push_back({command, word});
+    }
+#endif
     uint32_t array = 12 + ((command >> 3) & 3);
     uint32_t index = word >> 16;
     uint32_t count = ((word >> 12) & 15) + 1;
@@ -3147,29 +3204,34 @@ struct KnownList {
     uint64_t sample = 0;
     uint64_t frame = 0;
     uint64_t check = 0;
-    uint32_t vertices = 0;
-    uint32_t indices = 0;
     bool plain = false;
     std::vector<DrawJob> jobs;
+    std::vector<MatrixLoad> loads;
+    std::vector<ListStep> steps;
 };
 
 std::unordered_map<uint64_t, KnownList> g_known_lists;
 
-bool draw_known_mesh(const std::vector<DrawJob>& jobs, uint32_t vertices, uint32_t indices) {
-    const uint32_t count = static_cast<uint32_t>(jobs.size());
-    if (count > kRunLimit || vertices > 0xFFFF || jobs[0].layout->position.mode == kNone || g_log_draws || g_capture) {
+bool draw_known_mesh(const DrawJob* jobs, ListStep& step) {
+    if (step.jobs > kRunLimit || step.vertices > 0xFFFF || jobs[0].layout->position.mode == kNone || g_log_draws || g_capture) {
         return false;
     }
     begin_vertex_arrays();
     begin_projection();
     begin_colors();
     begin_texture_coordinates();
-    KeptList* list = find_kept(jobs.data(), 0, count, vertices, indices);
-    if (!list) {
-        return false;
+    if (step.mesh == nullptr || step.turn != g_kept_turn || step.format != format_word()) {
+        step.mesh = nullptr;
+        step.list = find_kept(jobs, 0, step.jobs, step.vertices, step.indices);
+        auto found = g_meshes.find(step.list);
+        if (step.list == nullptr || found == g_meshes.end()) {
+            return false;
+        }
+        step.mesh = &found->second;
+        step.turn = g_kept_turn;
+        step.format = format_word();
     }
-    auto found = g_meshes.find(list);
-    return found != g_meshes.end() && mesh_checked(found->second, *list) && draw_checked_mesh(jobs.data(), count, found->second, vertices, indices);
+    return g_kept_frame >= step.list->wake && mesh_checked(*step.mesh, *step.list) && draw_checked_mesh(jobs, step.jobs, *step.mesh, step.vertices, step.indices);
 }
 
 uint32_t g_list_commands = 0;
@@ -3203,34 +3265,44 @@ void call_known_list(uint32_t address, uint32_t length) {
     const uint64_t state = list_state();
     const uint64_t sample = list_sample(data, length);
     if (known.plain && known.state == state && known.sample == sample && g_kept_frame < known.check) {
-        if (skipped) {
-            return;
-        }
-        g_stats.draws += known.jobs.size();
-        g_stats.vertices += known.vertices;
-        flush_run();
-        make_layout(known.jobs[0].command & 7);
-        if (draw_known_mesh(known.jobs, known.vertices, known.indices)) {
-            return;
-        }
-        for (size_t first = 0; first < known.jobs.size();) {
-            size_t end = std::min<size_t>(known.jobs.size(), first + kRunLimit - g_run.size());
-            g_run.insert(g_run.end(), known.jobs.begin() + first, known.jobs.begin() + end);
-            first = end;
-            if (g_run.size() == kRunLimit) {
-                flush_run();
+        const DrawJob* jobs = known.jobs.data();
+        const MatrixLoad* load = known.loads.data();
+        for (ListStep& step : known.steps) {
+            for (uint32_t i = 0; i < step.loads; i++, load++) {
+                indexed_xf_load(load->command, load->word);
             }
+            if (skipped || step.jobs == 0) {
+                continue;
+            }
+            g_stats.draws += step.jobs;
+            g_stats.vertices += step.vertices;
+            flush_run();
+            make_layout(jobs[0].command & 7);
+            if (!draw_known_mesh(jobs, step)) {
+                for (uint32_t first = 0; first < step.jobs;) {
+                    const uint32_t end = std::min<uint32_t>(step.jobs, first + kRunLimit - static_cast<uint32_t>(g_run.size()));
+                    g_run.insert(g_run.end(), jobs + first, jobs + end);
+                    first = end;
+                    if (g_run.size() == kRunLimit) {
+                        flush_run();
+                    }
+                }
+            }
+            jobs += step.jobs;
         }
         return;
     }
     const uint32_t commands = g_list_commands;
-    const uint32_t vertices = g_stats.vertices;
     if (known.frame == g_kept_frame || skipped) {
         parse(data, length, true);
         return;
     }
     known.jobs.clear();
+    known.loads.clear();
+    known.steps.clear();
     g_list_jobs = &known.jobs;
+    g_list_loads = &known.loads;
+    g_list_steps = &known.steps;
     parse(data, length, true);
     g_list_jobs = nullptr;
     const uint64_t content = render::hash_bytes(data, length);
@@ -3244,13 +3316,10 @@ void call_known_list(uint32_t address, uint32_t length) {
     known.sample = sample;
     known.frame = g_kept_frame;
     known.check = g_kept_frame + 2 + (address >> 5) % kListCheckFrames;
-    known.vertices = static_cast<uint32_t>(g_stats.vertices) - vertices;
-    known.indices = 0;
-    for (const DrawJob& job : known.jobs) {
-        known.indices += index_count(job);
-    }
     if (!plain) {
         known.jobs = {};
+        known.loads = {};
+        known.steps = {};
     }
 }
 #endif
@@ -3261,7 +3330,7 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
         return 1;
     }
 #ifdef __3DS__
-    g_list_commands += (command & kCommandDrawMask) == 0;
+    g_list_commands += (command & kCommandDrawMask) == 0 && (command & 0xE7) != 0x20;
 #endif
     if (command == kCommandLoadCp) {
         if (size < 6) {
@@ -3347,6 +3416,16 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
 size_t parse(const uint8_t* data, size_t size, bool list) {
     size_t offset = 0;
     while (offset < size) {
+#ifdef __3DS__
+        if (data[offset] == kCommandNop) {
+            offset++;
+            uint32_t word = 0;
+            while (offset + sizeof word <= size && (std::memcpy(&word, data + offset, sizeof word), word == 0)) {
+                offset += sizeof word;
+            }
+            continue;
+        }
+#endif
         size_t used = parse_one(data + offset, size - offset, list);
         if (used == 0) {
             break;
