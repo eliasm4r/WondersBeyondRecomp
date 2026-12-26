@@ -74,9 +74,11 @@ constexpr std::array<uint8_t, 24> kEeprom16D0 = {0x00, 0x00, 0x00, 0xFF, 0x11, 0
 #ifdef WP_3DS
 constexpr auto kReportInterval = std::chrono::microseconds(30000);
 constexpr double kReportSeconds = 0.03;
+constexpr double kFlyEase = 0.62;
 #else
 constexpr auto kReportInterval = std::chrono::microseconds(5000);
 constexpr double kReportSeconds = 0.005;
+constexpr double kFlyEase = 0.15;
 #endif
 constexpr double kPi = 3.14159265358979323846;
 constexpr double kGravity = 9.80665;
@@ -94,7 +96,6 @@ constexpr double kPressShakeBurst = 0.03;
 constexpr double kPressShakeSeconds = kPressShakeBurst * 4;
 constexpr double kFlySteer = kPi / 2.0;
 constexpr double kFlyClimb = 50.0 * kPi / 180.0;
-constexpr double kFlyEase = 0.15;
 constexpr double kFlyDeadZone = 0.2;
 
 struct ReadRequest {
