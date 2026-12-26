@@ -114,6 +114,19 @@ constexpr Phrase kPhrases[] = {
     {u"Al agitar el mando de Wii", u"Al pulsar {3}"},
     {u"Agita el mando de Wii", u"Pulsa {3}"},
     {u"agita el mando de Wii", u"pulsa {3}"},
+    {u"Add Wii Remotes", u"Add Controllers"},
+    {u"Wii Remote", u"controller"},
+    {u"t\u00e9l\u00e9commandes Wii", u"manettes"},
+    {u"t\u00e9l\u00e9commande Wii", u"manette"},
+    {u"Weitere Wii-Fernbedienungen", u"Weitere Controller"},
+    {u"zur Wii-Fernbedienung", u"zum Controller"},
+    {u"zu Wii-Fernbedienung", u"zu Controller"},
+    {u"die Wii-Fernbedienung", u"den Controller"},
+    {u"der Wii-Fernbedienung", u"des Controllers"},
+    {u"telecomandi Wii", u"controller"},
+    {u"telecomando Wii", u"controller"},
+    {u"mandos de Wii", u"mandos"},
+    {u"mando de Wii", u"mando"},
 };
 
 }

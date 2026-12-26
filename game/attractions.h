@@ -15,5 +15,6 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title, bool loading);
 void layout_draw(Cpu& c, HleFunction original);
 void message_typed(uint32_t window);
 bool park_scene();
+int chosen_attraction();
 
 }

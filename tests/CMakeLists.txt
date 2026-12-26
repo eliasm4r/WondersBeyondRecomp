@@ -1,4 +1,4 @@
-add_executable(runtime_tests engine/runtime_tests.cpp engine/test_game.cpp ../game/achievement_rules.cpp ../game/control_texts.cpp)
+add_executable(runtime_tests engine/runtime_tests.cpp engine/test_game.cpp ../game/achievement_rules.cpp ../game/control_texts.cpp ../game/prompt_art.cpp ../game/control_pictures.cpp)
 target_link_libraries(runtime_tests PRIVATE wp_engine)
 target_compile_options(runtime_tests PRIVATE -Wall -Wextra)
 add_test(NAME runtime_tests COMMAND runtime_tests)

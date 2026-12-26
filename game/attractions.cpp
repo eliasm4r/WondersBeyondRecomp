@@ -547,6 +547,10 @@ void layout_draw(Cpu& c, HleFunction original) {
     }
 }
 
+int chosen_attraction() {
+    return g_attraction;
+}
+
 bool park_scene() {
     return g_scene == kScenePark;
 }

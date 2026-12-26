@@ -19,6 +19,7 @@
 
 #include "wp/fast_clock.h"
 #include "../../game/achievement_rules.h"
+#include "../../game/control_pictures.h"
 #include "../../game/control_texts.h"
 #include "wp/fiber.h"
 #include "wp/touch.h"
@@ -680,6 +681,42 @@ void test_control_texts() {
     }
     std::vector<uint8_t> torn = message_file({u"Shake the Wii Remote" + std::u16string{0x0e, 2, 3, 0x7fff}});
     CHECK(wp::game::correct_control_texts(torn.data(), torn.size()) == 0);
+}
+
+void test_control_pictures() {
+    using wp::game::ControlScene;
+    using wp::game::Look;
+    wp::game::ControlPrompts prompts;
+    prompts.pad = true;
+    prompts.a.look = prompts.one.look = prompts.two.look = Look::Face;
+    prompts.shake.look = Look::Pill;
+    prompts.move.look = Look::Stick;
+    auto draw = [&](ControlScene scene, float x, float y, bool pressed, int attraction) {
+        return wp::game::draw_control_picture({scene, x, y, pressed}, prompts, attraction).pixels;
+    };
+    prompts.two.detail = 1;
+    prompts.two.look = Look::Shape;
+    CHECK(draw(ControlScene::Press, 0, 0, false, 0) != draw(ControlScene::Press, 0, 0, false, 2));
+    CHECK(draw(ControlScene::Press, 0, 0, false, 2) != draw(ControlScene::Press, 0, 0, true, 2));
+    CHECK(draw(ControlScene::Fly, 1, 0, false, 3) != draw(ControlScene::Fly, 0, 1, false, 3));
+    CHECK(wp::game::step_in_attraction({ControlScene::Aim, -1, 0, false}, 2).scene == ControlScene::Shake);
+    CHECK(wp::game::step_in_attraction({ControlScene::Aim, -1, 0, false}, 0).scene == ControlScene::Aim);
+
+    wp::game::ControlImage image{150, 150, std::vector<uint32_t>(150 * 150, 0xffffffffu)};
+    image.pixels[0] = 0xff000000u;
+    const std::vector<uint8_t> blocks = wp::game::encode_cmpr(image);
+    CHECK(blocks.size() == 152 * 152 / 2);
+    CHECK(blocks[0] == 0xff && blocks[1] == 0xff && blocks[2] == 0 && blocks[3] == 0 && blocks[4] == 0x40 && blocks[5] == 0);
+
+    for (const ControlScene scene : {ControlScene::Field, ControlScene::Card, ControlScene::CardOne, ControlScene::CardTwo, ControlScene::Badge}) {
+        const wp::game::ControlImage small = wp::game::draw_control_picture({scene, 0, 0, true}, prompts, -1);
+        const wp::game::ControlKind* kind = wp::game::find_control_kind(wp::game::kControlCi8, small.width, small.height);
+        std::vector<uint16_t> palette;
+        CHECK(kind != nullptr && wp::game::encode_ci8(small, 48, palette).size() == kind->bytes && palette.size() <= 48);
+    }
+    std::vector<uint8_t> photo(69 * 38 * 64 + 64, 7);
+    wp::game::draw_bomb_label(prompts.two, photo.data());
+    CHECK(photo.back() == 7 && photo.front() == 7 && std::count(photo.begin(), photo.end(), 7) < static_cast<std::ptrdiff_t>(photo.size()));
 }
 
 void test_achievement_rules() {
@@ -3763,6 +3800,7 @@ int main() {
     test_linked_fifo_registers();
     test_draw_tokens();
     test_control_texts();
+    test_control_pictures();
     test_wiimote_speaker_decoder();
     test_touch();
     std::free(wp::g_memory);
