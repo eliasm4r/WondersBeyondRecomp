@@ -146,7 +146,6 @@ constexpr uint32_t kCpControl = 0xCC000002;
 constexpr uint32_t kPeControl = 0xCC00100A;
 constexpr uint16_t kPeTokenEnable = 0x0001;
 constexpr uint16_t kPeFinishEnable = 0x0002;
-constexpr uint16_t kPeTokenClear = 0x0004;
 constexpr uint16_t kPeFinishClear = 0x0008;
 constexpr uint32_t kPeToken = 0xCC00100E;
 constexpr uint32_t kCpFifoEndLow = 0xCC000024;
@@ -3020,7 +3019,8 @@ void execute_copy(uint32_t value) {
 }
 
 std::atomic<bool> g_finish_pending{false};
-std::atomic<bool> g_token_pending{false};
+constexpr uint32_t kTokenRaised = 0x10000;
+std::atomic<uint32_t> g_token_pending{0};
 std::atomic<uint32_t> g_token{0};
 std::atomic<uint32_t> g_token_sent{0};
 std::atomic<uint32_t> g_token_done{0};
@@ -3088,7 +3088,7 @@ void load_bp(uint32_t word) {
         render::finish_copies();
         g_token = value & 0xFFFF;
         if (reg == kBpTokenInterrupt) {
-            g_token_pending = true;
+            g_token_pending = kTokenRaised | (value & 0xFFFF);
             g_token_done = value & 0xFFFF;
             raise_interrupt();
         }
@@ -3691,9 +3691,9 @@ bool take_finish_interrupt() {
 }
 
 bool take_token_interrupt() {
-    bool pending = (register16(kPeControl) & kPeTokenEnable) && g_token_pending.exchange(false);
-    store16(kPeToken, static_cast<uint16_t>(g_token.load()));
-    return pending;
+    const uint32_t raised = register16(kPeControl) & kPeTokenEnable ? g_token_pending.exchange(0) : 0;
+    store16(kPeToken, static_cast<uint16_t>(raised ? raised : g_token.load()));
+    return raised != 0;
 }
 
 bool shape_box(uint32_t address, float low[3], float high[3]) {
@@ -3714,7 +3714,7 @@ bool frame_owed() {
     static bool holding = false;
     static std::chrono::steady_clock::time_point since;
     bool unreached = g_token_sent.load() != g_token_done.load();
-    bool owed = unreached || (g_token_pending.load() && (register16(kPeControl) & kPeTokenEnable));
+    bool owed = unreached || (g_token_pending.load() != 0 && (register16(kPeControl) & kPeTokenEnable));
     if (!owed) {
         holding = false;
         return false;
@@ -3740,9 +3740,6 @@ bool take_frame_held() {
 
 void write_pixel_engine_control(uint16_t value) {
     store16(kPeControl, value & (kPeTokenEnable | kPeFinishEnable));
-    if (value & kPeTokenClear) {
-        g_token_pending = false;
-    }
     if (value & kPeFinishClear) {
         g_finish_pending = false;
     }
@@ -4076,7 +4073,7 @@ void wait_for_interrupt(std::chrono::microseconds limit) {
     }
 #endif
     std::unique_lock<std::mutex> hold(g_interrupt_lock);
-    g_interrupt_raised.wait_for(hold, limit, [] { return g_finish_pending.load() || g_token_pending.load(); });
+    g_interrupt_raised.wait_for(hold, limit, [] { return g_finish_pending.load() || g_token_pending.load() != 0; });
 }
 
 bool wait_for_token(std::chrono::milliseconds limit) {
