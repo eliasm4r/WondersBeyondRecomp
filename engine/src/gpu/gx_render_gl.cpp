@@ -3,11 +3,20 @@
 
 #include "gx_render_common.h"
 #include "tev_source.h"
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+#define WP_FAST_SHADERS
+#include "fast_source.h"
+#endif
 #include "../platform/gl_window.h"
 
 #define GL_GLEXT_PROTOTYPES
 #ifdef __SWITCH__
+#ifdef WP_DEKO3D
+#include "gl_deko.h"
+#define eglGetProcAddress wp::gl_deko::function
+#else
 #include <EGL/egl.h>
+#endif
 #include <GL/glcorearb.h>
 #ifdef WP_SWITCH_DIAGNOSTICS
 #include <switch.h>
@@ -57,6 +66,14 @@
 #include "wp/settings.h"
 #include "wp/video.h"
 #include "wp/switch_diagnostics.h"
+
+// Materials and kinds of vertices known to occur, so that their shaders are ready before they are drawn for the first time.
+#ifdef WP_SHADER_KEYS
+__asm__(".section .rodata\n.balign 16\n.global wp_shader_keys\nwp_shader_keys:\n.incbin \"" WP_SHADER_KEYS "\"\n"
+        ".global wp_shader_keys_end\nwp_shader_keys_end:\n.byte 0\n.previous\n");
+extern "C" const char wp_shader_keys[];
+extern "C" const char wp_shader_keys_end[];
+#endif
 
 #ifdef WP_VULKAN
 namespace wp::gx::render::opengl {
@@ -123,7 +140,13 @@ void report_graphics_profile() {
     report("frame fence", g_graphics_profile.frame_fence);
     report("ring fence", g_graphics_profile.ring_fence);
     report("writeback fence (including polls)", g_graphics_profile.writeback_wait);
+#ifdef WP_DEKO3D
+    const gl_deko::Counts counts = gl_deko::take_counts();
+    log::write("profile", "deko3d window=%.1f s submissions=%u draws=%u pictures=%u waiting for a free one=%.1f ms max=%.1f ms", seconds, counts.submissions, counts.draws,
+               counts.pictures, counts.wait_ms, counts.longest_ms);
+#else
     report("EGL swap (successful calls = calls - failures)", g_graphics_profile.swap);
+#endif
 #ifdef __SWITCH__
     log::write("profile", "textures checked window=%.1f s requests=%u checks=%u total=%llu KB, repeated OpenGL state left out=%u",
                seconds, g_texture_checks.requests, g_texture_checks.checks, static_cast<unsigned long long>(g_texture_checks.bytes / 1024), g_texture_checks.left_out ? *g_texture_checks.left_out : 0);
@@ -501,6 +524,36 @@ void main() {
     out_color = convert(raw);
 }
 )GLSL";
+
+#ifdef WP_FAST_SHADERS
+// Copies that change nothing need none of the calculations above. `place`: the corner and the size within the texture.
+const char* kPlainCopyFragment = R"GLSL(#version 410 core
+uniform sampler2D color_source;
+uniform vec4 place;
+in vec2 uv;
+out vec4 out_color;
+void main() {
+    vec4 raw = textureLod(color_source, place.xy + uv * place.zw, 0.0);
+    out_color = WP_SHOWN;
+}
+)GLSL";
+constexpr const char* kPlainCopies[] = {"vec4(raw.rgb, 1.0)", "raw", "raw.rrrr", "raw.gggg"};
+constexpr int kNoPlainCopy = 4;
+
+int plain_copy(uint32_t format, bool intensity, bool alpha, bool depth, const CopyFilter& filter) {
+    if (depth || intensity || filter.coefficients[0] != 0 || filter.coefficients[1] != 64 || filter.coefficients[2] != 0 || filter.gamma != 1.0f) {
+        return kNoPlainCopy;
+    }
+    switch (format) {
+    case 1:
+    case 8: return 2;
+    case 6: return alpha ? 1 : 0;
+    case 9: return 3;
+    case 13: return 0;
+    default: return kNoPlainCopy;
+    }
+}
+#endif
 
 const char* kTevVertex = R"GLSL(#version 410 core
 layout(location = 0) in vec4 a_position;
@@ -1234,6 +1287,10 @@ struct Device {
     Program present;
     Program overlay;
     Program copy;
+#ifdef WP_FAST_SHADERS
+    Program plain_copies[4];
+    GLint plain_places[4] = {-1, -1, -1, -1};
+#endif
     GLint present_adjust = -1;
     GLuint tev_layout = 0;
     GLuint empty_layout = 0;
@@ -1440,6 +1497,7 @@ struct Stages {
     decltype(&::glValidateProgramPipeline) ValidateProgramPipeline = nullptr;
     decltype(&::glGetProgramPipelineiv) GetProgramPipelineiv = nullptr;
     decltype(&::glGetProgramPipelineInfoLog) GetProgramPipelineInfoLog = nullptr;
+    decltype(&::glProgramUniform4fv) ProgramUniform4fv = nullptr;
     bool tried = false;
     bool separate = false;
     GLuint vertex[2] = {};
@@ -1458,11 +1516,15 @@ void use_program(const Program& program) {
         use_program(program.id);
         return;
     }
+    static GLuint bound = 0;
     if (!g_pipeline_used) {
         gl.UseProgram(0);
         g_pipeline_used = true;
     }
-    g_stages.BindProgramPipeline(program.pipeline);
+    if (bound != program.pipeline) {
+        bound = program.pipeline;
+        g_stages.BindProgramPipeline(program.pipeline);
+    }
 }
 
 bool link(Program& program, const std::string& vertex, const std::string& fragment) {
@@ -1538,7 +1600,8 @@ bool linked(GLuint id, const char* what) {
     return ok != 0;
 }
 
-GLuint link_stage(GLenum type, const std::string& source) {
+/// Does not ask how it went, which can take a while.
+GLuint start_stage(GLenum type, const std::string& source) {
     GLuint shader = compile_stage(type, for_separate_stage(source));
     if (!shader) {
         return 0;
@@ -1548,7 +1611,12 @@ GLuint link_stage(GLenum type, const std::string& source) {
     gl.AttachShader(id, shader);
     gl.LinkProgram(id);
     gl.DeleteShader(shader);
-    if (!linked(id, "a separate shader stage")) {
+    return id;
+}
+
+GLuint link_stage(GLenum type, const std::string& source) {
+    GLuint id = start_stage(type, source);
+    if (id && !linked(id, "a separate shader stage")) {
         gl.DeleteProgram(id);
         return 0;
     }
@@ -1575,6 +1643,7 @@ bool separate_stages() {
     WP_GL_LOAD_STAGES(ValidateProgramPipeline)
     WP_GL_LOAD_STAGES(GetProgramPipelineiv)
     WP_GL_LOAD_STAGES(GetProgramPipelineInfoLog)
+    WP_GL_LOAD_STAGES(ProgramUniform4fv)
 #undef WP_GL_LOAD_STAGES
     stages.separate = ok;
     log::write("video", ok ? "all pixel shaders share one vertex program" : "each pixel shader links its own vertex shader: no program pipelines");
@@ -1695,9 +1764,15 @@ void release_target(Target& target) {
 bool create_efb() {
     gl.GenTextures(1, &g_device.efb_color);
     set_texture_levels(g_device.efb_color, 1);
+#ifdef WP_DEKO3D
+    gl_deko::compress_target(g_device.efb_color);
+#endif
     gl.TexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, scaled(canvas_width()), scaled(canvas_height()), 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
     gl.GenTextures(1, &g_device.efb_depth);
     gl.BindTexture(GL_TEXTURE_2D, g_device.efb_depth);
+#ifdef WP_DEKO3D
+    gl_deko::compress_target(g_device.efb_depth);
+#endif
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAX_LEVEL, 0);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
     gl.TexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
@@ -1799,6 +1874,18 @@ bool create_pipeline() {
         !link(g_device.copy, kFullscreenVertex, kCopyFragment)) {
         return false;
     }
+#ifdef WP_FAST_SHADERS
+    for (int i = 0; i < kNoPlainCopy; i++) {
+        std::string source = kPlainCopyFragment;
+        const std::string shown = "WP_SHOWN";
+        source.replace(source.find(shown), shown.size(), kPlainCopies[i]);
+        if (!link(g_device.plain_copies[i], kFullscreenVertex, source)) {
+            return false;
+        }
+        bind_samplers(g_device.plain_copies[i].id, {"color_source"});
+        g_device.plain_places[i] = gl.GetUniformLocation(g_device.plain_copies[i].id, "place");
+    }
+#endif
     bind_samplers(g_device.present.id, {"frame"});
     g_device.present_adjust = gl.GetUniformLocation(g_device.present.id, "adjust");
     bind_samplers(g_device.overlay.id, {"overlay"});
@@ -2046,14 +2133,23 @@ void open_binaries() {
         }
     }
 #ifdef __SWITCH__
+#ifdef WP_FAST_SHADERS
+    identity += "fast1|";
+#else
     identity += "straight1|";
+#endif
 #endif
     identity += std::to_string(sources) + "\n";
 #ifdef WP_SWITCH_SHADER_EXPERIMENT
     cache.path = (std::filesystem::path(game::description().settings_file).parent_path() / "programs_gl_shader_experiment.bin").string();
     log::write("video", "shader experiment: cache=%s", cache.path.c_str());
 #else
-    cache.path = (std::filesystem::path(game::description().settings_file).parent_path() / "programs_gl.bin").string();
+#ifdef WP_DEKO3D
+    const char* file_name = "programs_deko.bin";
+#else
+    const char* file_name = "programs_gl.bin";
+#endif
+    cache.path = (std::filesystem::path(game::description().settings_file).parent_path() / file_name).string();
 #endif
     std::string bytes;
     if (FILE* file = std::fopen(cache.path.c_str(), "rb")) {
@@ -2064,6 +2160,22 @@ void open_binaries() {
         }
         std::fclose(file);
     }
+    auto read_programs = [&cache](const std::string& from, size_t at) {
+        while (from.size() - at >= 12) {
+            uint32_t sizes[3] = {};
+            std::memcpy(sizes, from.data() + at, 12);
+            size_t end = at + 12 + static_cast<size_t>(sizes[0]) + sizes[2];
+            if (end > from.size()) {
+                break;
+            }
+            cache.programs[from.substr(at + 12, sizes[0])] = {static_cast<GLenum>(sizes[1]), from.substr(at + 12 + sizes[0], sizes[2])};
+            at = end;
+        }
+    };
+#ifdef WP_SHADER_KEYS
+    read_programs(std::string(wp_shader_keys, wp_shader_keys_end), 0);
+    log::write("video", "%zu shaders are known from the start", cache.programs.size());
+#endif
     if (bytes.compare(0, identity.size(), identity) != 0) {
         if (FILE* file = std::fopen(cache.path.c_str(), "wb")) {
             std::fwrite(identity.data(), 1, identity.size(), file);
@@ -2072,17 +2184,7 @@ void open_binaries() {
         log::write("video", "compiled pixel shaders start a new cache");
         return;
     }
-    size_t at = identity.size();
-    while (bytes.size() - at >= 12) {
-        uint32_t sizes[3] = {};
-        std::memcpy(sizes, bytes.data() + at, 12);
-        size_t end = at + 12 + static_cast<size_t>(sizes[0]) + sizes[2];
-        if (end > bytes.size()) {
-            break;
-        }
-        cache.programs[bytes.substr(at + 12, sizes[0])] = {static_cast<GLenum>(sizes[1]), bytes.substr(at + 12 + sizes[0], sizes[2])};
-        at = end;
-    }
+    read_programs(bytes, identity.size());
     log::write("video", cache.keys_only ? "%zu pixel shader variants known from earlier games" : "%zu compiled pixel shaders loaded from the cache", cache.programs.size());
 }
 
@@ -2485,7 +2587,7 @@ void warm_variants() {
 
 const Program& choose_tev_program(const Constants& constants, bool early_depth, int kind) {
     const Program& generic = kind ? (early_depth ? g_device.early_run : g_device.run) : (early_depth ? g_device.early_tev : g_device.tev);
-#ifdef WP_SWITCH_SHADER_GENERIC
+#if defined(WP_SWITCH_SHADER_GENERIC) || defined(WP_FAST_SHADERS)
     return generic;
 #endif
     static const bool off = std::getenv("WP_GENERIC_SHADER") != nullptr;
@@ -2636,6 +2738,9 @@ bool initialize() {
     }
     if (initialized) {
         WP_SWITCH_MARK("renderer: creating shader pipeline");
+#ifdef WP_DEKO3D
+        gl_deko::use_shader_file((std::filesystem::path(game::description().settings_file).parent_path() / "shaders_deko.bin").string());
+#endif
         initialized = create_pipeline();
     }
     if (initialized) {
@@ -2694,15 +2799,18 @@ GLuint upload_levels(const std::vector<std::vector<uint32_t>>& images, uint32_t 
     GLuint texture = 0;
     gl.GenTextures(1, &texture);
     gl.BindTexture(GL_TEXTURE_2D, texture);
+    uint32_t levels = 1;
+    while (generate && ((width >> levels) != 0 || (height >> levels) != 0)) {
+        levels++;
+    }
+#ifdef WP_DEKO3D
+    gl_deko::reserve_levels(texture, generate ? levels : static_cast<uint32_t>(images.size()), generate);
+#endif
     for (size_t level = 0; level < images.size(); level++) {
         gl.TexImage2D(GL_TEXTURE_2D, static_cast<GLint>(level), GL_RGBA8, static_cast<GLsizei>(std::max(width >> level, 1u)),
                       static_cast<GLsizei>(std::max(height >> level, 1u)), 0, GL_RGBA, GL_UNSIGNED_BYTE, images[level].data());
     }
     if (generate) {
-        uint32_t levels = 1;
-        while ((width >> levels) != 0 || (height >> levels) != 0) {
-            levels++;
-        }
         set_texture_levels(texture, levels);
         gl.GenerateMipmap(GL_TEXTURE_2D);
     } else {
@@ -2917,7 +3025,8 @@ GLuint sampler_for(uint32_t map) {
     return sampler;
 }
 
-GLenum gl_factor(BlendFactor factor) {
+/// `two_outputs`: the pixel shader hands over the color to blend with separately from the one it writes.
+GLenum gl_factor(BlendFactor factor, bool two_outputs) {
     switch (factor) {
     case BlendFactor::Zero:
         return GL_ZERO;
@@ -2940,11 +3049,11 @@ GLenum gl_factor(BlendFactor factor) {
     case BlendFactor::InverseDestinationAlpha:
         return GL_ONE_MINUS_DST_ALPHA;
     case BlendFactor::TevColor:
-        return g_dual_source ? GL_SRC1_COLOR : GL_SRC_COLOR;
+        return two_outputs ? GL_SRC1_COLOR : GL_SRC_COLOR;
     case BlendFactor::TevAlpha:
-        return g_dual_source ? GL_SRC1_ALPHA : GL_SRC_ALPHA;
+        return two_outputs ? GL_SRC1_ALPHA : GL_SRC_ALPHA;
     case BlendFactor::InverseTevAlpha:
-        return g_dual_source ? GL_ONE_MINUS_SRC1_ALPHA : GL_ONE_MINUS_SRC_ALPHA;
+        return two_outputs ? GL_ONE_MINUS_SRC1_ALPHA : GL_ONE_MINUS_SRC_ALPHA;
     }
     return GL_ONE;
 }
@@ -2960,7 +3069,7 @@ GLenum gl_operation(BlendOperation operation) {
     }
 }
 
-void apply_blend(uint32_t word) {
+void apply_blend(uint32_t word, bool two_outputs) {
     static std::map<uint32_t, BlendState> cache;
     auto found = cache.find(word);
     if (found == cache.end()) {
@@ -2974,7 +3083,8 @@ void apply_blend(uint32_t word) {
     const BlendState& blend = found->second;
     if (blend.enable) {
         gl.Enable(GL_BLEND);
-        gl.BlendFuncSeparate(gl_factor(blend.source), gl_factor(blend.destination), gl_factor(blend.source_alpha), gl_factor(blend.destination_alpha));
+        gl.BlendFuncSeparate(gl_factor(blend.source, two_outputs), gl_factor(blend.destination, two_outputs), gl_factor(blend.source_alpha, two_outputs),
+                             gl_factor(blend.destination_alpha, two_outputs));
         gl.BlendEquationSeparate(gl_operation(blend.operation), gl_operation(blend.alpha_operation));
     } else {
         gl.Disable(GL_BLEND);
@@ -3007,6 +3117,9 @@ struct RunDraw {
     uint32_t first_index = 0;
     uint32_t indices = 0;
     uint32_t row = 0;
+    uint32_t row_count = 0;
+    uint32_t palette = 0;
+    uint64_t palette_serial = 0;
     bool kept = false;
 };
 
@@ -3201,10 +3314,368 @@ void keep_run_inputs(uint32_t layout, uint32_t stride, GLuint buffer, uint32_t b
 }
 #endif
 
-void issue_runs(bool early_depth, uint32_t vertex_start, uint32_t index_start, uint32_t row_start) {
-    const Program& program = tev_program(g_pending.constants, early_depth, 1);
+#ifdef WP_FAST_SHADERS
+// Shaders for one material and one kind of vertex, see fast_source.h. Pixel and vertex shaders are programs of their own, and
+// every pair that is drawn with gets a pipeline. A batch whose shaders are not built yet is drawn with the general ones.
+struct FastStage {
+    GLuint id = 0;
+    bool built = false;
+    bool waiting = false; // Still being built by another thread.
+    GLint rows = -1;
+    GLint palette = -1;
+    uint64_t palette_serial = ~0ull;
+    std::vector<uint8_t> order;
+    std::vector<float> values; // What the program has in its constants.
+};
+
+constexpr int kFastPixel = 2;
+constexpr int kFastVertex = 3;
+constexpr uint32_t kFastSpacing = 2;
+#ifdef WP_DEKO3D
+constexpr ShaderDialect kFastDialect = ShaderDialect::kDeko;
+#else
+constexpr ShaderDialect kFastDialect = ShaderDialect::kGles;
+#endif
+
+struct FastShaders {
+    std::unordered_map<std::string, FastStage> pixels;
+    std::unordered_map<FastVertexKey, FastStage, FastVertexKeyHash> vertices;
+    std::unordered_map<uint64_t, GLuint> pipelines;
+    FastStage* pixel = nullptr;
+    std::vector<std::pair<FastVertexKey, FastStage*>> of_draws;
+    uint32_t budget = 1;
+    uint32_t waiting = 0;
+    uint32_t made = 0;
+    double seconds = 0.0;
+};
+
+FastShaders g_fast;
+
+bool fast_shaders() {
+    static const bool wanted = std::getenv("WP_GENERIC_SHADER") == nullptr;
+    return wanted && separate_stages();
+}
+
+void build_fast(FastStage& stage, GLenum type, const std::string& source) {
+    auto started = std::chrono::steady_clock::now();
+    stage.built = true;
+#ifdef WP_DEKO3D
+    stage.id = start_stage(type, source);
+    stage.waiting = stage.id != 0;
+#else
+    stage.id = link_stage(type, source);
+#endif
+    if (stage.id) {
+        stage.rows = gl.GetUniformLocation(stage.id, type == GL_VERTEX_SHADER ? "run" : "own");
+        stage.palette = type == GL_VERTEX_SHADER ? gl.GetUniformLocation(stage.id, "palette") : -1;
+    } else {
+        log::write("video", "a shader was refused, the general one keeps drawing:\n%s", source.c_str());
+    }
+    g_fast.made++;
+    g_fast.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+}
+
+bool usable(FastStage& stage) {
+#ifdef WP_DEKO3D
+    if (stage.waiting) {
+        if (!gl_deko::program_done(stage.id)) {
+            g_fast.waiting++;
+            return false;
+        }
+        stage.waiting = false;
+        if (!linked(stage.id, "a shader")) {
+            gl.DeleteProgram(stage.id);
+            stage.id = 0;
+        }
+    }
+#endif
+    return stage.id != 0;
+}
+
+void build_fast_pixel(FastStage& stage, const std::string& key) {
+    FastPixel pixel = fast_pixel_source(key, kFastDialect);
+    stage.order = std::move(pixel.rows);
+    build_fast(stage, GL_FRAGMENT_SHADER, pixel.source);
+}
+
+void build_fast_vertex(FastStage& stage, const FastVertexKey& key) {
+    build_fast(stage, GL_VERTEX_SHADER, fast_vertex_source(key, kFastDialect));
+}
+
+bool may_build_fast() {
+#ifdef WP_DEKO3D
+    return true; // Another thread does the work.
+#endif
+    if (g_fast.budget == 0) {
+        g_fast.waiting++;
+        return false;
+    }
+    g_fast.budget--;
+    return true;
+}
+
+/// Zero when the driver refuses the pair.
+GLuint fast_pipeline(const FastStage& pixel, const FastStage& vertex) {
+    auto [found, fresh] = g_fast.pipelines.try_emplace(static_cast<uint64_t>(pixel.id) << 32 | vertex.id, 0);
+    if (!fresh) {
+        return found->second;
+    }
+    GLuint pipeline = 0;
+    g_stages.GenProgramPipelines(1, &pipeline);
+    g_stages.UseProgramStages(pipeline, GL_VERTEX_SHADER_BIT, vertex.id);
+    g_stages.UseProgramStages(pipeline, GL_FRAGMENT_SHADER_BIT, pixel.id);
+    g_stages.ValidateProgramPipeline(pipeline);
+    GLint valid = 0;
+    g_stages.GetProgramPipelineiv(pipeline, GL_VALIDATE_STATUS, &valid);
+    if (!valid) {
+        char text[1024] = {};
+        g_stages.GetProgramPipelineInfoLog(pipeline, sizeof text, nullptr, text);
+        log::write("video", "a pair of shaders was refused: %s", text);
+        g_stages.DeleteProgramPipelines(1, &pipeline);
+        pipeline = 0;
+    }
+    found->second = pipeline;
+    return pipeline;
+}
+
+#ifndef WP_DEKO3D
+void prime_fast(GLuint pipeline) {
+    if (pipeline) {
+        Program program;
+        program.pipeline = pipeline;
+        prime_variant(program);
+    }
+}
+#endif
+
+/// Builds what earlier games used. Drawing nothing with each makes the driver translate it now and not in the first scene.
+void warm_fast() {
+    if (!g_binaries.opened) {
+        open_binaries();
+    }
+    auto started = std::chrono::steady_clock::now();
+    std::vector<std::string> names;
+    for (const auto& entry : g_binaries.programs) {
+        names.push_back(entry.first);
+    }
+    std::vector<std::pair<const FastStage*, uint32_t>> pixels;
+    std::vector<std::pair<const FastStage*, uint32_t>> vertices;
+    for (const std::string& name : names) {
+        const int kind = name.empty() ? -1 : name[0] - '0';
+        const std::string key = name.substr(name.empty() ? 0 : 1);
+        if (kind == kFastPixel && key.size() >= kVariantHeader * sizeof(uint32_t)) {
+            FastStage& stage = g_fast.pixels[key];
+            build_fast_pixel(stage, key);
+            if (stage.id) {
+                pixels.emplace_back(&stage, fast_pixel_inputs(key));
+            }
+        } else if (kind == kFastVertex && key.size() == sizeof(FastVertexKey)) {
+            FastVertexKey vertex;
+            std::memcpy(vertex.words, key.data(), sizeof vertex.words);
+            FastStage& stage = g_fast.vertices[vertex];
+            build_fast_vertex(stage, vertex);
+            if (stage.id) {
+                vertices.emplace_back(&stage, fast_vertex_outputs(vertex));
+            }
+        }
+    }
+#ifndef WP_DEKO3D
+    auto partner = [](const auto& others, uint32_t count) -> const FastStage* {
+        for (const auto& [stage, inputs] : others) {
+            if (inputs == count) {
+                return stage;
+            }
+        }
+        return nullptr;
+    };
+    for (const auto& [pixel, inputs] : pixels) {
+        if (const FastStage* vertex = partner(vertices, inputs)) {
+            prime_fast(fast_pipeline(*pixel, *vertex));
+        }
+    }
+    for (const auto& [vertex, outputs] : vertices) {
+        if (const FastStage* pixel = partner(pixels, outputs)) {
+            prime_fast(fast_pipeline(*pixel, *vertex));
+        }
+    }
+#endif
+    if (!pixels.empty() || !vertices.empty()) {
+        log::write("video", "%zu pixel and %zu vertex shaders of earlier games prepared in %.0f ms", pixels.size(), vertices.size(),
+                   std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
+    }
+    g_fast.seconds = 0.0;
+    g_fast.made = 0;
+}
+
+FastStage* fast_vertex_stage(const FastVertexKey& key) {
+    static FastVertexKey last_key;
+    static FastStage* last = nullptr;
+    if (last && last_key == key) {
+        return last;
+    }
+    FastStage& stage = g_fast.vertices[key];
+    if (!stage.built) {
+        if (!may_build_fast()) {
+            return nullptr;
+        }
+        build_fast_vertex(stage, key);
+        if (stage.id) {
+            store_key(kFastVertex, std::string(reinterpret_cast<const char*>(key.words), sizeof key.words));
+        }
+    }
+    if (!usable(stage)) {
+        return nullptr;
+    }
+    last_key = key;
+    last = &stage;
+    return last;
+}
+
+VertexRun run_of(const RunDraw& draw) {
+    VertexRun run;
+    run.rows = reinterpret_cast<const float (*)[4]>(g_run_row_values.data() + draw.row);
+    run.row_count = draw.row_count;
+    run.matrix_indices = (draw.layout & 2) != 0;
+    return run;
+}
+
+void set_fast_rows(FastStage& stage, const float* rows, size_t count) {
+    if (stage.rows < 0 || (stage.values.size() == count * 4 && std::memcmp(stage.values.data(), rows, count * sizeof(float[4])) == 0)) {
+        return;
+    }
+    stage.values.assign(rows, rows + count * 4);
+    g_stages.ProgramUniform4fv(stage.id, stage.rows, static_cast<GLsizei>(count), rows);
+}
+
+void use_fast_pipeline(const FastStage& vertex) {
+    Program program;
+    program.pipeline = fast_pipeline(*g_fast.pixel, vertex);
     use_program(program);
-    bind_unit(kRowsUnit, GL_TEXTURE_BUFFER, g_device.run_rows_texture);
+}
+
+/// Finds the shaders for a batch and hands them their constants. False if the general shader has to draw it.
+bool choose_fast(const PendingBatch& pending) {
+    if (!fast_shaders()) {
+        return false;
+    }
+    static const bool warmed = (warm_fast(), true);
+    (void)warmed;
+    const uint32_t outputs = std::min((pending.constants.indirect[0] >> 8) & 15, 8u);
+    uint32_t projective = 0;
+    g_fast.of_draws.clear();
+    if (g_run_draws.empty()) {
+        for (const ScreenVertex& vertex : pending.vertices) {
+            for (uint32_t i = 0; i < outputs; i++) {
+                projective |= vertex.uv[i][2] != 1.0f ? 1u << i : 0u;
+            }
+        }
+        const FastVertexKey key = fast_screen_key(outputs, !g_device.clip_control);
+        g_fast.of_draws.emplace_back(key, fast_vertex_stage(key));
+    } else {
+        for (const RunDraw& draw : g_run_draws) {
+            const VertexRun run = run_of(draw);
+            projective |= projective_inputs(run);
+            const FastVertexKey key = fast_vertex_key(run, outputs, !g_device.clip_control);
+            g_fast.of_draws.emplace_back(key, fast_vertex_stage(key));
+        }
+    }
+    static std::string last_key;
+    static FastStage* last = nullptr;
+    std::string key = fast_pixel_key(pending.constants, pending.early_depth, projective);
+    if (!last || key != last_key) {
+        last = nullptr;
+        FastStage& stage = g_fast.pixels[key];
+        if (!stage.built && may_build_fast()) {
+            build_fast_pixel(stage, key);
+            if (stage.id) {
+                store_key(kFastPixel, key);
+            }
+        }
+        if (!usable(stage)) {
+            return false;
+        }
+        last_key = std::move(key);
+        last = &stage;
+    }
+    g_fast.pixel = last;
+    for (const auto& [shape, vertex] : g_fast.of_draws) {
+        if (!vertex || !fast_pipeline(*last, *vertex)) {
+            return false;
+        }
+    }
+    static Constants known;
+    static FastConstants fast;
+    static bool any = false;
+    if (!any || std::memcmp(&known, &pending.constants, sizeof known) != 0) {
+        known = pending.constants;
+        fill_fast_constants(fast, known);
+        any = true;
+    }
+    float own[sizeof(FastConstants) / sizeof(float[4])][4];
+    for (size_t i = 0; i < last->order.size(); i++) {
+        std::memcpy(own[i], reinterpret_cast<const float*>(&fast) + 4 * last->order[i], sizeof own[i]);
+    }
+    set_fast_rows(*last, own[0], last->order.size());
+    if (g_run_draws.empty()) {
+        use_fast_pipeline(*g_fast.of_draws[0].second);
+    }
+#ifdef WP_SWITCH_PERF_DIAGNOSTICS
+    gpu_work(kGpuDraws);
+    ++g_timeline.straight_batches;
+#endif
+    return true;
+}
+
+void use_fast_run(size_t index) {
+    const RunDraw& draw = g_run_draws[index];
+    const auto& [key, vertex] = g_fast.of_draws[index];
+    FastStage& stage = *vertex;
+    float rows[kFastRunRows][4];
+    const uint32_t count = pack_fast_run(rows, run_of(draw), key);
+    set_fast_rows(stage, rows[0], count);
+    if (stage.palette >= 0 && stage.palette_serial != draw.palette_serial) {
+        float palette[kFastPaletteRows][4];
+        const std::array<float, 4>* from = g_run_row_values.data() + draw.palette;
+        fill_fast_palette(palette, from, from + kPaletteRows);
+        g_stages.ProgramUniform4fv(stage.id, stage.palette, static_cast<GLsizei>(kFastPaletteRows), palette[0]);
+        stage.palette_serial = draw.palette_serial;
+    }
+    use_fast_pipeline(stage);
+}
+
+/// Once per image.
+void step_fast() {
+    static uint32_t images = 0;
+    if (++images % kFastSpacing == 0) {
+        g_fast.budget = 1;
+    }
+    static auto logged = std::chrono::steady_clock::now();
+    const auto now = std::chrono::steady_clock::now();
+    if (g_fast.made != 0 && now - logged >= std::chrono::seconds(1)) {
+        log::write("video", "%u shaders built in %.1f ms, %zu pixel and %zu vertex shaders in all, %u times one was still missing", g_fast.made, g_fast.seconds * 1000.0,
+                   g_fast.pixels.size(), g_fast.vertices.size(), g_fast.waiting);
+        g_fast.made = g_fast.waiting = 0;
+        g_fast.seconds = 0.0;
+        logged = now;
+    }
+}
+#else
+constexpr bool fast_single_output(const Constants&) {
+    return false;
+}
+
+constexpr bool choose_fast(const PendingBatch&) {
+    return false;
+}
+#endif
+
+void issue_runs(bool early_depth, uint32_t vertex_start, uint32_t index_start, uint32_t row_start, bool fast) {
+    const Program* program = nullptr;
+    if (!fast) {
+        program = &tev_program(g_pending.constants, early_depth, 1);
+        use_program(*program);
+        bind_unit(kRowsUnit, GL_TEXTURE_BUFFER, g_device.run_rows_texture);
+    }
     gl.BindVertexArray(g_device.run_layout);
     const RunDraw* group = nullptr;
     GLuint index_buffer = 0;
@@ -3242,7 +3713,14 @@ void issue_runs(bool early_depth, uint32_t vertex_start, uint32_t index_start, u
 #else
         uint32_t base_vertex = draw.kept ? draw.vertex_offset / draw.stride : (draw.vertex_offset - group->vertex_offset) / draw.stride;
 #endif
-        gl.Uniform1i(program.row, static_cast<GLint>(row_start + draw.row));
+#ifdef WP_FAST_SHADERS
+        if (fast) {
+            use_fast_run(static_cast<size_t>(&draw - g_run_draws.data()));
+        }
+#endif
+        if (program) {
+            gl.Uniform1i(program->row, static_cast<GLint>(row_start + draw.row));
+        }
         gl.DrawElementsBaseVertex(GL_TRIANGLES, static_cast<GLsizei>(draw.indices), GL_UNSIGNED_SHORT, buffer_offset(static_cast<size_t>(first_index) * sizeof(uint16_t)),
                                   static_cast<GLint>(base_vertex));
     }
@@ -3277,8 +3755,11 @@ void set_constants(const Constants& constants) {
     gl.BindBufferBase(GL_UNIFORM_BUFFER, 0, g_device.constants);
 }
 
-void set_batch_state(const PendingBatch& pending) {
-    set_constants(pending.constants);
+/// `single`: a shader with one output draws the batch and has its constants already.
+void set_batch_state(const PendingBatch& pending, bool fast, bool single) {
+    if (!fast) {
+        set_constants(pending.constants);
+    }
     bind_efb();
     for (uint32_t map = 0; map < kTextureMaps; map++) {
         bind_unit(map, GL_TEXTURE_2D, pending.views[map]);
@@ -3316,11 +3797,11 @@ void set_batch_state(const PendingBatch& pending) {
     bottom = std::min(bottom, canvas_height());
     gl.Enable(GL_SCISSOR_TEST);
     gl.Scissor(scaled(left), scaled(top), std::max(0, scaled(right - left)), std::max(0, scaled(bottom - top)));
-    apply_blend(pending.blend);
+    apply_blend(pending.blend, g_dual_source && !single);
     apply_depth(pending.depth);
 }
 
-void draw_runs() {
+void draw_runs(bool fast) {
     uint32_t vertex_start = 0;
     uint32_t index_start = 0;
     uint32_t row_start = 0;
@@ -3333,11 +3814,11 @@ void draw_runs() {
         }
     }
 #endif
-    bool ok = upload_run(g_device.run_rows, g_run_row_cursor, kRunRowCapacity * sizeof(float[4]), g_run_row_values.data(), g_run_row_used * sizeof(float[4]), row_start) &&
+    bool ok = (fast || upload_run(g_device.run_rows, g_run_row_cursor, kRunRowCapacity * sizeof(float[4]), g_run_row_values.data(), g_run_row_used * sizeof(float[4]), row_start)) &&
               upload_run(g_device.run_vertices, g_run_vertex_cursor, kRunVertexBytes, g_run_vertex_bytes.data(), g_run_vertex_used, vertex_start, alignment) &&
               upload_run(g_device.run_indices, g_run_index_cursor, kRunIndexBytes, g_run_index_words.data(), g_run_index_used * sizeof(uint16_t), index_start);
     if (ok) {
-        issue_runs(g_pending.early_depth, vertex_start, index_start / static_cast<uint32_t>(sizeof(uint16_t)), row_start / static_cast<uint32_t>(sizeof(float[4])));
+        issue_runs(g_pending.early_depth, vertex_start, index_start / static_cast<uint32_t>(sizeof(uint16_t)), row_start / static_cast<uint32_t>(sizeof(float[4])), fast);
     }
     g_run_draws.clear();
     g_run_kept = 0;
@@ -3418,8 +3899,9 @@ void flush_pending() {
         auto started = std::chrono::steady_clock::now();
         g_batches++;
         g_batch_vertices += g_run_index_used + g_run_kept_indices;
-        set_batch_state(pending);
-        draw_runs();
+        const bool fast = choose_fast(pending);
+        set_batch_state(pending, fast, fast && fast_single_output(pending.constants));
+        draw_runs(fast);
 #ifdef WP_SWITCH_PERF_DIAGNOSTICS
         add_cost(cost);
 #endif
@@ -3432,8 +3914,11 @@ void flush_pending() {
     auto started = std::chrono::steady_clock::now();
     g_batches++;
     g_batch_vertices += static_cast<uint32_t>(pending.vertices.size());
-    set_batch_state(pending);
-    use_program(tev_program(pending.constants, pending.early_depth, 0));
+    const bool fast = choose_fast(pending);
+    set_batch_state(pending, fast, fast && fast_single_output(pending.constants));
+    if (!fast) {
+        use_program(tev_program(pending.constants, pending.early_depth, 0));
+    }
     gl.BindVertexArray(g_device.tev_layout);
     gl.BindBuffer(GL_ARRAY_BUFFER, g_device.vertex_buffer);
     size_t total = pending.vertices.size();
@@ -3472,7 +3957,11 @@ void use_fullscreen(const Program& program, float flip) {
 }
 
 const char* api_name() {
+#ifdef WP_DEKO3D
+    return "deko3d";
+#else
     return "OpenGL";
+#endif
 }
 
 int auto_scale() {
@@ -3572,6 +4061,9 @@ bool add_run(const VertexRun& run, uint32_t bytes, uint32_t index_count) {
     draw.first_index = g_run_index_used;
     draw.indices = run.indices;
     draw.row = g_run_row_used;
+    draw.row_count = run.row_count;
+    draw.palette = g_run_palette;
+    draw.palette_serial = g_run_palette_serial;
     g_run_draws.push_back(draw);
     g_run_row_used += run.row_count;
     return true;
@@ -3780,22 +4272,39 @@ bool run_copy(const Target& target, uint32_t target_width, uint32_t target_heigh
     constants.rows[2] = static_cast<float>(bottom) + 0.5f;
     constants.extent[0] = static_cast<float>(scaled(canvas_width()));
     constants.extent[1] = static_cast<float>(efb_height);
-    gl.BindBuffer(GL_UNIFORM_BUFFER, g_device.copy_constants);
-    gl.BufferData(GL_UNIFORM_BUFFER, sizeof constants, &constants, GL_STREAM_DRAW);
-    gl.BindBufferBase(GL_UNIFORM_BUFFER, 1, g_device.copy_constants);
+#ifdef WP_FAST_SHADERS
+    const int plain = plain_copy(format, intensity, alpha, depth, filter);
+    const bool simple = plain != kNoPlainCopy;
+#else
+    const bool simple = false;
+#endif
+    if (!simple) {
+        gl.BindBuffer(GL_UNIFORM_BUFFER, g_device.copy_constants);
+        gl.BufferData(GL_UNIFORM_BUFFER, sizeof constants, &constants, GL_STREAM_DRAW);
+        gl.BindBufferBase(GL_UNIFORM_BUFFER, 1, g_device.copy_constants);
+    }
 #ifdef WP_SWITCH_PERF_DIAGNOSTICS
     gpu_work(kGpuCopies);
 #endif
     gl.BindFramebuffer(GL_FRAMEBUFFER, target.framebuffer);
     gl.Viewport(0, 0, static_cast<GLsizei>(target_width), static_cast<GLsizei>(target_height));
     plain_state();
-    use_fullscreen(g_device.copy, -1.0f);
+#ifdef WP_FAST_SHADERS
+    if (simple) {
+        use_fullscreen(g_device.plain_copies[plain], -1.0f);
+        gl.Uniform4f(g_device.plain_places[plain], constants.region[0] / constants.extent[0], constants.region[1] / constants.extent[1], constants.region[2] / constants.extent[0],
+                     constants.region[3] / constants.extent[1]);
+    }
+#endif
+    if (!simple) {
+        use_fullscreen(g_device.copy, -1.0f);
+        gl.ActiveTexture(GL_TEXTURE1);
+        gl.BindTexture(GL_TEXTURE_2D, g_device.efb_depth);
+        gl.BindSampler(1, g_device.point_sampler);
+    }
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D, g_device.efb_color);
     gl.BindSampler(0, g_device.linear_sampler);
-    gl.ActiveTexture(GL_TEXTURE1);
-    gl.BindTexture(GL_TEXTURE_2D, g_device.efb_depth);
-    gl.BindSampler(1, g_device.point_sampler);
     gl.DrawArrays(GL_TRIANGLES, 0, 3);
 #ifdef WP_SWITCH_PERF_DIAGNOSTICS
     BatchCost cost;
@@ -4099,6 +4608,9 @@ void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const 
         log::write("video", "%u pixel shader variants ready, %u refused, %.1f ms spent building them", g_variants_ready, g_variants_failed, g_variant_seconds * 1000.0);
         g_variant_seconds = 0.0;
     }
+#ifdef WP_FAST_SHADERS
+    step_fast();
+#endif
     g_frame++;
     g_texture_epoch++;
     x = std::max(0, x);
@@ -4139,9 +4651,12 @@ void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const 
     static const char* const sequence = std::getenv("WP_DUMP_SEQUENCE");
     if (sequence) {
         static const uint64_t first = std::strtoull(sequence, nullptr, 10);
-        static const uint64_t frames = std::strchr(sequence, ',') ? std::strtoull(std::strchr(sequence, ',') + 1, nullptr, 10) : 30;
+        static const char* const second = std::strchr(sequence, ',');
+        static const char* const third = second ? std::strchr(second + 1, ',') : nullptr;
+        static const uint64_t frames = second ? std::strtoull(second + 1, nullptr, 10) : 30;
+        static const uint64_t step = third ? std::max(1ull, std::strtoull(third + 1, nullptr, 10)) : 1;
         std::vector<uint32_t> pixels;
-        if (g_frame >= first && g_frame < first + frames && read_target(g_device.frame.framebuffer, physical_width, physical_height, pixels)) {
+        if (g_frame >= first && g_frame < first + frames && (g_frame - first) % step == 0 && read_target(g_device.frame.framebuffer, physical_width, physical_height, pixels)) {
             std::error_code created;
             std::filesystem::create_directories("captures/seq", created);
             char name[64];
@@ -4534,12 +5049,23 @@ bool present_frame(void* window_handle, double aspect) {
     ghosts::set_picture({static_cast<int>((client_width - width) / 2), bar + static_cast<int>((area - height) / 2), static_cast<int>(width), static_cast<int>(height)});
     gl.Viewport(static_cast<GLint>((client_width - width) / 2), static_cast<GLint>((area - height) / 2), static_cast<GLsizei>(width),
                 static_cast<GLsizei>(height));
-    use_fullscreen(g_device.present, 1.0f);
     color::Adjust colors = color::current();
     float veil = gx::veil_level();
     colors.brightness *= 1.0f - veil;
     colors.saturation *= 1.0f - veil;
-    gl.Uniform4f(g_device.present_adjust, colors.brightness, colors.contrast, colors.saturation, 1.0f / colors.gamma);
+#ifdef WP_FAST_SHADERS
+    const bool unchanged = colors.brightness == 1.0f && colors.contrast == 1.0f && colors.saturation == 1.0f && colors.gamma == 1.0f;
+    if (unchanged) {
+        use_fullscreen(g_device.plain_copies[0], 1.0f);
+        gl.Uniform4f(g_device.plain_places[0], 0.0f, 0.0f, 1.0f, 1.0f);
+    }
+#else
+    const bool unchanged = false;
+#endif
+    if (!unchanged) {
+        use_fullscreen(g_device.present, 1.0f);
+        gl.Uniform4f(g_device.present_adjust, colors.brightness, colors.contrast, colors.saturation, 1.0f / colors.gamma);
+    }
     gl.ActiveTexture(GL_TEXTURE0);
     gl.BindTexture(GL_TEXTURE_2D, g_device.frame.texture);
     gl.BindSampler(0, g_device.linear_sampler);

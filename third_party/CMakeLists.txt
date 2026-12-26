@@ -10,3 +10,7 @@ if(WP_SWITCH)
     # speculative calls to that unused implementation.
     target_compile_options(wp_dolphin_dsp PRIVATE -fno-devirtualize)
 endif()
+if(WP_SWITCH AND WP_SWITCH_RENDERER STREQUAL "deko3d")
+    enable_language(C)
+    add_subdirectory(uam)
+endif()

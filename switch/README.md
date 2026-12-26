@@ -3,12 +3,76 @@
 The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro`. Names, versions and tags are explained in
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
-`pokeparks1-0.1-prerelease.nro` (25 December 2026) is the first Switch 1 build since `final2` and has everything shared that was added for
-`play3` to `play10`, among it faster loading. It **has not run on a console yet**. Build it like the one under "Switch 1 straight-line
-shaders", with `-DWP_CODE_OPT=-O2`, in `/home/opencode/wonders-beyond-SW-switch1-build`.
+`pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
+loading. It has not run on a console. The current builds are the two of [0.2-prerelease](#02-prerelease-towards-60-fps).
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
+
+## 0.2-prerelease: towards 60 fps
+
+Two test builds of the same source, both with measuring. **Neither has run on a console yet.** What is below was counted or
+compared on a PC; how fast it is has to be measured on the Switch.
+
+| File | Draws with |
+| --- | --- |
+| `pokeparks1-0.2-prerelease-opengl.nro` | OpenGL (Mesa), as before |
+| `pokeparks1-0.2-prerelease-deko3d.nro` | deko3d, devkitPro's own graphics library, which asks less of the processor |
+
+Both can lie next to each other in `switch/WBrecomp` and use the same saves and settings.
+
+### What is new in both
+
+* **Shaders for exactly one material** (`fast_source.cpp`). The old ones calculated as the Wii does, in whole numbers and with
+  every rounding step. The new ones calculate with fractions, round only where the Wii's rounding decides something, and leave out
+  everything a material does not use. Vertices got the same: one shader for each kind of vertex instead of one for all.
+  Instructions counted with the console's shader compiler, on the PC:
+
+  | | before | now |
+  | --- | --- | --- |
+  | 73 pixel shaders of the game, together | 16,395 | 3,428 |
+  | vertex shader | 9,775 | 34 to 580 |
+
+  Colours can differ by 1 of 255, rarely by up to 5. On the PC, 65.8 million changed pixels were drawn with both: 77% were identical
+  and about 99% at most 1 apart.
+* Plain copies of the picture, and the last step to the screen, no longer go through the shader for filters and colour settings.
+* 60 pictures per second instead of 30 (`video.fps`, changed once at the first start; later changes stay).
+* From the Switch 2: compiler settings, a shorter waiting loop, smoother loading.
+* 153 materials and kinds of vertices are known from the start (`switch/shader_keys.bin`), so their shaders are made at launch and not in
+  the first scene that needs them. New ones are added to `game/programs_gl.bin` or `game/programs_deko.bin`.
+
+### How the deko3d build works
+
+`gl_deko.cpp` stands in for OpenGL: it has the about 90 functions that `gx_render_gl.cpp` calls, made for this one renderer. So both builds share
+the whole renderer, and a difference between them comes from the layer below it.
+
+* Shaders are built by `uam` (`third_party/uam`) on a thread of its own, while the general shader draws. The results are kept in
+  `game/shaders_deko.bin`. 130 are in the program already (`switch/deko_shaders.bin`). After a change to the generator or to `uam`,
+  run a build once, copy the file from the SD card over that one, and raise the number in `kShaderFile` if old files must not be used any more.
+* deko3d 0.5.0 uses the colour's factor for alpha when blending; the values are sent past it.
+* `-DWP_DEKO_CHECKS=ON` links the library that checks every call and writes mistakes to the log.
+* The graphics chip's early depth rejection (zcull) is off, as in the deko3d port this was learned from. It may be worth a test later.
+
+### Measuring
+
+Build with `-DWP_SWITCH_RENDERER=opengl` or `deko3d` and `-DWP_SWITCH_DIAGNOSTICS=ON -DWP_SWITCH_PERF_DIAGNOSTICS=ON -DWP_SWITCH_PROFILE_NAME=0.2-opengl`
+(or `0.2-deko3d`). The logs are `logs/pokepark2-0.2-opengl.log` and `logs/pokepark2-0.2-deko3d.log`, each with a `samples-` file.
+
+Lines `NAME=value` in `switch/WBrecomp/environment.txt` set the switches that are environment variables on a PC, for example `WP_GENERIC_SHADER=1`
+for the general shaders. The file is only read by builds with diagnostics.
+
+### What was tested without a console
+
+* On a PC, old and new shaders side by side with the game's own scenes (above).
+* The deko3d NRO in the emulator Ryubing 1.4.0, from the start through the title, the menus and the intro into the cave Fd0801. Every
+  shader was built, nothing was drawn with the general one, and deko3d's checking library had no complaint up to the intro. Its pictures
+  were compared with those of the PC version where both stood at the same moment: the menus were the same to within 1 of 255 in every
+  pixel, and in the cave 98 to 99% of the pixels were at most 1 apart; the rest are figures that had moved.
+* The OpenGL NRO on the same way. The emulator hands back only the left quarter of a picture that this driver reads back; that quarter was
+  99.95% within 1 of 255 of the PC version at the one moment in the cave that matched, and a throwaway build that reads back differently
+  showed complete and correct pictures up to the intro.
+* An emulator says nothing about speed, and it hides mistakes that only the real graphics chip punishes, such as caches that are not
+  emptied.
 
 ## Experimental game boot build
 

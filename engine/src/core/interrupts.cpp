@@ -310,14 +310,17 @@ void poll_interrupts(Cpu& c) {
 #ifdef __SWITCH2__
             // Measured on the console: of 262,856 sleeps in 12 minutes none ended more than 15 microseconds late.
             constexpr std::chrono::microseconds kSpin(40);
+#elif defined(__SWITCH__)
+            // The same system; the slower processor needs a little longer to wake up. Not measured yet: see the "idle" lines.
+            constexpr std::chrono::microseconds kSpin(80);
 #else
             constexpr std::chrono::microseconds kSpin(250);
 #endif
             constexpr std::chrono::microseconds kLongestSleep(1000);
             auto wait = std::min({std::chrono::duration_cast<std::chrono::microseconds>(g_next_retrace - now), decrementer_wait(), dsp::idle_wait(), ipc::idle_wait(), kLongestSleep + kSpin}) - kSpin;
             if (wait.count() > 0) {
-#ifdef WP_SWITCH2_SAMPLER
-                // How late the console wakes this thread: decides how much of the 250 microseconds of watching is needed.
+#if defined(WP_SWITCH2_SAMPLER) || defined(WP_SWITCH_PERF_DIAGNOSTICS)
+                // How late the console wakes this thread: decides how long watching has to be.
                 static uint32_t sleeps = 0, late_50 = 0, late_100 = 0, late_200 = 0;
                 static int64_t asked = 0, longest = 0;
                 static Clock::time_point reported = now;

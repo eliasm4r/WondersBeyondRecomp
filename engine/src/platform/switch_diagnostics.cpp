@@ -5,7 +5,9 @@
 #include <cstdarg>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <malloc.h>
 
 // libnx invokes the handler on a separate stack. Like libnx's example, writing
@@ -27,6 +29,31 @@ void append(const char* path, const char* text) {
         std::fputs(text, file);
         std::fclose(file);
     }
+}
+
+// Test runs hand over the settings that come from the environment on a PC in a file with a NAME=value on each line.
+// libnx opens the SD card before it calls constructors; this one comes before those that read the environment.
+__attribute__((constructor(101))) void read_environment() {
+    std::FILE* file = std::fopen("sdmc:/switch/WBrecomp/environment.txt", "r");
+    if (!file) {
+        return;
+    }
+    std::string line;
+    for (int c = std::fgetc(file);; c = std::fgetc(file)) {
+        if (c != EOF && c != '\n' && c != '\r') {
+            line += static_cast<char>(c);
+            continue;
+        }
+        size_t equals = line.find('=');
+        if (equals != std::string::npos && equals > 0) {
+            setenv(line.substr(0, equals).c_str(), line.c_str() + equals + 1, 1);
+        }
+        line.clear();
+        if (c == EOF) {
+            break;
+        }
+    }
+    std::fclose(file);
 }
 }
 

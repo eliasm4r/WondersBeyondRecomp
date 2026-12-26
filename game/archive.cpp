@@ -238,7 +238,7 @@ bool unpack_piece(Cpu& c) {
 // picture instead, as the game's own way of loading a file at once does (0x80015bd0).
 bool load_archive_step(Cpu& c) {
 #ifndef WP_LOADING_MICROSECONDS
-#ifdef __SWITCH2__
+#ifdef __SWITCH__
 #define WP_LOADING_MICROSECONDS 8000
 #else
 #define WP_LOADING_MICROSECONDS 0

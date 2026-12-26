@@ -32,7 +32,7 @@ struct Option {
 
 const Option kBaseOptions[] = {
     {"video.scale", "0"},
-#if defined(__ANDROID__) || (defined(__SWITCH__) && !defined(__SWITCH2__))
+#ifdef __ANDROID__
     {"video.fps", "30"},
 #else
     {"video.fps", "60"},
@@ -328,13 +328,11 @@ void load(const std::string& path) {
     read_file();
     keep_phone_values();
 #if defined(__SWITCH__) && !defined(__SWITCH2__)
-    // The first builds wrote the PC's 60 to the settings file, which this console cannot hold in the park. Someone who
-    // sets 60 after this keeps it.
-    if (g_values["video.switch_defaults"] == "1") {
-        if (g_values["video.fps"] == "60") {
-            g_values["video.fps"] = "30";
-        }
-        g_values["video.switch_defaults"] = "2";
+    // Once: builds before 0.2 wrote 30 to the settings file, because their shaders were too slow for more. Someone who sets
+    // 30 after this keeps it.
+    if (g_values["video.switch_defaults"] != "3") {
+        g_values["video.fps"] = "60";
+        g_values["video.switch_defaults"] = "3";
     }
 #endif
 #ifdef __SWITCH2__

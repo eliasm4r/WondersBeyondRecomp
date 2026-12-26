@@ -104,6 +104,13 @@ All components adapted from the **Dolphin Emulator** originate from a source sna
 - **Copyright:** Copyright (c) 2017 Sean Barrett.
 - **License:** dual licensed, **MIT License** or public domain (Unlicense), at the user's choice; the MIT terms are used here, which are compatible with GPL-3.0-or-later. The license text is at the end of the file.
 
+### uam (deko3d shader compiler)
+- **Repository Files:** the tree under `third_party/uam/`; the changes to it are listed in `third_party/uam/PATCHES.md`. `CMakeLists.txt` was rewritten here, and the command line tool and the meson files at the top were left out.
+- **Usage Area:** builds shaders on the console in the Switch 1 build with deko3d (`engine/src/gpu/gl_deko.cpp`). Other builds do not contain it.
+- **Upstream Origin:** https://github.com/devkitPro/uam, version 1.1.0, commit `5a5afc2`, taken as a library with patches from https://github.com/centollOS/SwitchWakerHD (retrieved 2026-12-26).
+- **Copyright:** Copyright (C) 2018-2020 fincs; Mesa: Copyright (C) 1999-2007 Brian Paul and the authors named in each file.
+- **License:** **zlib License** for uam's own files and **MIT License** for `mesa-imported/` (both compatible with GPL-3.0-or-later). The texts are in `third_party/uam/LICENSE`.
+
 ### Nunito font
 - **Repository Files:** `third_party/fonts/nunito/Nunito-ExtraBold.ttf`, `third_party/fonts/nunito/Nunito-Black.ttf`, unmodified, and `third_party/fonts/nunito/OFL.txt`.
 - **Usage Area:** text of the F1 options menu, embedded in the executable (`engine/src/platform/embedded_fonts.cpp`).
@@ -121,6 +128,13 @@ These dependencies are dynamically linked during runtime or retrieved through au
 - **Upstream Origin:** https://github.com/encounter/nod
 - **License:** **MIT License** or **Apache License 2.0**, at the user's choice (compatible with GPL-3.0-or-later).
 - **Copyright:** Copyright (c) Luke Street.
+
+### deko3d
+- **Usage Area:** graphics library of the Switch 1 build with deko3d, linked statically (`engine/src/gpu/gl_deko.cpp`). Where its version 0.5.0 mixes up blend factors and lays out some image heights wrongly, the program works around it; the second fault was found by SwitchWakerHD, and `fix_tile_size()` follows `ImageTileSizeFix()` of https://github.com/MintCarasique/libultraship-nx (commit `90af8e5`, **MIT License**, Copyright (c) 2022 kenix3), whose deko3d renderer also was the example for how to use the library.
+- **Version:** 0.5.0, from devkitPro's package `deko3d`.
+- **Upstream Origin:** https://github.com/devkitPro/deko3d
+- **License:** **zlib License** (compatible with GPL-3.0-or-later).
+- **Copyright:** Copyright (C) 2018-2020 fincs.
 
 ### SDL3 Development Package
 - **Usage Area:** Hardware gamepad mappings (Sticks, gyroscope, accelerometer processing) inside `engine/src/input/gamepad.cpp`; outside Windows also the window, OpenGL context, keyboard, mouse, audio output and PNG loading (`video_sdl.cpp`, `gx_render_gl.cpp`, `audio.cpp`, `custom_textures.cpp`), linked to the SDL3 installed on the system.

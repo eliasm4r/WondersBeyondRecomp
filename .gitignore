@@ -21,6 +21,8 @@
 *.bin
 !/third_party/dolphin/Data/Sys/GC/*.bin
 !/android/pipelines_seed_vk.bin
+!/switch/shader_keys.bin
+!/switch/deko_shaders.bin
 
 /tools/ghidra/projects/
 /tools/ghidra/install/

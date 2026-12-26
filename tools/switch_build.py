@@ -50,6 +50,7 @@ PARTS = [
     ("Title and version tool", "tools/bin/nacptool", (1, 2), "switch-tools"),
     ("Switch 1 graphics (Mesa)", "portlibs/switch/lib/libEGL.a", (1, 2), "switch-mesa"),
     ("Switch 1 library (libnx)", "libnx/lib/libnx.a", (1,), "libnx"),
+    ("Switch 1 graphics (deko3d)", "libnx/lib/libdeko3d.a", (1,), "deko3d"),
     ("Switch 2 library (libounce)", "libounce/cmake/Switch2.cmake", (2,), "libounce"),
     ("Switch 2 graphics (OunceVK)", "portlibs/switch2/lib/libouncevk.a", (2,), "ouncevk"),
 ]
@@ -585,6 +586,8 @@ def build(options, console):
             shutil.rmtree(folder)
     print(f"Preparing the build for the {details['console']}...", flush=True)
     settings = list(details["options"])
+    if console == 1:
+        settings.append(f"-DWP_SWITCH_RENDERER={options.renderer}")
     if console == 2:
         shaders = folder / "ready-shaders"
         if not ready_shaders.unpack(shaders):
@@ -670,6 +673,7 @@ def main():
     parser = argparse.ArgumentParser(description="Builds PokePark Switch or PokePark Switch 2 from your own European disc image. Without options it asks.")
     parser.add_argument("--disc", help="the disc image (.iso, .rvz or .wbfs)")
     parser.add_argument("--console", type=int, choices=(1, 2), help="1 for Switch 1, 2 for Switch 2")
+    parser.add_argument("--renderer", choices=("opengl", "deko3d"), default="opengl", help="what draws the pictures on the Switch 1 (normally opengl)")
     parser.add_argument("--output", help="folder for the finished program")
     parser.add_argument("--work", help="folder for the build itself (needs about 1 GB)")
     parser.add_argument("--jobs", type=int, help="how many files to compile at once")

@@ -1,7 +1,11 @@
 #include "wp/video.h"
 
 #include "gl_window.h"
+#ifdef WP_DEKO3D
+#include "../gpu/gl_deko.h"
+#else
 #include "switch_egl_window.h"
+#endif
 #ifdef __SWITCH2__
 #include "switch_display.h"
 #else
@@ -42,7 +46,11 @@ bool choose_vulkan();
 namespace wp::video {
 namespace {
 
+#ifdef WP_DEKO3D
+gl_deko::Window g_window;
+#else
 SwitchEglWindow g_window;
+#endif
 std::mutex g_lock;
 std::condition_variable g_changed;
 bool g_requested = false;

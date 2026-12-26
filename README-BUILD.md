@@ -111,8 +111,8 @@ You can stop with Ctrl+C at any time. Start the script again to go on; what is f
 ## Putting it on the SD card
 
 1. Make the folder `switch/WBrecomp/game` on the SD card.
-2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-<version>.nro` for the Switch 2 and `pokeparks1-<version>.nro`
-   for the Switch 1.
+2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-<version>.nro` for the Switch 2 and
+   `pokeparks1-<version>-opengl.nro` for the Switch 1.
 3. Copy the whole folder `extracted` (about 1.5 GB) from the project's `game` folder into `switch/WBrecomp/game`.
 
 The card should then look like this:
@@ -161,6 +161,7 @@ The first run can still need you, even with `--yes`: for devkitPro's installer o
 | --- | --- |
 | `--disc FILE` | the disc image. It is extracted again even if the game data is already there |
 | `--console 1` or `2` | Switch 1 or Switch 2 |
+| `--renderer opengl` or `deko3d` | only for the Switch 1: what draws the pictures. Without it the script takes `opengl`; `deko3d` is a trial |
 | `--output FOLDER` | folder for the finished program |
 | `--yes` | installs without asking and takes the standard answers. A different file of the same name is kept, the new one gets a number |
 | `--check` | only shows what is installed |
