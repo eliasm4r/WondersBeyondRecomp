@@ -14,6 +14,7 @@ struct Planes {
 };
 
 bool step(const std::string& name);
+void step_silently();
 bool active();
 void newest(uint32_t& sequence, const std::function<void(const Planes&)>& use);
 

@@ -33,6 +33,7 @@ plm_t* g_plm = nullptr;
 std::string g_name;
 int64_t g_last = 0;
 bool g_sound = false;
+bool g_silent = false;
 int16_t* g_samples = nullptr;
 ndspWaveBuf g_waves[kWaves] = {};
 
@@ -102,15 +103,25 @@ void start_sound(int rate) {
     g_sound = true;
 }
 
+void stop_sound() {
+    if (g_sound) {
+        ndspChnWaveBufClear(kChannel);
+        g_sound = false;
+    }
+}
+
 void close() {
     if (g_plm) {
         plm_destroy(g_plm);
         g_plm = nullptr;
     }
-    if (g_sound) {
-        ndspChnWaveBufClear(kChannel);
-        g_sound = false;
-    }
+    stop_sound();
+}
+
+void advance(int64_t now) {
+    plm_decode(g_plm, std::min(0.1, (now - g_last) / 1000.0));
+    g_last = now;
+    g_stepped.store(now, std::memory_order_relaxed);
 }
 
 }
@@ -137,17 +148,29 @@ bool step(const std::string& name) {
     if (!g_plm) {
         return false;
     }
-    if (now - g_last > 1000) {
+    if (now - g_last > 1000 || g_silent) {
+        g_silent = false;
+        plm_set_audio_enabled(g_plm, 1);
         plm_rewind(g_plm);
         if (plm_get_num_audio_streams(g_plm) > 0) {
             start_sound(plm_get_samplerate(g_plm));
         }
         g_last = now;
     }
-    plm_decode(g_plm, std::min(0.1, (now - g_last) / 1000.0));
-    g_last = now;
-    g_stepped.store(now, std::memory_order_relaxed);
+    advance(now);
     return true;
+}
+
+void step_silently() {
+    if (!g_plm) {
+        return;
+    }
+    if (!g_silent) {
+        g_silent = true;
+        stop_sound();
+        plm_set_audio_enabled(g_plm, 0);
+    }
+    advance(now_ms());
 }
 
 bool active() {

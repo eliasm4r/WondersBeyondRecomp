@@ -160,9 +160,8 @@ void set_canvas_kind(int kind);
 enum View : uint32_t { kTopView, kMapView, kTitleView, kNoticeView, kMenuView, kPadView, kViewCount };
 void set_view(uint32_t view);
 void freeze_top_picture();
-bool set_bottom_picture(const uint16_t* pixels, bool fades_with_top);
+bool set_bottom_picture(const uint16_t* pixels);
 bool top_colors(uint16_t& fill, uint16_t& band);
-bool top_dark();
 #endif
 bool canvas_copy(uint32_t address);
 int64_t service_presents();

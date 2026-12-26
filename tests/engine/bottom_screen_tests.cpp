@@ -77,10 +77,7 @@ int main() {
     state.screen = bottom::Screen::Loading;
     state.fill = 0xf800;
     bottom::compose(state, pixels.data());
-    check(at(0, 0) == 0xf800 && at(100, 100) == 0xffff, "loading at full light");
-    state.light = 0;
-    bottom::compose(state, pixels.data());
-    check(at(0, 0) == 0 && at(100, 100) == 0, "loading faded to black, word included");
+    check(at(0, 0) == 0xf800 && at(100, 100) == 0xffff, "loading");
     state.screen = bottom::Screen::Title;
     check(!bottom::compose(state, pixels.data()), "a missing picture is reported");
     check(bottom::touched_buttons(bottom::Screen::Book, 230, 175) == input::kButtonPlus, "touching Pad");

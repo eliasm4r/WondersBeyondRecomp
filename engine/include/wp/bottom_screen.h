@@ -6,7 +6,6 @@ namespace wp::bottom {
 
 constexpr int kWidth = 320;
 constexpr int kHeight = 240;
-constexpr int kFullLight = 16;
 
 enum class Screen { None, Title, Night, Book, Loading, Dusk, DuskSkip };
 
@@ -19,7 +18,6 @@ struct State {
     int step = 0;
     uint16_t fill = 0;
     uint16_t band = 0;
-    int light = kFullLight;
 
     bool operator==(const State& other) const;
 };

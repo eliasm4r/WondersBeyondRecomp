@@ -55,7 +55,6 @@ bool g_in_frame = false;
 C3D_RenderTarget* g_target = nullptr;
 C3D_RenderTarget* g_bottom = nullptr;
 constexpr uint32_t kBottomColor = 0x12305AFF;
-constexpr uint32_t kBottomDark = 0x000000FF;
 struct ViewShape {
     bool bottom;
     float x;
@@ -74,15 +73,12 @@ constexpr uint32_t kPictureAcross = 256;
 constexpr uint32_t kPictureAlong = 512;
 constexpr uint32_t kBlur = 8;
 constexpr uint32_t kPictureIdleFrames = 2;
-constexpr uint32_t kTopBytes = 400 * 240 * 3;
-constexpr uint32_t kBottomBytes = 320 * 240 * 3;
+constexpr float kFadeDepth = -29999.0f;
 uint32_t g_view = kTopView;
 C3D_Tex g_pictures[2]{};
 std::atomic<int> g_picture{-1};
 std::atomic<uint32_t> g_picture_frame{0};
-std::atomic<bool> g_fades_with_top{false};
-std::atomic<uint8_t*> g_shown_top{nullptr};
-uint8_t* g_shown_bottom = nullptr;
+uint8_t g_fade[4] = {};
 C3D_Tex g_frozen{};
 C3D_Tex g_blurred{};
 bool g_have_frozen = false;
@@ -1151,9 +1147,8 @@ void write_movie_plane(CopyTexture& copy, const uint8_t* source, unsigned width,
     unbind(&copy.tex);
 }
 
-bool movie_textures() {
-    const uint32_t* bp = bp_registers();
-    if (bp[0xC0] != 0x00F8E2 || bp[0xC2] != 0x10F8E0 || !native_movie::active()) {
+bool newest_movie() {
+    if (!native_movie::active()) {
         return false;
     }
     native_movie::newest(g_movie_sequence, [](const native_movie::Planes& planes) {
@@ -1164,6 +1159,11 @@ bool movie_textures() {
         }
     });
     return g_movie[0].tex.data && g_movie[1].tex.data && g_movie[2].tex.data;
+}
+
+bool movie_textures() {
+    const uint32_t* bp = bp_registers();
+    return bp[0xC0] == 0x00F8E2 && bp[0xC2] == 0x10F8E0 && newest_movie();
 }
 
 GPU_TEXTURE_WRAP_PARAM wrap(uint32_t mode) {
@@ -1823,19 +1823,103 @@ void draw_picture(C3D_Tex& texture, C3D_RenderTarget* target, float width) {
     g_state_word = ~0u;
 }
 
-void draw_pictures(bool dark) {
+void forget_state() {
+    g_env_key = ~0ull;
+    g_blend_word = ~0u;
+    g_state_word = ~0u;
+}
+
+Vertex* add_rectangle(const float color[4]) {
+    static constexpr float kCorners[6][2] = {{0.0f, 0.0f}, {1.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 0.0f}, {1.0f, 1.0f}, {0.0f, 1.0f}};
+    Vertex* out = g_vertices + g_used;
+    for (int i = 0; i < 6; i++) {
+        const float x = kCorners[i][0];
+        const float y = kCorners[i][1];
+        out[i] = {{x * 2.0f - 1.0f, 1.0f - y * 2.0f, 0.5f, 1.0f}, {color[0], color[1], color[2], color[3]}, {{x, y}, {x, y}, {x, y}}};
+    }
+    return out;
+}
+
+void draw_movie() {
+    static constexpr float kWhite[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+    use_mode(false);
+    C3D_FrameDrawOn(g_target);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    video_combiners();
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    plain_depth();
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
+    Vertex* out = add_rectangle(kWhite);
+    for (int u = 0; u < 3; u++) {
+        const CopyTexture& plane = g_movie[u];
+        C3D_TexBind(u, &g_movie[u].tex);
+        g_bound[u] = nullptr;
+        for (int i = 0; i < 6; i++) {
+            const float x = out[i].uv[u][0];
+            const float y = out[i].uv[u][1];
+            out[i].uv[u][0] = plane.u0 + y * (plane.u1 - plane.u0);
+            out[i].uv[u][1] = plane.v0 + x * (plane.v1 - plane.v0);
+        }
+    }
+    C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(g_used), 6);
+    g_used += 6;
+    forget_state();
+}
+
+void fade_bottom() {
+    if (g_fade[3] == 0) {
+        return;
+    }
+    if (g_used + 6 > kMaxVertices) {
+        restart_frame();
+    }
+    use_mode(false);
+    C3D_FrameDrawOn(g_bottom);
+    C3D_SetScissor(GPU_SCISSOR_DISABLE, 0, 0, 0, 0);
+    for (int i = 0; i < 6; i++) {
+        C3D_TexEnv* env = C3D_GetTexEnv(i);
+        C3D_TexEnvInit(env);
+        if (i == 0) {
+            C3D_TexEnvSrc(env, C3D_Both, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR, GPU_PRIMARY_COLOR);
+            C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+        }
+    }
+    C3D_TexEnvBufUpdate(C3D_Both, 0);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    plain_depth();
+    C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ONE, GPU_ZERO);
+    float color[4];
+    for (int k = 0; k < 4; k++) {
+        color[k] = static_cast<float>(g_fade[k]) / 255.0f;
+    }
+    add_rectangle(color);
+    C3D_DrawArrays(GPU_TRIANGLES, static_cast<int>(g_used), 6);
+    g_used += 6;
+    forget_state();
+}
+
+void draw_pictures() {
     g_views_before = g_views_drawn;
     g_views_drawn = 0;
     const int picture = g_picture;
     const bool pad = (g_views_before & 1u << kPadView) != 0;
     if (pad && g_blurred.data) {
         draw_picture(g_blurred, g_bottom, 400.0f);
-    } else if (picture >= 0 && !dark) {
+    } else if (picture >= 0) {
         draw_picture(g_pictures[picture], g_bottom, 320.0f);
     }
-    if (g_have_frozen && (g_views_before & 1u << kMenuView) != 0) {
+    const bool menu = (g_views_before & 1u << kMenuView) != 0;
+    if (menu && newest_movie()) {
+        draw_movie();
+    } else if (menu && g_have_frozen) {
         draw_picture(g_frozen, g_target, 400.0f);
     }
+}
+
+void count_draw(uint32_t vertices) {
+    g_batches++;
+    g_vertex_count += vertices;
+    std::memset(g_fade, 0, sizeof g_fade);
 }
 
 bool begin_frame() {
@@ -1849,8 +1933,7 @@ bool begin_frame() {
             g_flush_textures = false;
         }
         C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
-        const bool dark = g_fades_with_top && top_dark();
-        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, dark ? kBottomDark : kBottomColor, 0xFFFF);
+        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, kBottomColor, 0xFFFF);
         C3D_FrameDrawOn(g_bottom);
         g_used = 0;
         reset_raw();
@@ -1862,7 +1945,7 @@ bool begin_frame() {
         g_view_height = g_next_view_height;
         g_frame++;
         g_in_frame = true;
-        draw_pictures(dark);
+        draw_pictures();
         use_view();
     }
     return true;
@@ -1953,13 +2036,12 @@ void freeze_top_picture() {
     g_freeze = true;
 }
 
-bool set_bottom_picture(const uint16_t* pixels, bool fades_with_top) {
+bool set_bottom_picture(const uint16_t* pixels) {
     if (!g_ready) {
         return false;
     }
     if (!pixels) {
         g_picture = -1;
-        g_fades_with_top = false;
         return true;
     }
     const int next = g_picture == 0 ? 1 : 0;
@@ -1974,26 +2056,8 @@ bool set_bottom_picture(const uint16_t* pixels, bool fades_with_top) {
     }
     GSPGPU_FlushDataCache(g_pictures[next].data, g_pictures[next].size);
     g_picture_frame = g_frame;
-    g_fades_with_top = fades_with_top;
     g_picture = next;
     return true;
-}
-
-bool top_dark() {
-    constexpr uint8_t kDark = 12;
-    const uint8_t* shown = g_shown_top;
-    if (shown) {
-        GSPGPU_InvalidateDataCache(shown, kTopBytes);
-    }
-    for (uint32_t x = 20; shown && x < 400; x += 40) {
-        for (uint32_t y = 20; y < 240; y += 40) {
-            const uint8_t* c = shown + (x * 240 + y) * 3;
-            if (c[0] > kDark || c[1] > kDark || c[2] > kDark) {
-                return false;
-            }
-        }
-    }
-    return shown != nullptr;
 }
 
 bool top_colors(uint16_t& fill, uint16_t& band) {
@@ -2015,23 +2079,7 @@ bool canvas_copy(uint32_t) {
 }
 
 int64_t service_presents() {
-    constexpr int64_t kWatchUs = 16000;
-    constexpr u64 kWatchTicks = SYSCLOCK_ARM11 / 1000000 * kWatchUs;
-    static u64 checked = 0;
-    static uint8_t* darkened = nullptr;
-    if (!g_fades_with_top) {
-        darkened = nullptr;
-        return -1;
-    }
-    if (svcGetSystemTick() - checked >= kWatchTicks) {
-        checked = svcGetSystemTick();
-        if (g_shown_bottom && g_shown_bottom != darkened && top_dark()) {
-            darkened = g_shown_bottom;
-            std::memset(darkened, 0, kBottomBytes);
-            GSPGPU_FlushDataCache(darkened, kBottomBytes);
-        }
-    }
-    return kWatchUs;
+    return -1;
 }
 
 uint32_t take_interpolated_frames() {
@@ -2253,9 +2301,18 @@ void submit_raw(const RawDraw& draw, const uint16_t* indices, uint32_t n) {
     }
 }
 
+bool is_fade(const RawDraw& draw) {
+    constexpr uint32_t kPaintedColor = 0x08FFFA;
+    constexpr uint32_t kWritesColor = 8;
+    const uint32_t* bp = bp_registers();
+    return draw.count == 4 && g_view == kTopView && bp[0xC0] == kPaintedColor && (bp[0x41] & kWritesColor) != 0 && g_raw[g_raw_used].position[2] == kFadeDepth;
+}
+
 void raw_end(const RawDraw& draw) {
-    g_batches++;
-    g_vertex_count += draw.count;
+    count_draw(draw.count);
+    if (is_fade(draw)) {
+        std::memcpy(g_fade, g_raw[g_raw_used].color, sizeof g_fade);
+    }
     if (draw.cull == 3) {
         return;
     }
@@ -2362,8 +2419,7 @@ void bind_mesh(const RawMesh& mesh) {
 }
 
 void mesh_draw(const RawDraw& draw, const RawMesh& mesh) {
-    g_batches++;
-    g_vertex_count += draw.count;
+    count_draw(draw.count);
     if (draw.cull == 3 || mesh.index_count == 0) {
         return;
     }
@@ -2379,8 +2435,7 @@ void mesh_draw(const RawDraw& draw, const RawMesh& mesh) {
 }
 
 void mesh_draw_model(const ModelDraw& draw, const RawMesh& mesh) {
-    g_batches++;
-    g_vertex_count += draw.base.count;
+    count_draw(draw.base.count);
     if (draw.base.cull == 3 || mesh.index_count == 0) {
         return;
     }
@@ -2421,8 +2476,7 @@ void mesh_draw_model(const ModelDraw& draw, const RawMesh& mesh) {
 }
 
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
-    g_batches++;
-    g_vertex_count += count;
+    count_draw(count);
     if (count == 0 || count > kMaxVertices || !begin_frame()) {
         return;
     }
@@ -2505,6 +2559,7 @@ void copy_to_framebuffer(int, int y, int, int height, bool, const CopyFilter&) {
     }
     if (g_in_frame) {
         flush_pending();
+        fade_bottom();
         flush_vertices();
         static u64 checked = 0;
         u8* shown = nullptr;
@@ -2516,8 +2571,6 @@ void copy_to_framebuffer(int, int y, int, int height, bool, const CopyFilter&) {
                 shown_below = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
             }
         }
-        g_shown_top = gfxGetFramebuffer(GFX_TOP, GFX_LEFT, nullptr, nullptr);
-        g_shown_bottom = gfxGetFramebuffer(GFX_BOTTOM, GFX_LEFT, nullptr, nullptr);
         C3D_FrameEnd(0);
         g_in_frame = false;
         if (g_freeze.exchange(false)) {

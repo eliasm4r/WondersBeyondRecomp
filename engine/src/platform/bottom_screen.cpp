@@ -153,15 +153,6 @@ void draw_book(const State& state, uint16_t* pixels) {
     draw_number(state.friends, kFriendsY, pixels);
 }
 
-void darken(int light, uint16_t* pixels) {
-    if (light >= kFullLight) {
-        return;
-    }
-    for (int i = 0; i < kWidth * kHeight; i++) {
-        pixels[i] = mix(0, pixels[i], light * 255 / kFullLight);
-    }
-}
-
 void draw_runners(int step, uint16_t* pixels) {
     for (const char* runner : kRunners) {
         char name[16];
@@ -184,7 +175,7 @@ void draw_runners(int step, uint16_t* pixels) {
 
 bool State::operator==(const State& other) const {
     return screen == other.screen && zone == other.zone && chapter == other.chapter && berries == other.berries && friends == other.friends &&
-           step == other.step && fill == other.fill && band == other.band && light == other.light;
+           step == other.step && fill == other.fill && band == other.band;
 }
 
 bool open(const char* path) {
@@ -229,7 +220,6 @@ bool compose(const State& state, uint16_t* pixels) {
             return false;
         }
         draw_book(state, pixels);
-        darken(state.light, pixels);
         return true;
     case Screen::Loading:
         std::fill(pixels, pixels + kLoadingBand * kWidth, state.fill);
@@ -237,7 +227,6 @@ bool compose(const State& state, uint16_t* pixels) {
         if (!draw("loading", pixels)) {
             return false;
         }
-        darken(state.light, pixels);
         return true;
     case Screen::Dusk:
     case Screen::DuskSkip:
@@ -245,7 +234,6 @@ bool compose(const State& state, uint16_t* pixels) {
             return false;
         }
         draw_runners(state.step, pixels);
-        darken(state.light, pixels);
         return true;
     }
     return false;
@@ -259,7 +247,7 @@ void show(const State& state) {
     static std::vector<uint16_t> pixels(kWidth * kHeight);
     const bool drawn = compose(state, pixels.data());
 #ifdef __3DS__
-    if (!gx::render::set_bottom_picture(drawn ? pixels.data() : nullptr, state.screen == Screen::Loading)) {
+    if (!gx::render::set_bottom_picture(drawn ? pixels.data() : nullptr)) {
         return;
     }
 #endif

@@ -28,6 +28,7 @@
 #include "wp/input.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/native_movie.h"
 #include "wp/settings.h"
 
 namespace wp::game {
@@ -308,6 +309,20 @@ void enlarge_dialogue(std::vector<Kept>& kept, uint32_t pane) {
     }
 }
 
+constexpr uint64_t kShownSteps = 4;
+
+bool menu_shown() {
+    return g_menu_step != 0 && g_hud_step - g_menu_step <= kShownSteps;
+}
+
+void show_faded_logo(std::vector<Kept>& kept, uint32_t pane) {
+    constexpr uint32_t kAlpha = 0xB8;
+    constexpr uint32_t kOpaque = 0xFF000000;
+    if (guest_text_is(pane + 0xBC, "SRT")) {
+        change(kept, pane + kAlpha, rd32(pane + kAlpha) | kOpaque);
+    }
+}
+
 void draw_menu_layout(Cpu& c, HleFunction original) {
     constexpr auto kFreezeAgain = std::chrono::milliseconds(700);
     static bool confirm = false;
@@ -317,8 +332,13 @@ void draw_menu_layout(Cpu& c, HleFunction original) {
         original(c);
     } else if (guest_text_is(name, "MnStStartTitle") || guest_text_is(name, "MnStStartTitle_EU")) {
         g_title_step = g_hud_step;
+        std::vector<Kept> kept;
+        if (menu_shown()) {
+            each_pane(rd32(c.r[3] + kLayoutRoot), [&](uint32_t pane) { show_faded_logo(kept, pane); });
+        }
         draw_layout_in(c, original, gx::render::kTitleView);
         draw_layout_in(c, original, gx::render::kNoticeView);
+        put_back(kept);
         const auto now = std::chrono::steady_clock::now();
         if (pressed(input::kButtonTwo | input::kButtonA, confirm) && now - frozen > kFreezeAgain) {
             frozen = now;
@@ -371,7 +391,7 @@ int brightness(uint16_t color) {
     return (color >> 11) * 2 + (color >> 5 & 63) + (color & 31) * 2;
 }
 
-int loading_light(uint16_t& fill, uint16_t& band) {
+void loading_colors(uint16_t& fill, uint16_t& band) {
     constexpr auto kSettled = std::chrono::milliseconds(1000);
     static uint16_t full_fill = 0;
     static uint16_t full_band = 0;
@@ -389,48 +409,14 @@ int loading_light(uint16_t& fill, uint16_t& band) {
         full_fill = fill;
         full_band = band;
     }
-    const int full = std::max(1, brightness(full_fill));
-    const int light = std::min(bottom::kFullLight, (brightness(fill) * bottom::kFullLight + full / 2) / full);
     fill = full_fill;
     band = full_band;
-    return light;
-}
-
-enum class Arrival { Dark, Rising, Done };
-Arrival g_arrival = Arrival::Done;
-
-int arrival_light() {
-    constexpr auto kLongestDark = std::chrono::milliseconds(3000);
-    constexpr auto kRise = std::chrono::milliseconds(1000);
-    static std::chrono::steady_clock::time_point since{};
-    static bool waiting = false;
-    const auto now = std::chrono::steady_clock::now();
-    if (g_arrival == Arrival::Done) {
-        waiting = false;
-        return bottom::kFullLight;
-    }
-    if (g_arrival == Arrival::Dark) {
-        if (!waiting) {
-            waiting = true;
-            since = now;
-        }
-        if (gx::render::top_dark() && now - since < kLongestDark) {
-            return 0;
-        }
-        g_arrival = Arrival::Rising;
-        since = now;
-    }
-    if (now - since >= kRise) {
-        g_arrival = Arrival::Done;
-    }
-    return std::min(bottom::kFullLight, static_cast<int>((now - since) * bottom::kFullLight / kRise));
 }
 
 void show_bottom(Cpu& c, bool scene, bool loading) {
     constexpr uint32_t kSaveBerries = 0x1474;
     constexpr uint32_t kSaveZone = 0x14a6;
     constexpr uint64_t kCountSteps = 30;
-    constexpr uint64_t kShownSteps = 4;
     constexpr auto kRunnerTime = std::chrono::milliseconds(100);
     static const settings::LiveFlag skipping("game.skip_movies", "WP_SKIP_MOVIES");
     static std::string language;
@@ -444,9 +430,12 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
     }
     bottom::State state;
     if (g_scene == kSceneTitle) {
-        const bool menu = g_menu_step != 0 && g_hud_step - g_menu_step <= kShownSteps;
+        const bool menu = menu_shown();
         const bool title = g_title_step != 0 && g_hud_step - g_title_step <= kShownSteps;
         state.screen = title && !menu ? bottom::Screen::Title : bottom::Screen::Night;
+        if (menu) {
+            native_movie::step_silently();
+        }
     } else if (g_scene != kScenePark) {
         state.screen = bottom::Screen::Dusk;
     } else if (loading) {
@@ -454,7 +443,7 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
         if (!gx::render::top_colors(state.fill, state.band)) {
             return;
         }
-        state.light = loading_light(state.fill, state.band);
+        loading_colors(state.fill, state.band);
     } else if (scene) {
         state.screen = skipping() ? bottom::Screen::DuskSkip : bottom::Screen::Dusk;
     } else if (const uint32_t save = save_data(c)) {
@@ -472,11 +461,6 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
     }
     if (state.screen == bottom::Screen::Dusk || state.screen == bottom::Screen::DuskSkip) {
         state.step = static_cast<int>(std::chrono::steady_clock::now().time_since_epoch() / kRunnerTime % (11 * 12));
-    }
-    if (state.screen == bottom::Screen::Loading) {
-        g_arrival = Arrival::Dark;
-    } else if (g_scene == kScenePark) {
-        state.light = arrival_light();
     }
     bottom::show(state);
 }
