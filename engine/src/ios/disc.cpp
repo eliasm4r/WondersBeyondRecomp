@@ -35,10 +35,12 @@ struct FileEntry {
     uint64_t offset;
     uint64_t size;
     std::string path;
+    uint64_t packed = 0;
 };
 
 std::vector<FileEntry> g_files;
 std::string g_root;
+std::string g_pack;
 
 uint32_t be32(const std::vector<uint8_t>& data, size_t offset) {
     return (static_cast<uint32_t>(data[offset]) << 24) | (static_cast<uint32_t>(data[offset + 1]) << 16) |
@@ -72,7 +74,7 @@ uint64_t file_size(const std::string& path) {
 
 void add_system_file(const std::string& name, uint64_t offset) {
     std::string path = g_root + "/sys/" + name;
-    g_files.push_back({offset, file_size(path), path});
+    g_files.push_back({offset, file_size(path), path, 0});
 }
 
 bool add_files(const std::vector<uint8_t>& fst) {
@@ -110,11 +112,43 @@ bool add_files(const std::vector<uint8_t>& fst) {
             directories.push_back({name + "/", be32(fst, entry + 8)});
         } else {
             uint64_t offset = static_cast<uint64_t>(be32(fst, entry + 4)) << kOffsetShift;
-            g_files.push_back({offset, be32(fst, entry + 8), g_root + "/files/" + parent + name});
+            g_files.push_back({offset, be32(fst, entry + 8), g_root + "/files/" + parent + name, 0});
         }
     }
     return true;
 }
+
+#ifdef __3DS__
+void find_packed_files() {
+    constexpr char kMagic[] = "PP2PAK1\n";
+    constexpr size_t kHead = 12;
+    constexpr uint32_t kMostFiles = 65536;
+    g_pack = g_root + "/files.pak";
+    std::FILE* file = std::fopen(g_pack.c_str(), "rb");
+    if (!file) {
+        return;
+    }
+    std::vector<uint8_t> data(kHead);
+    uint32_t count = 0;
+    if (std::fread(data.data(), 1, kHead, file) == kHead && std::memcmp(data.data(), kMagic, 8) == 0) {
+        count = std::min(be32(data, 8), kMostFiles);
+        data.resize(count * size_t{8});
+        count = static_cast<uint32_t>(std::fread(data.data(), 8, count, file));
+    }
+    std::fclose(file);
+    std::map<uint64_t, uint64_t> places;
+    for (uint32_t i = 0; i < count; i++) {
+        places[static_cast<uint64_t>(be32(data, i * 8)) << kOffsetShift] = static_cast<uint64_t>(be32(data, i * 8 + 4)) * 32;
+    }
+    for (FileEntry& entry : g_files) {
+        auto place = places.find(entry.offset);
+        if (place != places.end() && entry.size != 0) {
+            entry.packed = place->second;
+        }
+    }
+    log::write("disc", "%u files in %s", count, g_pack.c_str());
+}
+#endif
 
 }
 
@@ -135,6 +169,9 @@ bool mount(const std::string& extracted_directory) {
         return false;
     }
     std::sort(g_files.begin(), g_files.end(), [](const FileEntry& a, const FileEntry& b) { return a.offset < b.offset; });
+#ifdef __3DS__
+    find_packed_files();
+#endif
     return true;
 }
 
@@ -348,6 +385,10 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         }
         uint64_t start = std::max(offset, it->offset);
         uint64_t stop = std::min(end, file_end);
+        constexpr uint64_t kReadUnit = 32;
+        if (start > offset && end - start < kReadUnit) {
+            break;
+        }
         auto began = std::chrono::steady_clock::now();
         if (uint32_t field = field_in_path(it->path)) {
             g_field.store(field, std::memory_order_relaxed);
@@ -368,37 +409,49 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
 #else
         static std::mutex open_mutex;
 #endif
-        static std::map<std::string, std::FILE*> open_files;
+        struct OpenFile {
+            std::FILE* file;
+            uint64_t used;
+        };
+        static std::map<std::string, OpenFile> open_files;
         std::lock_guard<std::mutex> open_lock(open_mutex);
-        auto open = open_files.find(it->path);
+        const std::string& source = it->packed != 0 ? g_pack : it->path;
+        auto open = open_files.find(source);
         if (open == open_files.end()) {
             if (open_files.size() >= kMostOpenFiles) {
-                for (auto& [path, handle] : open_files) {
-                    std::fclose(handle);
-                }
-                open_files.clear();
+                auto oldest = std::min_element(open_files.begin(), open_files.end(), [](const auto& a, const auto& b) { return a.second.used < b.second.used; });
+                std::fclose(oldest->second.file);
 #ifdef __3DS__
-                g_ahead.file = nullptr;
+                if (g_ahead.file == oldest->second.file) {
+                    g_ahead.file = nullptr;
+                }
 #endif
+                open_files.erase(oldest);
+            }
+            if (std::FILE* opened = std::fopen(source.c_str(), "rb")) {
+                open = open_files.emplace(source, OpenFile{opened, 0}).first;
+            } else {
                 open = open_files.end();
             }
-            if (std::FILE* opened = std::fopen(it->path.c_str(), "rb")) {
-                open = open_files.emplace(it->path, opened).first;
-            }
         }
-        std::FILE* file = open == open_files.end() ? nullptr : open->second;
+        static uint64_t uses = 0;
+        std::FILE* file = open == open_files.end() ? nullptr : open->second.file;
+        if (file) {
+            open->second.used = ++uses;
+        }
+        const uint64_t place = it->packed + (start - it->offset);
         if (logging) {
             std::fprintf(stderr, "disc read %llx+%x -> %08x from %s%s\n", static_cast<unsigned long long>(offset), length,
                          destination, it->path.c_str(), file ? "" : " (missing)");
         }
         if (file) {
 #ifdef __3DS__
-            const bool ready = take_ahead(file, start - it->offset, output + (start - offset), static_cast<size_t>(stop - start));
+            const bool ready = take_ahead(file, place, output + (start - offset), static_cast<size_t>(stop - start));
 #else
             constexpr bool ready = false;
 #endif
             if (!ready) {
-                std::fseek(file, static_cast<long>(start - it->offset), SEEK_SET);
+                std::fseek(file, static_cast<long>(place), SEEK_SET);
                 std::fread(output + (start - offset), 1, static_cast<size_t>(stop - start), file);
             }
         }
