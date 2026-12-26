@@ -418,24 +418,59 @@ SharedMaps shared_maps() {
     return shared;
 }
 
+bool alpha_matters() {
+    const uint32_t* bp = bp_registers();
+    return (bp[0x41] & 0x803) != 0 || (bp[0x43] & 7) == 1 || (bp[0xF3] >> 16 & 0xFF) != 0x3F;
+}
+
+uint32_t added_maps(const SharedMaps& shared, uint32_t& used) {
+    const uint32_t* bp = bp_registers();
+    const uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
+    uint32_t needed = 0;
+    uint32_t written = 0;
+    const bool transparent = alpha_matters();
+    used = 0;
+    for (uint32_t i = 0; i < stages; i++) {
+        const uint32_t order = bp[0x28 + i / 2] >> (12 * (i & 1));
+        const uint32_t ce = bp[0xC0 + 2 * i];
+        const uint32_t added = ce & 15;
+        bool sampled = false;
+        bool layered = false;
+        for (uint32_t shift = 4; shift < 16; shift += 4) {
+            const uint32_t from = ce >> shift & 15;
+            sampled = sampled || from == 8 || from == 9;
+            layered = layered || from == 10 || from == 11 || (from < 8 && (written >> (from >> 1) & 1));
+        }
+        if (order & 0x40) {
+            const uint32_t map = 1u << shared.first[order & 7];
+            const uint32_t ae = bp[0xC1 + 2 * i];
+            const bool masks = transparent && ((ae >> 4 & 7) == 4 || (ae >> 7 & 7) == 4 || (ae >> 10 & 7) == 4 || (ae >> 13 & 7) == 4);
+            const bool detail = masks ? false : sampled ? added < 8 && !layered : (added == 8 || added == 9) && (ce & 0xFFF0) != 0xFFF0 && layered;
+            used |= map;
+            needed |= detail ? 0 : map;
+        }
+        written |= 1u << (ce >> 22 & 3);
+    }
+    return used & ~needed;
+}
+
 void find_units(int units[3]) {
     const uint32_t* bp = bp_registers();
-    uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
+    const uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
     const SharedMaps shared = shared_maps();
+    uint32_t used = 0;
+    uint32_t later = added_maps(shared, used);
+    if (__builtin_popcount(used) <= 3) {
+        later = 0;
+    }
     units[0] = units[1] = units[2] = -1;
-    for (uint32_t i = 0; i < stages; i++) {
-        uint32_t order_word = bp[0x28 + i / 2];
-        uint32_t order = (i & 1) ? (order_word >> 12) : order_word;
-        if (!(order & 0x40)) {
-            continue;
-        }
-        int map = shared.first[order & 7];
-        for (int u = 0; u < 3; u++) {
-            if (units[u] < 0) {
-                units[u] = map;
-            }
-            if (units[u] == map) {
-                break;
+    int count = 0;
+    for (const bool detail : {false, true}) {
+        for (uint32_t i = 0; i < stages && count < 3; i++) {
+            const uint32_t order = bp[0x28 + i / 2] >> (12 * (i & 1));
+            const int map = shared.first[order & 7];
+            if ((order & 0x40) && (later >> map & 1) == detail && map != units[0] && map != units[1]) {
+                units[count++] = map;
             }
         }
     }
@@ -509,6 +544,90 @@ void video_combiners() {
     C3D_TexEnvBufUpdate(C3D_Both, 0);
 }
 
+struct Average {
+    uint32_t color = 0;
+    bool known = false;
+};
+
+Average g_averages[8];
+
+struct Step {
+    uint32_t order = 0;
+    uint32_t ksel = 0;
+    uint32_t ce = 0;
+    uint32_t ae = 0;
+    Kind tex = Kind::One;
+    bool missing = false;
+    int averaged = -1;
+    bool color = false;
+    bool alpha = false;
+    int copied = -1;
+};
+
+uint32_t swapped_color(uint32_t color, uint32_t red_green, uint32_t blue_alpha) {
+    const auto channel = [&](uint32_t from) { return color >> (8 * (from & 3)) & 0xFF; };
+    return channel(red_green) | channel(red_green >> 2) << 8 | channel(blue_alpha) << 16 | channel(blue_alpha >> 2) << 24;
+}
+
+bool is_constant(const Input& x) {
+    return x.kind == Kind::Constant || x.kind == Kind::One || x.kind == Kind::Zero;
+}
+
+uint32_t constant_of(const Input& x) {
+    return x.kind == Kind::One ? 0xFFFFFFFFu : x.kind == Kind::Constant ? x.constant : 0;
+}
+
+uint32_t mixed(uint32_t from, uint32_t to, uint32_t by) {
+    uint32_t result = 0;
+    for (uint32_t shift = 0; shift < 32; shift += 8) {
+        const uint32_t a = from >> shift & 0xFF;
+        const uint32_t b = to >> shift & 0xFF;
+        const uint32_t c = by >> shift & 0xFF;
+        result |= (a * (255 - c) + b * c + 127) / 255 << shift;
+    }
+    return result;
+}
+
+int plain_copy(uint32_t ce) {
+    const uint32_t a = ce >> 12 & 15;
+    const uint32_t b = ce >> 8 & 15;
+    const uint32_t c = ce >> 4 & 15;
+    const uint32_t d = ce & 15;
+    const uint32_t from = c == 15 || a == b ? a : c == 12 ? b : 16;
+    const uint32_t kept = from == 15 ? d : d == 15 ? from : 16;
+    return (ce & 0x370000) == 0 && kept >= 8 && kept <= 11 ? static_cast<int>(kept) : -1;
+}
+
+void mark_used(Step* steps, uint32_t count, bool alpha) {
+    bool wanted[2][4] = {{true, false, false, false}, {alpha, false, false, false}};
+    bool painted = false;
+    for (uint32_t i = count; i-- > 0;) {
+        Step& step = steps[i];
+        const uint32_t color_target = step.ce >> 22 & 3;
+        const uint32_t alpha_target = step.ae >> 22 & 3;
+        step.color = wanted[0][color_target];
+        step.alpha = wanted[1][alpha_target];
+        if (step.color) {
+            step.copied = color_target != 0 || painted ? plain_copy(step.ce) : -1;
+            painted = painted || color_target == 0;
+        }
+        wanted[0][color_target] = false;
+        wanted[1][alpha_target] = false;
+        for (uint32_t shift = 0; shift < 16; shift += 4) {
+            const uint32_t from = step.ce >> shift & 15;
+            if (step.color && from < 8) {
+                wanted[from & 1][from >> 1] = true;
+            }
+        }
+        for (uint32_t shift = 4; shift < 16; shift += 3) {
+            const uint32_t from = step.ae >> shift & 7;
+            if (step.alpha && from < 4) {
+                wanted[1][from] = true;
+            }
+        }
+    }
+}
+
 void translate_tev(const bool present[3]) {
     flush_pending();
     constexpr uint32_t kSlots = 6;
@@ -556,9 +675,13 @@ void translate_tev(const bool present[3]) {
         return true;
     };
     bool channel_set = false;
+    Input copies[4];
     auto reg = [&](uint32_t index, bool alpha_only) -> Input {
         int channel = alpha_only ? 1 : 0;
         int stage = writer[channel][index];
+        if (!alpha_only && copies[index].kind != Kind::Zero) {
+            return copies[index];
+        }
         if (stage >= 0) {
             if (stage + 1 == static_cast<int>(slot) || !buffer_holds(channel, stage, static_cast<int>(slot))) {
                 return kind_input(Kind::Previous, alpha_only);
@@ -569,40 +692,15 @@ void translate_tev(const bool present[3]) {
         register_value(bp + 0xE0, index, v);
         return constant_input(alpha_only ? splat(v[3]) : (v[0] | (v[1] << 8) | (v[2] << 16) | (v[3] << 24)));
     };
-    for (uint32_t i = 0; i < stages && slot < kSlots; i++) {
-        uint32_t order_word = bp[0x28 + i / 2];
-        uint32_t order = (i & 1) ? (order_word >> 12) : order_word;
-        uint32_t ksel_word = bp[0xF6 + i / 2];
-        uint32_t ksel = (i & 1) ? ((ksel_word >> 14) & 0x3FF) : ((ksel_word >> 4) & 0x3FF);
-        uint32_t ce = bp[0xC0 + 2 * i];
-        uint32_t ae = bp[0xC1 + 2 * i];
-        Kind tex = Kind::One;
-        bool missing = false;
-        if (order & 0x40) {
-            int map = shared.first[order & 7];
-            bool held = false;
-            for (int u = 0; u < 3 && !held; u++) {
-                if (translation.units[u] < 0) {
-                    translation.units[u] = map;
-                    translation.coords[u] = (order >> 3) & 7;
-                }
-                if (translation.units[u] == map) {
-                    if (present[u]) {
-                        tex = u == 0 ? Kind::Texture0 : u == 1 ? Kind::Texture1 : Kind::Texture2;
-                    }
-                    held = true;
-                }
-            }
-            missing = !held;
-        }
-        const uint32_t target = (ce >> 22) & 3;
-        const uint32_t inputs[4] = {(ce >> 12) & 15, (ce >> 8) & 15, (ce >> 4) & 15, ce & 15};
-        if (target != 0 && slot + 1 >= kSlots) {
-            absent[target] = true;
-            continue;
-        }
-        auto lost = [&](uint32_t sel) { return (missing && (sel == 8 || sel == 9)) || (sel < 8 && absent[sel >> 1]); };
-        if (lost(inputs[0]) || lost(inputs[1]) || lost(inputs[2]) || lost(inputs[3])) {
+    auto settle = [&](Step& step, bool painted) {
+        const uint32_t target = (step.ce >> 22) & 3;
+        const uint32_t inputs[4] = {(step.ce >> 12) & 15, (step.ce >> 8) & 15, (step.ce >> 4) & 15, step.ce & 15};
+        auto lost = [&](uint32_t sel) { return (step.missing && (sel == 8 || sel == 9)) || (sel < 8 && absent[sel >> 1]); };
+        const bool lost_blend = lost(inputs[0]) || lost(inputs[1]) || lost(inputs[2]);
+        const bool blends = (inputs[0] != kNothing && inputs[0] != kKonst) || (inputs[1] != kNothing && inputs[1] != kKonst);
+        if (!lost_blend && lost(inputs[3]) && blends) {
+            step.ce |= kNothing;
+        } else if (lost_blend || lost(inputs[3])) {
             uint32_t kept = inputs[0] == kNothing && inputs[3] != kNothing && !lost(inputs[3]) ? inputs[3] : kNothing;
             for (uint32_t sel : {inputs[0], inputs[1], inputs[2], inputs[3]}) {
                 if (kept == kNothing && sel != kNothing && !lost(sel)) {
@@ -611,20 +709,81 @@ void translate_tev(const bool present[3]) {
             }
             const bool only_offset = kept == kKonst && target != 0 && lost(inputs[3]);
             if (kept == kNothing || only_offset) {
-                absent[target] = target != 0 || writer[0][0] < 0;
-                continue;
+                absent[target] = target != 0 || !painted;
+                return false;
             }
             if (kept == target * 2) {
-                continue;
+                return false;
             }
-            ce = kPlainStage | (target << 22) | 0xFFF0 | kept;
+            step.ce = kPlainStage | (target << 22) | 0xFFF0 | kept;
         }
         absent[target] = false;
-        bool opaque = false;
-        if (missing) {
-            ae = kKeepAlpha;
-            opaque = writer[1][0] < 0;
+        return true;
+    };
+    Step steps[16];
+    uint32_t count = 0;
+    uint32_t placed = 0;
+    bool hollow[4] = {};
+    find_units(translation.units);
+    bool painted = false;
+    for (uint32_t i = 0; i < stages; i++) {
+        Step step;
+        step.order = bp[0x28 + i / 2] >> (12 * (i & 1));
+        step.ksel = bp[0xF6 + i / 2] >> (i & 1 ? 14 : 4) & 0x3FF;
+        step.ce = bp[0xC0 + 2 * i];
+        step.ae = bp[0xC1 + 2 * i];
+        if (step.order & 0x40) {
+            int map = shared.first[step.order & 7];
+            bool held = false;
+            for (int u = 0; u < 3 && !held; u++) {
+                if (translation.units[u] == map) {
+                    if (!(placed >> u & 1)) {
+                        translation.coords[u] = (step.order >> 3) & 7;
+                        placed |= 1u << u;
+                    }
+                    if (present[u]) {
+                        step.tex = u == 0 ? Kind::Texture0 : u == 1 ? Kind::Texture1 : Kind::Texture2;
+                    }
+                    held = true;
+                }
+            }
+            step.averaged = !held && g_averages[map].known ? map : -1;
+            step.missing = !held && step.averaged < 0;
         }
+        const uint32_t base = step.ce >> 12 & 15;
+        const uint32_t layer = step.ce >> 8 & 15;
+        if (step.averaged >= 0 && (step.ce & 0xFF) == 0x8F && base < 8 && layer < 8 && hollow[layer >> 1] && !hollow[base >> 1]) {
+            step.ce = (step.ce & 0xFF0000) | 0xFFF0 | base;
+        }
+        hollow[step.ce >> 22 & 3] = step.averaged >= 0 && plain_copy(step.ce) == 8;
+        if (settle(step, painted)) {
+            if (step.missing) {
+                step.ae = kKeepAlpha;
+            }
+            painted = painted || (step.ce >> 22 & 3) == 0;
+            steps[count++] = step;
+        }
+    }
+    const bool alpha_used_after = alpha_matters();
+    mark_used(steps, count, alpha_used_after);
+    std::fill(std::begin(absent), std::end(absent), false);
+    for (uint32_t i = 0; i < count && slot < kSlots; i++) {
+        Step& step = steps[i];
+        const Kind tex = step.tex;
+        const uint32_t order = step.order;
+        const uint32_t ksel = step.ksel;
+        const uint32_t target = (step.ce >> 22) & 3;
+        if (step.color && step.copied < 0 && target != 0 && slot + 1 >= kSlots) {
+            absent[target] = true;
+            continue;
+        }
+        const bool opaque = step.missing && writer[1][0] < 0;
+        step.missing = false;
+        if (step.color && !settle(step, writer[0][0] >= 0)) {
+            continue;
+        }
+        const uint32_t ce = step.ce;
+        const uint32_t ae = step.ae;
         uint32_t chan = (order >> 7) & 7;
         Kind ras = Kind::Zero;
         if (chan == 0 || chan == 1) {
@@ -662,9 +821,13 @@ void translate_tev(const bool present[3]) {
         };
         const uint32_t ras_table = ae & 3;
         const uint32_t tex_table = ae >> 2 & 3;
+        const uint32_t average = step.averaged < 0 ? 0 : swapped_color(g_averages[step.averaged].color, bp[0xF6 + 2 * tex_table], bp[0xF7 + 2 * tex_table]);
         auto color_input = [&](uint32_t sel) -> Input {
             if (sel < 8) {
                 return reg(sel >> 1, (sel & 1) != 0);
+            }
+            if (step.averaged >= 0 && (sel == 8 || sel == 9)) {
+                return constant_input(sel == 8 ? average : splat(average >> 24));
             }
             switch (sel) {
             case 8: return swapped(tex, false, tex_table);
@@ -681,6 +844,9 @@ void translate_tev(const bool present[3]) {
             if (sel < 4) {
                 return reg(sel, true);
             }
+            if (step.averaged >= 0 && sel == 4) {
+                return constant_input(splat(average >> 24));
+            }
             switch (sel) {
             case 4: return swapped(tex, true, tex_table);
             case 5: return swapped(ras, true, ras_table);
@@ -688,33 +854,63 @@ void translate_tev(const bool present[3]) {
             default: return Input{};
             }
         };
+        if (step.color && step.copied >= 0) {
+            copies[target] = color_input(static_cast<uint32_t>(step.copied));
+            step.color = false;
+        }
+        if (!step.color && !step.alpha) {
+            continue;
+        }
         uint32_t color_constant = 0;
         uint32_t alpha_constant = 0;
         bool color_used = false;
         bool alpha_used = false;
-        Input from = color_input((ce >> 12) & 15);
-        const Input to = color_input((ce >> 8) & 15);
-        const Input mix = color_input((ce >> 4) & 15);
-        const Input added = color_input(ce & 15);
-        if (from.kind == Kind::Constant && to.kind == Kind::Constant && ((from.constant ^ to.constant) & 0x00FFFFFFu) != 0 && slot + 1 < kSlots &&
-            (mix.kind == Kind::Texture0 || mix.kind == Kind::Texture1 || mix.kind == Kind::Texture2 || mix.kind == Kind::Raster)) {
+        Input from = step.color ? color_input((ce >> 12) & 15) : Input{};
+        Input to = step.color ? color_input((ce >> 8) & 15) : Input{};
+        Input mix = step.color ? color_input((ce >> 4) & 15) : Input{};
+        Input added = step.color ? color_input(ce & 15) : Input{};
+        const bool plain = (ce >> 16 & 3) != 3;
+        if (plain && is_constant(from) && is_constant(to) && is_constant(mix)) {
+            from = constant_input(mixed(constant_of(from), constant_of(to), constant_of(mix)));
+            to = mix = Input{};
+        }
+        auto hold = [&](const Part& part, uint32_t constant) {
             C3D_TexEnv* held = C3D_GetTexEnv(static_cast<int>(slot));
             C3D_TexEnvInit(held);
-            C3D_TexEnvSrc(held, C3D_RGB, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+            C3D_TexEnvSrc(held, C3D_RGB, part.source[0], part.source[1], part.source[2]);
+            C3D_TexEnvOpRgb(held, static_cast<GPU_TEVOP_RGB>(part.operand[0]), static_cast<GPU_TEVOP_RGB>(part.operand[1]), static_cast<GPU_TEVOP_RGB>(part.operand[2]));
             C3D_TexEnvSrc(held, C3D_Alpha, GPU_PREVIOUS, GPU_PREVIOUS, GPU_PREVIOUS);
-            C3D_TexEnvFunc(held, C3D_Both, GPU_REPLACE);
-            C3D_TexEnvColor(held, from.constant);
-            from = kind_input(Kind::Previous, false);
+            C3D_TexEnvFunc(held, C3D_RGB, part.func);
+            C3D_TexEnvFunc(held, C3D_Alpha, GPU_REPLACE);
+            C3D_TexEnvColor(held, constant);
             for (int& stage : writer[1]) {
                 if (slot > 0 && stage == static_cast<int>(slot) - 1) {
                     stage = static_cast<int>(slot);
                 }
             }
             slot++;
+        };
+        auto differ = [](const Input& x, const Input& y) { return x.kind == Kind::Constant && y.kind == Kind::Constant && ((x.constant ^ y.constant) & 0x00FFFFFFu) != 0; };
+        uint32_t blend_constant = 0;
+        bool blend_used = false;
+        const Part blend = build_part(from, to, mix, Input{}, kPlainStage, false, blend_constant, blend_used);
+        const bool crowded = blend.func == GPU_INTERPOLATE || (blend.func == GPU_MODULATE && (ce >> 18 & 1) != 0);
+        if (plain && !is_zero(added) && slot + 1 < kSlots && (crowded || differ(added, from) || differ(added, to) || differ(added, mix))) {
+            hold(blend, blend_constant);
+            from = kind_input(Kind::Previous, false);
+            to = mix = Input{};
+            added = color_input(ce & 15);
+        } else if (differ(from, to) && slot + 1 < kSlots && added.kind != Kind::Previous && mix.kind != Kind::Previous && mix.kind != Kind::Buffer && !is_constant(mix)) {
+            uint32_t constant = 0;
+            bool used = false;
+            const Part first = build_part(Input{}, Input{}, Input{}, from, kPlainStage, false, constant, used);
+            hold(first, constant);
+            from = kind_input(Kind::Previous, false);
         }
-        Part color = build_part(from, to, mix, added, ce, false, color_constant, color_used);
-        Part alpha = build_part(alpha_input((ae >> 13) & 7), alpha_input((ae >> 10) & 7), alpha_input((ae >> 7) & 7), opaque ? kind_input(Kind::One, true) : alpha_input((ae >> 4) & 7), ae, true,
-                                alpha_constant, alpha_used);
+        const Part color = step.color ? build_part(from, to, mix, added, ce, false, color_constant, color_used) : Part{};
+        const Part alpha = step.alpha ? build_part(alpha_input((ae >> 13) & 7), alpha_input((ae >> 10) & 7), alpha_input((ae >> 7) & 7),
+                                                   opaque ? kind_input(Kind::One, true) : alpha_input((ae >> 4) & 7), ae, true, alpha_constant, alpha_used)
+                                      : Part{};
         C3D_TexEnv* env = C3D_GetTexEnv(static_cast<int>(slot));
         C3D_TexEnvInit(env);
         C3D_TexEnvSrc(env, C3D_RGB, color.source[0], color.source[1], color.source[2]);
@@ -727,12 +923,25 @@ void translate_tev(const bool present[3]) {
         C3D_TexEnvScale(env, C3D_RGB, color.scale);
         C3D_TexEnvScale(env, C3D_Alpha, alpha.scale);
         C3D_TexEnvColor(env, (color_constant & 0x00FFFFFFu) | (alpha_constant & 0xFF000000u));
-        writer[0][(ce >> 22) & 3] = static_cast<int>(slot);
-        writer[1][(ae >> 22) & 3] = static_cast<int>(slot);
+        const bool written[2] = {step.color, step.alpha};
+        const uint32_t targets[2] = {target, ae >> 22 & 3};
+        for (int k = 0; k < 2; k++) {
+            for (int& stage : writer[k]) {
+                if (!written[k] && slot > 0 && stage == static_cast<int>(slot) - 1) {
+                    stage = static_cast<int>(slot);
+                }
+            }
+            if (written[k]) {
+                writer[k][targets[k]] = static_cast<int>(slot);
+            }
+        }
+        if (step.color) {
+            copies[target] = Input{};
+        }
         slot++;
     }
     const int last = static_cast<int>(slot) - 1;
-    if (slot > 0 && slot < kSlots && (writer[0][0] != last || writer[1][0] != last)) {
+    if (slot > 0 && slot < kSlots && (writer[0][0] != last || (alpha_used_after && writer[1][0] != last))) {
         uint32_t constants[2] = {};
         bool used[2] = {};
         C3D_TexEnv* env = C3D_GetTexEnv(static_cast<int>(slot));
@@ -773,7 +982,7 @@ uint64_t tev_key(const bool present[3], const uint32_t intensity[3]) {
     const uint32_t* konst = konst_registers();
     uint64_t hash = 1469598103934665603ull;
     auto mix = [&](uint32_t value) { hash = (hash ^ value) * 1099511628211ull; };
-    mix(bp[0x00] & 0x3C00);
+    mix((bp[0x00] & 0x3C00) | alpha_matters());
     const uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
     for (uint32_t i = 0x28; i < 0x28 + (stages + 1) / 2; i++) {
         mix(bp[i]);
@@ -796,6 +1005,10 @@ uint64_t tev_key(const bool present[3], const uint32_t intensity[3]) {
     const SharedMaps shared = shared_maps();
     for (uint8_t map : shared.first) {
         mix(map);
+    }
+    for (const Average& average : g_averages) {
+        mix(average.known ? average.color : 0);
+        mix(average.known);
     }
     mix(static_cast<uint32_t>(present[0]) | (static_cast<uint32_t>(present[1]) << 1) | (static_cast<uint32_t>(present[2]) << 2) | (intensity[0] << 3) | (intensity[1] << 5) | (intensity[2] << 7));
     return hash;
@@ -1044,6 +1257,75 @@ void store_row(uint8_t* staging, uint32_t width, uint32_t flipped, const uint32_
     }
 }
 
+uint64_t content_key(const TextureRequest& request) {
+    uint64_t key = request.key;
+    const size_t words = request.size / 4;
+    const uint32_t* data = reinterpret_cast<const uint32_t*>(request.source);
+    for (size_t i = 0; i < 16 && words > 0; i++) {
+        key = (key ^ data[i * words / 16]) * 1099511628211ull;
+    }
+    if (request.tlut) {
+        const uint32_t* palette = reinterpret_cast<const uint32_t*>(request.tlut);
+        for (uint32_t i = 0; i < 4; i++) {
+            key = (key ^ palette[i]) * 1099511628211ull;
+        }
+    }
+    return key;
+}
+
+Average average_for(uint32_t map) {
+    constexpr size_t kMaxAverages = 4096;
+    constexpr uint32_t kSmallestSide = 8;
+    static std::unordered_map<uint64_t, uint32_t> known;
+    const TextureRequest request = describe_texture(map);
+    if (!request.valid || !request.supported || g_copy_targets.count(request.address & kAddressMask) != 0) {
+        return {};
+    }
+    const uint64_t key = content_key(request);
+    const auto found = known.find(key);
+    if (found != known.end()) {
+        return {found->second, true};
+    }
+    uint32_t level = 0;
+    while (level + 1 < request.levels && std::min(request.width, request.height) >> (level + 1) >= kSmallestSide) {
+        level++;
+    }
+    const std::vector<uint32_t> pixels =
+        decode_texture(request.source + request.offsets[level], request.width >> level, request.height >> level, request.format, request.tlut, request.tlut_format);
+    if (pixels.empty()) {
+        return {};
+    }
+    uint64_t sums[4] = {};
+    for (const uint32_t pixel : pixels) {
+        for (uint32_t c = 0; c < 4; c++) {
+            sums[c] += pixel >> (8 * c) & 0xFF;
+        }
+    }
+    uint32_t color = 0;
+    for (uint32_t c = 0; c < 4; c++) {
+        color |= static_cast<uint32_t>((sums[c] + pixels.size() / 2) / pixels.size()) << (8 * c);
+    }
+    if (known.size() >= kMaxAverages) {
+        known.clear();
+    }
+    known.emplace(key, color);
+    return {color, true};
+}
+
+void find_averages(const int units[3]) {
+    const uint32_t* bp = bp_registers();
+    const uint32_t stages = ((bp[0x00] >> 10) & 15) + 1;
+    const SharedMaps shared = shared_maps();
+    std::fill(std::begin(g_averages), std::end(g_averages), Average{});
+    for (uint32_t i = 0; units[2] >= 0 && i < stages; i++) {
+        const uint32_t order = bp[0x28 + i / 2] >> (12 * (i & 1));
+        const int map = shared.first[order & 7];
+        if ((order & 0x40) && map != units[0] && map != units[1] && map != units[2] && !g_averages[map].known) {
+            g_averages[map] = average_for(static_cast<uint32_t>(map));
+        }
+    }
+}
+
 C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
     TextureRequest request = describe_texture(map);
     copy = nullptr;
@@ -1062,18 +1344,7 @@ C3D_Tex* texture_for(uint32_t map, bool& copied, const CopyTexture*& copy) {
         return nullptr;
     }
     SamplerParams params = sampler_params(map, false);
-    uint64_t key = request.key ^ (static_cast<uint64_t>(params.wrap_s | (params.wrap_t << 2)) << 60);
-    size_t words = request.size / 4;
-    const uint32_t* data = reinterpret_cast<const uint32_t*>(request.source);
-    for (size_t i = 0; i < 16 && words > 0; i++) {
-        key = (key ^ data[i * words / 16]) * 1099511628211ull;
-    }
-    if (request.tlut) {
-        const uint32_t* palette = reinterpret_cast<const uint32_t*>(request.tlut);
-        for (uint32_t i = 0; i < 4; i++) {
-            key = (key ^ palette[i]) * 1099511628211ull;
-        }
-    }
+    uint64_t key = content_key(request) ^ (static_cast<uint64_t>(params.wrap_s | (params.wrap_t << 2)) << 60);
     const bool shrunk = kViews[g_view].bottom || (request.format == 0 && request.width == kFontSheetWidth && request.height == kFontSheetHeight);
     if (shrunk) {
         key = (key ^ 1) * 1099511628211ull;
@@ -1803,6 +2074,7 @@ bool prepare_state() {
             units[0] = find_shade(shade_coord);
             units[1] = units[2] = -1;
         }
+        find_averages(units);
         for (int u = 0; u < 3; u++) {
             present[u] = true;
             intensity[u] = 0;
