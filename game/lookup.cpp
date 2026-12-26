@@ -170,6 +170,95 @@ uint32_t find_by_number(uint32_t header, uint32_t number) {
     return table + rd32(at + 2 + rd16(at));
 }
 
+struct LinkedNames {
+    uint32_t first = 0;
+    std::vector<uint32_t> name;
+    std::vector<uint32_t> result;
+};
+
+constexpr uint32_t kListFirst = 4;
+constexpr uint32_t kListLink = 0xA;
+constexpr uint32_t kOtherList = 0x10;
+
+LinkedNames g_linked[2];
+uint32_t g_missing_name = 0;
+
+const char* text(uint32_t address) {
+    return reinterpret_cast<const char*>(host(address));
+}
+
+uint32_t linked_slot(const LinkedNames& names, const char* wanted) {
+    const uint32_t mask = static_cast<uint32_t>(names.name.size()) - 1;
+    uint32_t slot = hash_name(wanted) & mask;
+    while (names.name[slot] != 0 && std::strcmp(text(names.name[slot]), wanted) != 0) {
+        slot = (slot + 1) & mask;
+    }
+    return slot;
+}
+
+void gather_names(LinkedNames& names, uint32_t list) {
+    const uint32_t link = rd16(list + kListLink);
+    names.first = rd32(list + kListFirst);
+    uint32_t count = 0;
+    for (uint32_t header = names.first; header != 0; header = rd32(header + link)) {
+        count += rd16(header + rd32(header) + 4);
+    }
+    uint32_t slots = 16;
+    while (slots < count * 2) {
+        slots *= 2;
+    }
+    names.name.assign(slots, 0);
+    names.result.resize(slots);
+    for (uint32_t header = names.first; header != 0; header = rd32(header + link)) {
+        const uint32_t table = header + rd32(header);
+        uint32_t at = table + 8;
+        for (uint32_t i = rd16(table + 4); i > 0; i--) {
+            const uint32_t end = at + 2 + rd16(at);
+            const uint32_t slot = linked_slot(names, text(at + 2));
+            if (names.name[slot] == 0) {
+                names.name[slot] = at + 2;
+                names.result[slot] = table + rd32(end);
+            }
+            at = end + 8;
+        }
+    }
+}
+
+bool find_linked(uint32_t header, uint32_t name, uint32_t& result) {
+    for (const LinkedNames& names : g_linked) {
+        if (names.first == header) {
+            const uint32_t slot = linked_slot(names, text(name));
+            result = names.name[slot] != 0 ? names.result[slot] : 0;
+            g_missing_name = result == 0 ? name : 0;
+            return true;
+        }
+    }
+    result = 0;
+    return g_missing_name == name;
+}
+
+void check_linked(uint32_t list) {
+    const uint32_t link = rd16(list + kListLink);
+    const uint32_t first = rd32(list + kListFirst);
+    uint32_t checked = 0;
+    uint32_t differ = 0;
+    for (uint32_t header = first; header != 0; header = rd32(header + link)) {
+        const uint32_t table = header + rd32(header);
+        uint32_t at = table + 8;
+        for (uint32_t i = rd16(table + 4); i > 0; i--) {
+            uint32_t expected = 0;
+            for (uint32_t other = first; other != 0 && expected == 0; other = rd32(other + link)) {
+                expected = walk(other + rd32(other), text(at + 2));
+            }
+            uint32_t result = 0;
+            checked++;
+            differ += !find_linked(first, at + 2, result) || result != expected;
+            at += 2 + rd16(at) + 8;
+        }
+    }
+    log::write("lookup", "%u linked names checked, %u differ", checked, differ);
+}
+
 void check(Cpu& c, HleFunction original, uint32_t native, const char* kind) {
     static uint64_t calls = 0;
     static uint64_t differ = 0;
@@ -193,7 +282,12 @@ void find_resource_by_name(Cpu& c, HleFunction original) {
         original(c);
         return;
     }
-    uint32_t native = find_by_name(c.r[3], c.r[4]);
+    uint32_t native = 0;
+    if (g_linked[0].first != 0 && find_linked(c.r[3], c.r[4], native)) {
+        c.r[3] = native;
+        return;
+    }
+    native = find_by_name(c.r[3], c.r[4]);
     if (g_mode == 2) {
         check(c, original, native, "name");
         return;
@@ -212,6 +306,26 @@ void find_resource_by_number(Cpu& c, HleFunction original) {
         return;
     }
     c.r[3] = native;
+}
+
+void link_scripts(Cpu& c, HleFunction original) {
+    const uint32_t scripts = c.r[3];
+    if (g_mode == 0 || rd32(scripts + kListFirst) == 0 || rd32(scripts + kOtherList + kListFirst) == 0) {
+        original(c);
+        return;
+    }
+    next_lookup_retrace();
+    gather_names(g_linked[0], scripts);
+    gather_names(g_linked[1], scripts + kOtherList);
+    if (g_mode == 2) {
+        check_linked(scripts);
+        check_linked(scripts + kOtherList);
+    }
+    g_missing_name = 0;
+    original(c);
+    g_linked[0].first = 0;
+    g_linked[1].first = 0;
+    g_missing_name = 0;
 }
 
 void next_lookup_retrace() {

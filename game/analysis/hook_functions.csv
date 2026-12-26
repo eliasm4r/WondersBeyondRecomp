@@ -7,6 +7,7 @@ address,name
 0x80233a10,FindResourceByName
 0x80233ca0,FindResourceByNameOther
 0x80233ad0,FindResourceByNumber
+0x80234240,LinkScripts
 0x80207730,AddSceneParameter
 0x80210f80,PickScene
 0x802073e0,SceneManagerRunBegin
