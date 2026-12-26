@@ -23,6 +23,8 @@ Every change that alters runtime behavior is recorded here with what was verifie
 - Ordering: the GPU thread processes a token before a later draw-done, so the poll takes the draw-done flag first and delivers the token before it. Delivering draw-done first let the game run its queue on draw-done and the late token found the queue empty (call to 0x30310000, the disc id at address 0). The pending flag is consumed before the token value is read, so a token that arrives in between is never reported with an older value.
 - Verified: 12 runs of 40-50 s with no crash or hang; the token sequence logged on 3 runs has no repeat and no gap; the game draws (about 6,000 vertices per frame).
 
+- Two tokens close together (2026-12-26): the value and the pending flag were two variables. A game thread that polled between the GPU thread's two writes was given token N+1 for N, then N+1 again, and the second call found the queue empty (call to address 0; seen once on 3DS while a zone loaded). They are now one atomic value, delivered once, and the handler's acknowledge no longer erases a token that came during the callback. Checked on PC with a 6 ms pause between the two writes: the old code dies within 3 s, twice out of twice; the new one goes round 12 zones with no repeat and no gap. `test_draw_tokens` covers the acknowledge.
+
 ## IOS: `/dev/fs` ReadDir forms
 
 - Symptom: a host write fault in `wp::ios::update()`, at guest physical offset 0x15333332.
