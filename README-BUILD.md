@@ -63,8 +63,13 @@ It is made for Macs with Apple or Intel processors.
 2. Enter your password when asked; it installs devkitPro, the compiler for the Switch.
 3. Answer [the questions](#what-the-script-asks).
 
-On Ubuntu, Debian and their relatives the script sets up everything. On Fedora, Arch and others, set up devkitPro's package
-manager once [as described by devkitPro](https://devkitpro.org/wiki/devkitPro_pacman), then start the script.
+On Ubuntu, Debian, Fedora and their relatives the script sets up everything. On Arch and others, set up devkitPro's package manager
+once [as described by devkitPro](https://devkitpro.org/wiki/devkitPro_pacman), then start the script.
+
+On Fedora, devkitPro's packages are installed with Fedora's own `pacman` program. It comes with the package sources of Arch Linux; the
+script switches those off, because their packages do not belong on Fedora. The original settings stay in `/etc/pacman.conf.original`.
+
+Systems with a read-only base, such as Fedora Silverblue, Bazzite, SteamOS or NixOS, are not supported yet.
 
 ## What the script asks
 
@@ -172,19 +177,25 @@ On Windows, Python, CMake and Ninja go into devkitPro's folder instead of `toolc
 `wget`, `tar`, `gzip` and `ca-certificates` from your system. If the project is on a shared folder or a memory card, the build files go to
 `wonders-beyond-SW-build` in your home folder.
 
-To remove everything, delete the project's folder. Remove devkitPro only if you do not build other homebrew with it: on Windows in the
-list of installed apps, on macOS and Linux by deleting `/opt/devkitpro`.
+To remove everything, delete the project's folder. Remove devkitPro only if you do not build other homebrew with it:
+
+- **Windows:** in the list of installed apps.
+- **macOS:** delete `/opt/devkitpro`.
+- **Ubuntu and Debian:** `sudo apt remove devkitpro-pacman`, then delete `/opt/devkitpro`.
+- **Fedora:** `sudo pacman -Rns $(pacman -Qq)`, then `sudo dnf remove pacman`. The first command removes everything that was installed with
+  `pacman`; on Fedora that is normally only devkitPro.
 
 ## What has been tested
 
 | System | State |
 | --- | --- |
-| Linux | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished program for both consoles |
+| Ubuntu | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished program for both consoles |
+| Fedora | Complete, on a fresh Fedora 45 (Intel/AMD), from installing to the finished Switch 2 program |
 | macOS | **Not run on a real Mac yet.** The start script ran under macOS's old bash with stand-ins for Apple's programs; the downloads were checked |
 | Windows | **Not run on a real Windows PC yet.** The start script ran in PowerShell 7 with a stand-in for devkitPro's environment |
 
 - `.rvz` and `.iso` images were tested, `.wbfs` was not.
-- devkitPro always installs its newest compiler, 16.2.0 in the Linux test. The versions that ran on a console so far were built with
+- devkitPro always installs its newest compiler, 16.2.0 in the Linux tests. The versions that ran on a console so far were built with
   16.1.0. With the same compiler the script's Switch 2 program is byte for byte the one built by hand.
 
 For building by hand and for changes to the shaders, see [switch/README-Switch2.md](switch/README-Switch2.md#build).

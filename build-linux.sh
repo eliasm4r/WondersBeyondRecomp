@@ -12,6 +12,7 @@ case "$(uname -m)" in
     aarch64) PYTHON_SHA256="a8c8e1966602cc605f139d2d21c659252f9fbced1d6fb6a10fbbd59ac1366dc9" ;;
     *) echo "This needs a 64-bit Intel, AMD or Arm processor."; exit 1 ;;
 esac
+DEVKITPRO_KEY="BC26F752D25B92CE272E0F44F7FD5492264BB9D0"
 
 YES=no
 ONLY_LOOKING=
@@ -47,6 +48,26 @@ have_devkitpro() {
     command -v pacman >/dev/null 2>&1 && pacman -Sl dkp-libs >/dev/null 2>&1
 }
 
+# devkitPro's steps for Fedora (https://devkitpro.org/wiki/devkitPro_pacman), with Fedora's own pacman.
+set_up_on_fedora() {
+    local key=toolchain/downloads/devkitpro.asc settings=/etc/pacman.conf
+    as_root dnf install -y pacman || return 1
+    mkdir -p toolchain/downloads
+    curl -fsSL --retry 3 -o "$key" "https://keyserver.ubuntu.com/pks/lookup?op=get&options=mr&search=0x$DEVKITPRO_KEY" || return 1
+    # Only signs the key with exactly this fingerprint, and fails when the download held another one.
+    as_root pacman-key --init && as_root pacman-key --add "$key" && as_root pacman-key --lsign-key "$DEVKITPRO_KEY" || return 1
+    rm -f "$key"
+    as_root pacman -U --needed --noconfirm https://pkg.devkitpro.org/devkitpro-keyring.pkg.tar.zst || return 1
+    if ! grep -q '^\[dkp-libs\]' "$settings"; then
+        [ -e "$settings.original" ] || as_root cp "$settings" "$settings.original" || return 1
+        # Fedora's pacman comes with the sources of Arch Linux, whose packages do not belong on a Fedora system.
+        as_root sed -i -e '/^\[core\]/,/^Include/ s/^/#/' -e '/^\[extra\]/,/^Include/ s/^/#/' "$settings" || return 1
+        printf '\n[dkp-libs]\nServer = %s\n\n[dkp-linux]\nServer = %s\n' https://pkg.devkitpro.org/packages \
+            'https://pkg.devkitpro.org/packages/linux/$arch/' | as_root tee -a "$settings" >/dev/null || return 1
+    fi
+    as_root pacman -Sy
+}
+
 if [ -z "$ONLY_LOOKING" ]; then
     echo "PokePark Switch: first what this computer needs."
 
@@ -59,11 +80,26 @@ if [ -z "$ONLY_LOOKING" ]; then
         [ -e /etc/ssl/certs/ca-certificates.crt ] || missing="$missing ca-certificates"
     fi
     if [ -n "$missing" ]; then
-        command -v apt-get >/dev/null 2>&1 || stop "Install these with your system's package manager, then start the script again:$missing"
+        if command -v apt-get >/dev/null 2>&1; then installer=apt
+        elif command -v dnf >/dev/null 2>&1; then installer=dnf
+        else stop "Install these with your system's package manager, then start the script again:$missing"
+        fi
         echo
         echo "These small programs are missing:$missing"
-        agree "Install them with apt now?" || stop "Nothing was installed. The build needs them."
-        { as_root apt-get update && as_root apt-get install -y $missing; } || stop "Installing them did not work. The lines above say why."
+        agree "Install them with $installer now?" || stop "Nothing was installed. The build needs them."
+        if [ "$installer" = apt ]; then as_root apt-get update && as_root apt-get install -y $missing
+        else as_root dnf install -y $missing
+        fi || stop "Installing them did not work. The lines above say why."
+    fi
+
+    if ! have_devkitpro && ! command -v apt-get >/dev/null 2>&1 && command -v dnf >/dev/null 2>&1; then
+        echo
+        echo "The compiler for the Switch comes from devkitPro. On Fedora its packages are installed with Fedora's pacman program."
+        echo "This installs pacman, trusts devkitPro's key and adds devkitPro's two sources to /etc/pacman.conf. The sources of"
+        echo "Arch Linux in that file are switched off; the file as it was is kept as /etc/pacman.conf.original."
+        agree "Set it up now?" || stop "Nothing was installed. The build needs devkitPro."
+        set_up_on_fedora && have_devkitpro || stop "devkitPro's packages could not be set up. The lines above say why. Its own instructions are here:
+  https://devkitpro.org/wiki/devkitPro_pacman"
     fi
 
     if ! have_devkitpro; then
