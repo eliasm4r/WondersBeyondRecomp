@@ -118,7 +118,7 @@ std::unordered_map<uint32_t, CopyTexture> g_copy_textures;
 uint32_t g_uploads = 0;
 uint32_t g_frame = 0;
 uint32_t g_clear_color = 0x000000FF;
-uint32_t g_clear_depth = 0xFFFFFF;
+uint32_t g_clear_depth = 0;
 constexpr uint32_t kMaxUploadsPerFrame = 48;
 uint64_t g_env_key = ~0ull;
 int g_view_y = 0;
@@ -140,6 +140,7 @@ struct Input {
     Kind kind = Kind::Zero;
     bool alpha = false;
     uint32_t constant = 0;
+    int channel = -1;
 };
 
 struct Part {
@@ -301,10 +302,17 @@ uint32_t g_intensity[3] = {0, 0, 0};
 
 int texture_operand(const Input& input, int operand, bool alpha) {
     int unit = input.kind == Kind::Texture0 ? 0 : input.kind == Kind::Texture1 ? 1 : input.kind == Kind::Texture2 ? 2 : -1;
-    if (unit < 0 || g_intensity[unit] == 0) {
+    const uint32_t gray = unit < 0 ? 0 : g_intensity[unit];
+    bool inverted = (operand & 1) != 0;
+    if (input.channel >= 0 && (unit >= 0 || input.kind == Kind::Raster)) {
+        static constexpr int kAlphaFrom[4] = {GPU_TEVOP_A_SRC_R, GPU_TEVOP_A_SRC_G, GPU_TEVOP_A_SRC_B, GPU_TEVOP_A_SRC_ALPHA};
+        static constexpr int kColorFrom[4] = {GPU_TEVOP_RGB_SRC_R, GPU_TEVOP_RGB_SRC_G, GPU_TEVOP_RGB_SRC_B, GPU_TEVOP_RGB_SRC_ALPHA};
+        const int channel = gray == 1 || (gray == 2 && input.channel < 3) ? 0 : input.channel;
+        return (alpha ? kAlphaFrom : kColorFrom)[channel] | static_cast<int>(inverted);
+    }
+    if (gray == 0) {
         return operand;
     }
-    bool inverted = (operand & 1) != 0;
     if (alpha) {
         if (g_intensity[unit] == 2) {
             return operand;
@@ -467,6 +475,7 @@ void translate_tev(const bool present[3]) {
     flush_pending();
     constexpr uint32_t kSlots = 6;
     constexpr uint32_t kNothing = 15;
+    constexpr uint32_t kKonst = 14;
     constexpr uint32_t kPlainStage = 0x080000;
     constexpr uint32_t kKeepAlpha = 0x08FF80;
     static constexpr uint32_t kFractions[8] = {255, 223, 191, 159, 128, 96, 64, 32};
@@ -550,6 +559,10 @@ void translate_tev(const bool present[3]) {
         }
         const uint32_t target = (ce >> 22) & 3;
         const uint32_t inputs[4] = {(ce >> 12) & 15, (ce >> 8) & 15, (ce >> 4) & 15, ce & 15};
+        if (target != 0 && slot + 1 >= kSlots) {
+            absent[target] = true;
+            continue;
+        }
         auto lost = [&](uint32_t sel) { return (missing && (sel == 8 || sel == 9)) || (sel < 8 && absent[sel >> 1]); };
         if (lost(inputs[0]) || lost(inputs[1]) || lost(inputs[2]) || lost(inputs[3])) {
             uint32_t kept = inputs[0] == kNothing && inputs[3] != kNothing && !lost(inputs[3]) ? inputs[3] : kNothing;
@@ -558,7 +571,8 @@ void translate_tev(const bool present[3]) {
                     kept = sel;
                 }
             }
-            if (kept == kNothing) {
+            const bool only_offset = kept == kKonst && target != 0 && lost(inputs[3]);
+            if (kept == kNothing || only_offset) {
                 absent[target] = target != 0 || writer[0][0] < 0;
                 continue;
             }
@@ -595,15 +609,30 @@ void translate_tev(const bool present[3]) {
             }
             return 0;
         };
+        auto swapped = [&](Kind kind, bool alpha_only, uint32_t table) -> Input {
+            const uint32_t red_green = bp[0xF6 + 2 * table];
+            const uint32_t blue_alpha = bp[0xF7 + 2 * table];
+            const uint32_t red = red_green & 3;
+            Input input = kind_input(kind, alpha_only);
+            if (alpha_only) {
+                const uint32_t from = blue_alpha >> 2 & 3;
+                input.channel = from == 3 ? -1 : static_cast<int>(from);
+            } else if ((red_green >> 2 & 3) == red && (blue_alpha & 3) == red) {
+                input.channel = static_cast<int>(red);
+            }
+            return input;
+        };
+        const uint32_t ras_table = ae & 3;
+        const uint32_t tex_table = ae >> 2 & 3;
         auto color_input = [&](uint32_t sel) -> Input {
             if (sel < 8) {
                 return reg(sel >> 1, (sel & 1) != 0);
             }
             switch (sel) {
-            case 8: return kind_input(tex, false);
-            case 9: return kind_input(tex, true);
-            case 10: return kind_input(ras, false);
-            case 11: return kind_input(ras, true);
+            case 8: return swapped(tex, false, tex_table);
+            case 9: return swapped(tex, true, tex_table);
+            case 10: return swapped(ras, false, ras_table);
+            case 11: return swapped(ras, true, ras_table);
             case 12: return kind_input(Kind::One, false);
             case 13: return constant_input(0x80808080u);
             case 14: return constant_input(konst_value(ksel & 31, true));
@@ -615,8 +644,8 @@ void translate_tev(const bool present[3]) {
                 return reg(sel, true);
             }
             switch (sel) {
-            case 4: return kind_input(tex, true);
-            case 5: return kind_input(ras, true);
+            case 4: return swapped(tex, true, tex_table);
+            case 5: return swapped(ras, true, ras_table);
             case 6: return constant_input(konst_value((ksel >> 5) & 31, false));
             default: return Input{};
             }
@@ -719,6 +748,9 @@ uint64_t tev_key(const bool present[3], const uint32_t intensity[3]) {
     }
     for (uint32_t i = 0xF3; i < 0xF6 + (stages + 1) / 2; i++) {
         mix(bp[i]);
+    }
+    for (uint32_t i = 0xF6 + (stages + 1) / 2; i < 0xFE; i++) {
+        mix(bp[i] & 15);
     }
     for (uint32_t i = 0; i < 8; i++) {
         mix(konst[i]);
@@ -1232,7 +1264,7 @@ uint32_t g_blend_word = ~0u;
 uint32_t g_state_word = ~0u;
 
 void apply_state() {
-    static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS};
+    static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_GREATER, GPU_EQUAL, GPU_GEQUAL, GPU_LESS, GPU_NOTEQUAL, GPU_LEQUAL, GPU_ALWAYS};
     uint32_t& blend_word = g_blend_word;
     const uint32_t* bp = bp_registers();
     uint32_t depth = bp[0x40] & 0x1F;
@@ -2205,7 +2237,7 @@ void clear_rectangle(int x, int y, int width, int height) {
 void clear(int x, int y, int width, int height) {
     const uint32_t* bp = bp_registers();
     g_clear_color = ((bp[0x4F] & 0xFF) << 24) | ((bp[0x50] >> 8 & 0xFF) << 16) | ((bp[0x50] & 0xFF) << 8) | ((bp[0x43] & 7) == 1 ? (bp[0x4F] >> 8) & 0xFF : 0xFF);
-    g_clear_depth = bp[0x51] & 0xFFFFFF;
+    g_clear_depth = 0xFFFFFF - (bp[0x51] & 0xFFFFFF);
     bool partial = g_texture_copied && (x > 0 || y > 0 || x + width < kEfbWidth - 8 || y + height < 448);
     g_texture_copied = false;
     if (!g_in_frame) {

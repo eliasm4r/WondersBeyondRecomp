@@ -794,7 +794,7 @@ bool project(const float* eye, float* screen) {
     }
     screen[0] = x * p.x_scale + w * p.x_offset;
     screen[1] = y * p.y_scale + w * p.y_offset;
-#if defined(_WIN32) && !defined(WP_OPENGL)
+#if (defined(_WIN32) && !defined(WP_OPENGL)) || defined(__3DS__)
     screen[2] = (w * (kDepthRange - p.z_offset) - z * p.z_scale) / kDepthRange;
 #else
     screen[2] = (z * p.z_scale + w * p.z_offset) / kDepthRange;
@@ -2237,7 +2237,7 @@ void raw_matrices(render::RawDraw& draw, const uint32_t coords[3], const float m
         }
         draw.rows[0][k] = x * p.x_scale + w * p.x_offset;
         draw.rows[1][k] = y * p.y_scale + w * p.y_offset;
-        draw.rows[2][k] = (z * p.z_scale + w * p.z_offset) / kDepthRange;
+        draw.rows[2][k] = (w * (kDepthRange - p.z_offset) - z * p.z_scale) / kDepthRange;
         draw.rows[3][k] = w;
     }
     for (uint32_t u = 0; u < 3; u++) {
