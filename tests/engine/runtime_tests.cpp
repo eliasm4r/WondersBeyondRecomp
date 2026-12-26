@@ -3718,5 +3718,6 @@ int main() {
     if (failures == 0) {
         std::puts("all runtime tests passed");
     }
-    return failures == 0 ? 0 : 1;
+    std::fflush(stdout);
+    std::_Exit(failures == 0 ? 0 : 1);
 }

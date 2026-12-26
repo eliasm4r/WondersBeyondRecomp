@@ -24,6 +24,7 @@ Every change that alters runtime behavior is recorded here with what was verifie
 - Verified: 12 runs of 40-50 s with no crash or hang; the token sequence logged on 3 runs has no repeat and no gap; the game draws (about 6,000 vertices per frame).
 
 - Two tokens close together (2026-12-26): the value and the pending flag were two variables. A game thread that polled between the GPU thread's two writes was given token N+1 for N, then N+1 again, and the second call found the queue empty (call to address 0; seen once on 3DS while a zone loaded). They are now one atomic value, delivered once, and the handler's acknowledge no longer erases a token that came during the callback. Checked on PC with a 6 ms pause between the two writes: the old code dies within 3 s, twice out of twice; the new one goes round 12 zones with no repeat and no gap. `test_draw_tokens` covers the acknowledge.
+- glibc blocks at the end of a program while a thread still waits on a global condition variable. The game leaves with `_Exit`, so it is not concerned; `runtime_tests` starts the graphics thread since the draw token test and leaves the same way.
 
 ## IOS: `/dev/fs` ReadDir forms
 
