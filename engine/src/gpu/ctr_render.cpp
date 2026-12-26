@@ -9,6 +9,7 @@
 #include "wp/screenshot.h"
 
 #include <algorithm>
+#include <cmath>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -118,7 +119,7 @@ std::unordered_map<uint32_t, CopyTexture> g_copy_textures;
 uint32_t g_uploads = 0;
 uint32_t g_frame = 0;
 uint32_t g_clear_color = 0x000000FF;
-uint32_t g_clear_depth = 0;
+uint32_t g_clear_depth = 0xFFFFFF;
 constexpr uint32_t kMaxUploadsPerFrame = 48;
 uint64_t g_env_key = ~0ull;
 int g_view_y = 0;
@@ -1263,8 +1264,126 @@ GPU_BLENDEQUATION equation(BlendOperation operation) {
 uint32_t g_blend_word = ~0u;
 uint32_t g_state_word = ~0u;
 
+constexpr float kFarthest = 10240.0f;
+constexpr float kFlatDepth = 1.0f / 8192.0f;
+constexpr uint32_t kFogSteps = 128;
+constexpr size_t kFogTables = 8;
+
+struct FogTable {
+    uint32_t words[7] = {};
+    uint32_t used = 0;
+    C3D_FogLut lut;
+};
+
+FogTable g_fog_tables[kFogTables];
+uint32_t g_fog_uses = 0;
+uint32_t g_depth_key = 0;
+bool g_depth_known = false;
+
+float register_float(uint32_t bits) {
+    float value;
+    std::memcpy(&value, &bits, sizeof value);
+    return value;
+}
+
+uint32_t depth_key() {
+    const uint32_t* bp = bp_registers();
+    const uint32_t* xf = xf_registers();
+    uint32_t hash = 2166136261u;
+    for (uint32_t word : {bp[0xEE], bp[0xEF], bp[0xF0], bp[0xF1], bp[0xF2], xf[0x1024], xf[0x1025], xf[0x1026] | (bp[0x40] & 0xE) << 8}) {
+        hash = (hash ^ word) * 16777619u;
+        hash ^= hash >> 15;
+    }
+    return hash;
+}
+
+float fog_amount(const uint32_t* bp, float depth) {
+    const auto short_float = [](uint32_t value) { return register_float((value >> 19 & 1) << 31 | (value >> 11 & 0xFF) << 23 | (value & 0x7FF) << 12); };
+    const int32_t z = static_cast<int32_t>(std::clamp(depth, 0.0f, 16777215.0f));
+    const int32_t gap = static_cast<int32_t>(bp[0xEF] & 0xFFFFFF) - (z >> (bp[0xF0] & 31));
+    const float amount = gap == 0 ? 1.0f : std::clamp(short_float(bp[0xEE]) * 16777216.0f / static_cast<float>(gap) - short_float(bp[0xF1]), 0.0f, 1.0f);
+    const float left = 1.0f - amount;
+    switch (bp[0xF1] >> 21 & 7) {
+    case 4:
+        return 1.0f - std::exp2(-8.0f * amount);
+    case 5:
+        return 1.0f - std::exp2(-8.0f * amount * amount);
+    case 6:
+        return std::exp2(-8.0f * left);
+    case 7:
+        return std::exp2(-8.0f * left * left);
+    default:
+        return amount;
+    }
+}
+
+C3D_FogLut* fog_table() {
+    const uint32_t* bp = bp_registers();
+    const uint32_t* xf = xf_registers();
+    const uint32_t words[7] = {bp[0xEE], bp[0xEF], bp[0xF0], bp[0xF1], xf[0x1024], xf[0x1025], xf[0x101C] ^ xf[0x101F] << 1};
+    FogTable* oldest = g_fog_tables;
+    for (FogTable& table : g_fog_tables) {
+        if (table.used != 0 && std::memcmp(table.words, words, sizeof words) == 0) {
+            table.used = ++g_fog_uses;
+            return &table.lut;
+        }
+        if (table.used < oldest->used) {
+            oldest = &table;
+        }
+    }
+    float clear[2 * kFogSteps];
+    float before = 1.0f;
+    for (uint32_t i = 0; i <= kFogSteps; i++) {
+        const float eye = std::max(static_cast<float>(i) * kFarthest / kFogSteps, 0.01f);
+        const float depth = (register_float(xf[0x1025]) / eye - register_float(xf[0x1024])) * register_float(xf[0x101C]) + register_float(xf[0x101F]);
+        const float now = 1.0f - fog_amount(bp, depth);
+        if (i > 0) {
+            clear[i - 1] = before;
+            clear[kFogSteps + i - 1] = now - before;
+        }
+        before = now;
+    }
+    FogLut_FromArray(&oldest->lut, clear);
+    std::memcpy(oldest->words, words, sizeof words);
+    oldest->used = ++g_fog_uses;
+    return &oldest->lut;
+}
+
+void apply_depth() {
+    const uint32_t key = depth_key();
+    if (g_depth_known && key == g_depth_key) {
+        return;
+    }
+    g_depth_key = key;
+    g_depth_known = true;
+    const uint32_t* bp = bp_registers();
+    const bool flat = xf_registers()[0x1026] != 0;
+    if (flat) {
+        const float scale = (bp[0x40] & 0xE) == 0xE ? 1.0f : kFlatDepth;
+        C3D_DepthMap(false, scale, scale);
+    } else {
+        C3D_DepthMap(false, 0.0f, 1.0f / kFarthest);
+    }
+    if (flat || (bp[0xF1] >> 21 & 7) == 0) {
+        C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
+        return;
+    }
+    const uint32_t color = bp[0xF2];
+    C3D_FogGasMode(GPU_FOG, GPU_PLAIN_DENSITY, false);
+    C3D_FogColor((color >> 16 & 0xFF) | (color & 0xFF00) | (color & 0xFF) << 16);
+    C3D_FogLutBind(fog_table());
+}
+
+void plain_depth() {
+    g_depth_known = false;
+    C3D_DepthMap(true, -1.0f, 0.0f);
+    C3D_FogGasMode(GPU_NO_FOG, GPU_PLAIN_DENSITY, false);
+    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+}
+
 void apply_state() {
-    static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_GREATER, GPU_EQUAL, GPU_GEQUAL, GPU_LESS, GPU_NOTEQUAL, GPU_LEQUAL, GPU_ALWAYS};
+    apply_depth();
+    static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS};
     uint32_t& blend_word = g_blend_word;
     const uint32_t* bp = bp_registers();
     uint32_t depth = bp[0x40] & 0x1F;
@@ -1369,7 +1488,7 @@ void draw_picture(C3D_Tex& texture, C3D_RenderTarget* target, float width) {
     }
     C3D_TexEnvBufUpdate(C3D_Both, 0);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
-    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    plain_depth();
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     C3D_TexBind(0, &texture);
     g_bound[0] = nullptr;
@@ -1416,7 +1535,7 @@ bool begin_frame() {
         }
         C3D_RenderTargetClear(g_target, C3D_CLEAR_ALL, g_clear_color, g_clear_depth);
         const bool dark = g_fades_with_top && top_dark();
-        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, dark ? kBottomDark : kBottomColor, 0);
+        C3D_RenderTargetClear(g_bottom, C3D_CLEAR_ALL, dark ? kBottomDark : kBottomColor, 0xFFFF);
         C3D_FrameDrawOn(g_bottom);
         g_used = 0;
         reset_raw();
@@ -1781,7 +1900,7 @@ void submit_raw(const RawDraw& draw, const uint16_t* indices, uint32_t n) {
     const uint32_t* bp = bp_registers();
     uint32_t state = (bp[0x40] & 0x1F) | ((bp[0x41] & 0xFFFF) << 8) | (draw.cull << 28);
     bool same_uniforms = g_uniforms_valid && std::memcmp(uniforms, g_uniforms, sizeof uniforms) == 0;
-    if (g_raw_pending_count && same_uniforms && state == g_raw_pending_state && g_raw_pending_start + g_raw_pending_count == indices) {
+    if (g_raw_pending_count && same_uniforms && state == g_raw_pending_state && depth_key() == g_depth_key && g_raw_pending_start + g_raw_pending_count == indices) {
         g_raw_pending_count += n;
     } else {
         flush_pending();
@@ -2006,7 +2125,7 @@ void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource*) {
     }
     const uint32_t* bp = bp_registers();
     uint32_t state = (bp[0x40] & 0x1F) | ((bp[0x41] & 0xFFFF) << 8);
-    if (g_pending_count && state == g_pending_state && g_pending_start + g_pending_count == static_cast<int>(g_used)) {
+    if (g_pending_count && state == g_pending_state && depth_key() == g_depth_key && g_pending_start + g_pending_count == static_cast<int>(g_used)) {
         g_pending_count += static_cast<int>(count);
     } else {
         flush_pending();
@@ -2213,7 +2332,7 @@ void clear_rectangle(int x, int y, int width, int height) {
     }
     C3D_TexEnvBufUpdate(C3D_Both, 0);
     C3D_AlphaTest(false, GPU_ALWAYS, 0);
-    C3D_DepthTest(false, GPU_ALWAYS, GPU_WRITE_COLOR);
+    plain_depth();
     C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_ONE, GPU_ZERO, GPU_ONE, GPU_ZERO);
     float left = view_x(static_cast<float>(x));
     float right = view_x(static_cast<float>(x + width));
@@ -2237,7 +2356,7 @@ void clear_rectangle(int x, int y, int width, int height) {
 void clear(int x, int y, int width, int height) {
     const uint32_t* bp = bp_registers();
     g_clear_color = ((bp[0x4F] & 0xFF) << 24) | ((bp[0x50] >> 8 & 0xFF) << 16) | ((bp[0x50] & 0xFF) << 8) | ((bp[0x43] & 7) == 1 ? (bp[0x4F] >> 8) & 0xFF : 0xFF);
-    g_clear_depth = 0xFFFFFF - (bp[0x51] & 0xFFFFFF);
+    g_clear_depth = bp[0x51] & 0xFFFFFF;
     bool partial = g_texture_copied && (x > 0 || y > 0 || x + width < kEfbWidth - 8 || y + height < 448);
     g_texture_copied = false;
     if (!g_in_frame) {
