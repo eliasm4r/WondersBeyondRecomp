@@ -456,9 +456,7 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
         }
         state.light = loading_light(state.fill, state.band);
     } else if (scene) {
-        state.screen = bottom::Screen::Dusk;
-        state.skip = skipping();
-        state.step = static_cast<int>(std::chrono::steady_clock::now().time_since_epoch() / kRunnerTime % (11 * 12));
+        state.screen = skipping() ? bottom::Screen::DuskSkip : bottom::Screen::Dusk;
     } else if (const uint32_t save = save_data(c)) {
         state.screen = bottom::Screen::Book;
         state.zone = rd16(save + kSaveZone);
@@ -471,6 +469,9 @@ void show_bottom(Cpu& c, bool scene, bool loading) {
         if (pressed(input::kButtonPlus, pad)) {
             gx::render::freeze_top_picture();
         }
+    }
+    if (state.screen == bottom::Screen::Dusk || state.screen == bottom::Screen::DuskSkip) {
+        state.step = static_cast<int>(std::chrono::steady_clock::now().time_since_epoch() / kRunnerTime % (11 * 12));
     }
     if (state.screen == bottom::Screen::Loading) {
         g_arrival = Arrival::Dark;

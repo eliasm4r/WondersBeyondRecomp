@@ -8,7 +8,7 @@ constexpr int kWidth = 320;
 constexpr int kHeight = 240;
 constexpr int kFullLight = 16;
 
-enum class Screen { None, Title, Night, Book, Loading, Dusk };
+enum class Screen { None, Title, Night, Book, Loading, Dusk, DuskSkip };
 
 struct State {
     Screen screen = Screen::None;
@@ -16,7 +16,6 @@ struct State {
     int chapter = 0;
     int berries = 0;
     int friends = 0;
-    bool skip = false;
     int step = 0;
     uint16_t fill = 0;
     uint16_t band = 0;

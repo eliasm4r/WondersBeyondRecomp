@@ -184,7 +184,7 @@ void draw_runners(int step, uint16_t* pixels) {
 
 bool State::operator==(const State& other) const {
     return screen == other.screen && zone == other.zone && chapter == other.chapter && berries == other.berries && friends == other.friends &&
-           skip == other.skip && step == other.step && fill == other.fill && band == other.band && light == other.light;
+           step == other.step && fill == other.fill && band == other.band && light == other.light;
 }
 
 bool open(const char* path) {
@@ -240,7 +240,8 @@ bool compose(const State& state, uint16_t* pixels) {
         darken(state.light, pixels);
         return true;
     case Screen::Dusk:
-        if (!draw(state.skip ? "dusk_skip" : "dusk", pixels)) {
+    case Screen::DuskSkip:
+        if (!draw(state.screen == Screen::DuskSkip ? "dusk_skip" : "dusk", pixels)) {
             return false;
         }
         draw_runners(state.step, pixels);
@@ -280,7 +281,7 @@ uint32_t touched_buttons(Screen screen, int x, int y) {
     if (screen == Screen::Title) {
         return input::kButtonTwo;
     }
-    if (screen == Screen::Dusk) {
+    if (screen == Screen::DuskSkip) {
         return y >= kSkipTop ? input::kButtonPlus : 0;
     }
     if (screen != Screen::Book || x < kButtonsLeft || x >= kButtonsRight || y < kPadTop || y >= kButtonsBottom) {

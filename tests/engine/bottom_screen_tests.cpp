@@ -86,6 +86,8 @@ int main() {
     check(bottom::touched_buttons(bottom::Screen::Book, 230, 175) == input::kButtonPlus, "touching Pad");
     check(bottom::touched_buttons(bottom::Screen::Book, 230, 210) == input::kButtonMinus, "touching Photo");
     check(bottom::touched_buttons(bottom::Screen::Book, 80, 120) == 0, "touching the map does nothing");
+    check(bottom::touched_buttons(bottom::Screen::DuskSkip, 160, 220) == input::kButtonPlus, "touching Skip");
+    check(bottom::touched_buttons(bottom::Screen::Dusk, 160, 220) == 0, "no button where none is shown");
     check(!bottom::open("missing.pak"), "a missing pack is refused");
     std::remove(path);
     std::printf(g_failures == 0 ? "bottom screen tests passed\n" : "%d failures\n", g_failures);
