@@ -441,6 +441,43 @@ void find_units(int units[3]) {
     }
 }
 
+bool g_shading = false;
+
+int find_shade(uint32_t& coord) {
+    const uint32_t* bp = bp_registers();
+    const uint32_t last = (bp[0x00] >> 10) & 15;
+    const uint32_t order = bp[0x28 + last / 2] >> (12 * (last & 1));
+    constexpr uint32_t kDarken = 0x080F9F;
+    if (!(order & 0x40) || (bp[0xC0 + 2 * last] & 0xFFFFFF) != kDarken || (bp[0x41] & 1) || (bp[0x40] & 0x11) != 0x11) {
+        return -1;
+    }
+    const int map = shared_maps().first[order & 7];
+    int units[3];
+    find_units(units);
+    coord = (order >> 3) & 7;
+    return units[2] < 0 || map == units[0] || map == units[1] || map == units[2] ? -1 : map;
+}
+
+void shade_combiners(int map, uint32_t coord) {
+    flush_pending();
+    for (int i = 0; i < 6; i++) {
+        C3D_TexEnvInit(C3D_GetTexEnv(i));
+    }
+    C3D_TexEnv* env = C3D_GetTexEnv(0);
+    C3D_TexEnvSrc(env, C3D_RGB, GPU_CONSTANT, GPU_CONSTANT, GPU_CONSTANT);
+    C3D_TexEnvSrc(env, C3D_Alpha, GPU_TEXTURE0, GPU_TEXTURE0, GPU_TEXTURE0);
+    C3D_TexEnvOpAlpha(env, g_intensity[0] == 1 ? GPU_TEVOP_A_SRC_R : GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_ALPHA, GPU_TEVOP_A_SRC_ALPHA);
+    C3D_TexEnvFunc(env, C3D_Both, GPU_REPLACE);
+    C3D_TexEnvColor(env, 0);
+    C3D_TexEnvBufUpdate(C3D_Both, 0);
+    C3D_AlphaTest(false, GPU_ALWAYS, 0);
+    g_translation = Translation{};
+    g_translation.stages = 1;
+    g_translation.units[0] = map;
+    g_translation.coords[0] = coord;
+    g_translation.coords[1] = g_translation.coords[2] = 7;
+}
+
 void video_combiners() {
     struct Step {
         GPU_TEVSRC texture;
@@ -1383,6 +1420,13 @@ void plain_depth() {
 
 void apply_state() {
     apply_depth();
+    if (g_shading) {
+        C3D_DepthTest(true, GPU_LEQUAL, GPU_WRITE_COLOR);
+        C3D_AlphaBlend(GPU_BLEND_ADD, GPU_BLEND_ADD, GPU_SRC_ALPHA, GPU_ONE_MINUS_SRC_ALPHA, GPU_ZERO, GPU_ONE);
+        g_state_word = ~0u;
+        g_blend_word = ~0u;
+        return;
+    }
     static constexpr GPU_TESTFUNC kTests[8] = {GPU_NEVER, GPU_LESS, GPU_EQUAL, GPU_LEQUAL, GPU_GREATER, GPU_NOTEQUAL, GPU_GEQUAL, GPU_ALWAYS};
     uint32_t& blend_word = g_blend_word;
     const uint32_t* bp = bp_registers();
@@ -1733,23 +1777,32 @@ GpuFigures gpu_figures() {
 
 const CopyTexture* g_state_copies[3];
 
+constexpr uint64_t kShadeKey = 0x5AADE00000000000ull;
+
 bool prepare_state() {
     make_room();
     static uint64_t cached_serial = ~0ull;
     static uint32_t cached_frame = ~0u;
     static bool skipped = false;
+    static bool shaded = false;
+    static uint32_t shade_coord = 0;
     static bool present[3];
     static uint32_t intensity[3];
     static C3D_Tex* textures[3];
     const CopyTexture** copies = g_state_copies;
     static uint64_t key = 0;
     bool movie = movie_textures();
-    if (movie || register_serial() != cached_serial || g_frame != cached_frame) {
+    if (movie || register_serial() != cached_serial || g_frame != cached_frame || shaded != g_shading) {
+        shaded = g_shading;
         cached_serial = movie ? ~0ull : register_serial();
         cached_frame = g_frame;
         skipped = false;
         int units[3];
         find_units(units);
+        if (shaded) {
+            units[0] = find_shade(shade_coord);
+            units[1] = units[2] = -1;
+        }
         for (int u = 0; u < 3; u++) {
             present[u] = true;
             intensity[u] = 0;
@@ -1769,14 +1822,19 @@ bool prepare_state() {
                 intensity[u] = format <= 1 ? 1 : format <= 3 ? 2 : 0;
             }
         }
-        key = skipped ? 0 : tev_key(present, intensity);
+        skipped = skipped || (shaded && !textures[0]);
+        key = skipped ? 0 : shaded ? kShadeKey | intensity[0] << 4 | shade_coord : tev_key(present, intensity);
     }
     if (skipped) {
         return false;
     }
     if (key != g_env_key) {
         std::memcpy(g_intensity, intensity, sizeof g_intensity);
-        translate_tev(present);
+        if (shaded) {
+            shade_combiners(0, shade_coord);
+        } else {
+            translate_tev(present);
+        }
         g_env_key = key;
     }
     for (int u = 0; u < 3; u++) {
@@ -1938,6 +1996,16 @@ void raw_end(const RawDraw& draw) {
     submit_raw(draw, indices, n);
     g_raw_used += draw.count;
     g_index_used += n;
+}
+
+bool begin_shade() {
+    uint32_t coord = 0;
+    g_shading = find_shade(coord) >= 0;
+    return g_shading;
+}
+
+void end_shade() {
+    g_shading = false;
 }
 
 bool mesh_begin(uint32_t coords[3], uint32_t& channel) {

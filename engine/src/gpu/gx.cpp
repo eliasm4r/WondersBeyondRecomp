@@ -2676,6 +2676,15 @@ bool draw_checked_mesh(const DrawJob* jobs, uint32_t count, Mesh& mesh, uint32_t
     return true;
 }
 
+bool draw_shaded_mesh(const DrawJob* jobs, uint32_t count, Mesh& mesh, uint32_t vertices, uint32_t indices) {
+    const bool drawn = draw_checked_mesh(jobs, count, mesh, vertices, indices);
+    if (drawn && render::begin_shade()) {
+        draw_checked_mesh(jobs, count, mesh, vertices, indices);
+        render::end_shade();
+    }
+    return drawn;
+}
+
 bool draw_mesh(uint32_t count) {
     const Layout* layout = g_run[0].layout;
     if (!g_run[0].in_list || layout->position.mode == kNone) {
@@ -2729,7 +2738,7 @@ bool draw_mesh(uint32_t count) {
         mesh.state = mesh_state(*list);
         mesh.checked = g_kept_frame + (reinterpret_cast<uintptr_t>(list) >> 5) % kMeshCheckFrames;
     }
-    return draw_checked_mesh(g_run.data(), count, mesh, vertices, indices);
+    return draw_shaded_mesh(g_run.data(), count, mesh, vertices, indices);
 }
 #endif
 
@@ -2783,15 +2792,30 @@ void flush_run() {
             submit_draw(g_outputs[i]);
         }
     } else {
-        for (uint32_t i = 0; i < count; i++) {
 #ifdef __3DS__
-            if (raw_draw(g_run[i])) {
-                continue;
+        static bool raw[kRunLimit];
+        for (uint32_t i = 0; i < count; i++) {
+            raw[i] = raw_draw(g_run[i]);
+            if (!raw[i]) {
+                build_draw(g_run[i], g_scratch[0], g_outputs[kRunLimit]);
+                submit_draw(g_outputs[kRunLimit]);
             }
-#endif
+        }
+        if (render::begin_shade()) {
+            for (uint32_t i = 0; i < count; i++) {
+                if (!raw_draw(g_run[i]) && !raw[i]) {
+                    build_draw(g_run[i], g_scratch[0], g_outputs[kRunLimit]);
+                    submit_draw(g_outputs[kRunLimit]);
+                }
+            }
+            render::end_shade();
+        }
+#else
+        for (uint32_t i = 0; i < count; i++) {
             build_draw(g_run[i], g_scratch[0], g_outputs[kRunLimit]);
             submit_draw(g_outputs[kRunLimit]);
         }
+#endif
     }
     g_run.clear();
 }
@@ -3231,7 +3255,7 @@ bool draw_known_mesh(const DrawJob* jobs, ListStep& step) {
         step.turn = g_kept_turn;
         step.format = format_word();
     }
-    return g_kept_frame >= step.list->wake && mesh_checked(*step.mesh, *step.list) && draw_checked_mesh(jobs, step.jobs, *step.mesh, step.vertices, step.indices);
+    return g_kept_frame >= step.list->wake && mesh_checked(*step.mesh, *step.list) && draw_shaded_mesh(jobs, step.jobs, *step.mesh, step.vertices, step.indices);
 }
 
 uint32_t g_list_commands = 0;

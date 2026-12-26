@@ -92,6 +92,8 @@ struct RawMesh {
 RawVertex* raw_begin(uint32_t count, uint32_t coords[3], uint32_t& channel);
 void raw_end(const RawDraw& draw);
 bool mesh_begin(uint32_t coords[3], uint32_t& channel);
+bool begin_shade();
+void end_shade();
 bool mesh_store(RawMesh& mesh, uint32_t vertices, uint32_t indices, uint32_t inputs, bool model);
 void mesh_finish(RawMesh& mesh, uint32_t vertices);
 bool mesh_held(const RawMesh& mesh);
