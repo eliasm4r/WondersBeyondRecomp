@@ -229,6 +229,25 @@ void poll_interrupts(Cpu& c) {
         return;
     }
     g_poll_counter = interval;
+#if defined(WP_CONSOLE_TUNING) && !defined(__SWITCH2__)
+    // The game comes by every few microseconds, and nothing below has to be looked at that often. What another thread raises
+    // and a decrementer that is due are still noticed at once; while the game idles, all of it is done to find out how long
+    // to sleep.
+    static const bool looks_often = std::getenv("WP_POLL_OFTEN") != nullptr;
+    if (!masked && !looks_often && rd32(kCurrentThread) != 0) {
+        constexpr std::chrono::microseconds kLook(50); // Less than the time a decrementer is known to be near.
+        static Clock::time_point look{};
+        const Clock::time_point now = Clock::now();
+        if (now < look && look - now <= kLook && !gx::interrupt_waiting() && !decrementer_due()) {
+            quick_polls = 0;
+            if (decrementer_imminent()) {
+                g_poll_counter = 1;
+            }
+            return;
+        }
+        look = now + kLook;
+    }
+#endif
     audio::update();
     dsp::update();
     {

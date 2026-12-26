@@ -357,6 +357,17 @@ int run(int argc, char** argv) {
                 wp::print_guest_threads();
                 wp::ipc::report();
                 wp::host_stacks::print();
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                std::fputs("one second later:\n", stderr);
+                wp::print_guest_threads();
+                // WP_DUMP_HANG=file keeps all of the game's memory, to find out what it is waiting for.
+                if (const char* path = std::getenv("WP_DUMP_HANG")) {
+                    if (std::FILE* file = std::fopen(path, "wb")) {
+                        std::fwrite(wp::g_memory, 1, 24u << 20, file);
+                        std::fwrite(wp::g_memory + 0x10000000u, 1, 64u << 20, file);
+                        std::fclose(file);
+                    }
+                }
             }
         }
     }).detach();

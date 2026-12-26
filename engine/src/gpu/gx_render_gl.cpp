@@ -52,6 +52,7 @@
 #include "wp/gx_state.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/written.h"
 #ifndef __SWITCH__
 #include "wp/titlebar.h"
 #endif
@@ -1236,6 +1237,7 @@ struct CachedTexture {
     uint64_t verified_epoch = ~0ull;
     uint64_t verified_frame = ~0ull;
     uint32_t steady = 0; // Images in a row on which it was used and had not changed.
+    TextureMemory memory;
     bool mipmaps = false;
     bool custom = false;
 };
@@ -1356,9 +1358,9 @@ struct Device {
     GLuint run_rows_texture = 0;
     GLuint kept_vertices = 0;
     GLuint kept_indices = 0;
-    std::map<uint64_t, GLuint> samplers;
-    std::map<uint64_t, CachedTexture> textures;
-    std::map<uint32_t, CopiedTexture> copies;
+    std::unordered_map<uint64_t, GLuint> samplers;
+    std::unordered_map<uint64_t, CachedTexture> textures;
+    std::unordered_map<uint32_t, CopiedTexture> copies;
     bool failed = false;
     bool ready = false;
 };
@@ -2927,10 +2929,13 @@ GLuint texture_for(uint32_t map) {
         return use(entry);
     }
 #endif
-    uint64_t hash = texture_hash(request);
+    bool read = false;
+    uint64_t hash = texture_hash(request, entry.memory, g_frame, read);
 #if defined(WP_SWITCH_PERF_DIAGNOSTICS) && defined(__SWITCH__)
     g_texture_checks.checks++;
-    g_texture_checks.bytes += request.total;
+    g_texture_checks.bytes += read ? request.total : 0;
+#else
+    (void)read;
 #endif
     if (matches() && entry.hash == hash) {
         entry.verified_epoch = g_texture_epoch;
@@ -3070,7 +3075,7 @@ GLenum gl_operation(BlendOperation operation) {
 }
 
 void apply_blend(uint32_t word, bool two_outputs) {
-    static std::map<uint32_t, BlendState> cache;
+    static std::unordered_map<uint32_t, BlendState> cache;
     auto found = cache.find(word);
     if (found == cache.end()) {
         BlendState state = blend_state_for(word);
@@ -3299,18 +3304,42 @@ void point_run_inputs(uint32_t layout, uint32_t stride, GLuint buffer, uint32_t 
 }
 
 #ifdef __SWITCH__
-/// Points the inputs at the start of the buffer (or a few bytes in), so that most batches find them as the last one left
-/// them; the draws count their vertices from there.
-void keep_run_inputs(uint32_t layout, uint32_t stride, GLuint buffer, uint32_t base) {
-    static uint32_t known[4] = {~0u, 0, 0, 0};
-    if (known[0] == layout && known[1] == stride && known[2] == buffer && known[3] == base) {
+/// Points the inputs at the start of the buffer (or a few bytes in); the draws count their vertices from there. There are few
+/// combinations, and each has a layout object of its own, which is much less work for the driver than describing it again.
+void keep_run_inputs(uint32_t layout, uint32_t stride, bool kept, uint32_t base) {
+    struct Inputs {
+        uint64_t key = ~0ull;
+        GLuint object = 0;
+    };
+    constexpr uint32_t kMost = 64;
+    static Inputs known[kMost];
+    static uint32_t used = 0;
+    static uint32_t next = 0;
+    static uint32_t last = 0;
+    const uint64_t key = layout | (static_cast<uint64_t>(stride) << 16) | (static_cast<uint64_t>(base) << 32) | (static_cast<uint64_t>(kept) << 48);
+    if (used != 0 && known[last].key == key) {
+        gl.BindVertexArray(known[last].object);
         return;
     }
-    known[0] = layout;
-    known[1] = stride;
-    known[2] = buffer;
-    known[3] = base;
-    point_run_inputs(layout, stride, buffer, base);
+    for (uint32_t i = 0; i < used; i++) {
+        if (known[i].key == key) {
+            last = i;
+            gl.BindVertexArray(known[i].object);
+            return;
+        }
+    }
+    last = next;
+    next = (next + 1) % kMost;
+    used = std::max(used, last + 1);
+    if (!known[last].object) {
+        gl.GenVertexArrays(1, &known[last].object);
+    }
+    known[last].key = key;
+    gl.BindVertexArray(known[last].object);
+    point_run_inputs(layout, stride, kept ? g_device.kept_vertices : g_device.run_vertices, base);
+#ifndef WP_DEKO3D
+    gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, kept ? g_device.kept_indices : g_device.run_indices); // Belongs to the object.
+#endif
 }
 #endif
 
@@ -3330,7 +3359,9 @@ struct FastStage {
 
 constexpr int kFastPixel = 2;
 constexpr int kFastVertex = 3;
-constexpr uint32_t kFastSpacing = 2;
+// The general shader takes so long for a picture that waiting for missing shaders is over sooner than doing without them:
+// an area with ninety new ones used to stay under 10 fps for half a minute, and building them all takes two seconds.
+constexpr double kFastSeconds = 0.5; // For one picture.
 #ifdef WP_DEKO3D
 constexpr ShaderDialect kFastDialect = ShaderDialect::kDeko;
 #else
@@ -3342,8 +3373,13 @@ struct FastShaders {
     std::unordered_map<FastVertexKey, FastStage, FastVertexKeyHash> vertices;
     std::unordered_map<uint64_t, GLuint> pipelines;
     FastStage* pixel = nullptr;
-    std::vector<std::pair<FastVertexKey, FastStage*>> of_draws;
-    uint32_t budget = 1;
+    struct Draw {
+        FastVertexKey key;
+        FastStage* vertex = nullptr;
+        GLuint pipeline = 0;
+    };
+    std::vector<Draw> of_draws;
+    double spent = 0.0; // Seconds of building for this picture.
     uint32_t waiting = 0;
     uint32_t made = 0;
     double seconds = 0.0;
@@ -3372,7 +3408,9 @@ void build_fast(FastStage& stage, GLenum type, const std::string& source) {
         log::write("video", "a shader was refused, the general one keeps drawing:\n%s", source.c_str());
     }
     g_fast.made++;
-    g_fast.seconds += std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    g_fast.seconds += seconds;
+    g_fast.spent += seconds;
 }
 
 bool usable(FastStage& stage) {
@@ -3406,11 +3444,10 @@ bool may_build_fast() {
 #ifdef WP_DEKO3D
     return true; // Another thread does the work.
 #endif
-    if (g_fast.budget == 0) {
+    if (g_fast.spent >= kFastSeconds) {
         g_fast.waiting++;
         return false;
     }
-    g_fast.budget--;
     return true;
 }
 
@@ -3547,9 +3584,9 @@ void set_fast_rows(FastStage& stage, const float* rows, size_t count) {
     g_stages.ProgramUniform4fv(stage.id, stage.rows, static_cast<GLsizei>(count), rows);
 }
 
-void use_fast_pipeline(const FastStage& vertex) {
+void use_fast_pipeline(GLuint pipeline) {
     Program program;
-    program.pipeline = fast_pipeline(*g_fast.pixel, vertex);
+    program.pipeline = pipeline;
     use_program(program);
 }
 
@@ -3570,20 +3607,26 @@ bool choose_fast(const PendingBatch& pending) {
             }
         }
         const FastVertexKey key = fast_screen_key(outputs, !g_device.clip_control);
-        g_fast.of_draws.emplace_back(key, fast_vertex_stage(key));
+        g_fast.of_draws.push_back({key, fast_vertex_stage(key)});
     } else {
         for (const RunDraw& draw : g_run_draws) {
             const VertexRun run = run_of(draw);
             projective |= projective_inputs(run);
             const FastVertexKey key = fast_vertex_key(run, outputs, !g_device.clip_control);
-            g_fast.of_draws.emplace_back(key, fast_vertex_stage(key));
+            g_fast.of_draws.push_back({key, fast_vertex_stage(key)});
         }
     }
-    static std::string last_key;
-    static FastStage* last = nullptr;
-    std::string key = fast_pixel_key(pending.constants, pending.early_depth, projective);
-    if (!last || key != last_key) {
-        last = nullptr;
+    struct KnownPixel {
+        FastPixelKey key;
+        FastStage* stage = nullptr;
+    };
+    constexpr uint32_t kKnownPixels = 256;
+    static KnownPixel known_pixels[kKnownPixels];
+    const FastPixelKey words = fast_pixel_words(pending.constants, pending.early_depth, projective);
+    KnownPixel& place = known_pixels[hash_bytes(reinterpret_cast<const uint8_t*>(words.words), words.count * sizeof(uint32_t)) % kKnownPixels];
+    FastStage* last = place.stage && place.key == words ? place.stage : nullptr;
+    if (!last) {
+        const std::string key = words.text();
         FastStage& stage = g_fast.pixels[key];
         if (!stage.built && may_build_fast()) {
             build_fast_pixel(stage, key);
@@ -3594,12 +3637,14 @@ bool choose_fast(const PendingBatch& pending) {
         if (!usable(stage)) {
             return false;
         }
-        last_key = std::move(key);
         last = &stage;
+        place.key = words;
+        place.stage = last;
     }
     g_fast.pixel = last;
-    for (const auto& [shape, vertex] : g_fast.of_draws) {
-        if (!vertex || !fast_pipeline(*last, *vertex)) {
+    for (auto& draw : g_fast.of_draws) {
+        draw.pipeline = draw.vertex ? fast_pipeline(*last, *draw.vertex) : 0;
+        if (!draw.pipeline) {
             return false;
         }
     }
@@ -3617,7 +3662,7 @@ bool choose_fast(const PendingBatch& pending) {
     }
     set_fast_rows(*last, own[0], last->order.size());
     if (g_run_draws.empty()) {
-        use_fast_pipeline(*g_fast.of_draws[0].second);
+        use_fast_pipeline(g_fast.of_draws[0].pipeline);
     }
 #ifdef WP_SWITCH_PERF_DIAGNOSTICS
     gpu_work(kGpuDraws);
@@ -3628,10 +3673,10 @@ bool choose_fast(const PendingBatch& pending) {
 
 void use_fast_run(size_t index) {
     const RunDraw& draw = g_run_draws[index];
-    const auto& [key, vertex] = g_fast.of_draws[index];
-    FastStage& stage = *vertex;
+    const FastShaders::Draw& shaders = g_fast.of_draws[index];
+    FastStage& stage = *shaders.vertex;
     float rows[kFastRunRows][4];
-    const uint32_t count = pack_fast_run(rows, run_of(draw), key);
+    const uint32_t count = pack_fast_run(rows, run_of(draw), shaders.key);
     set_fast_rows(stage, rows[0], count);
     if (stage.palette >= 0 && stage.palette_serial != draw.palette_serial) {
         float palette[kFastPaletteRows][4];
@@ -3640,15 +3685,12 @@ void use_fast_run(size_t index) {
         g_stages.ProgramUniform4fv(stage.id, stage.palette, static_cast<GLsizei>(kFastPaletteRows), palette[0]);
         stage.palette_serial = draw.palette_serial;
     }
-    use_fast_pipeline(stage);
+    use_fast_pipeline(shaders.pipeline);
 }
 
 /// Once per image.
 void step_fast() {
-    static uint32_t images = 0;
-    if (++images % kFastSpacing == 0) {
-        g_fast.budget = 1;
-    }
+    g_fast.spent = 0.0;
     static auto logged = std::chrono::steady_clock::now();
     const auto now = std::chrono::steady_clock::now();
     if (g_fast.made != 0 && now - logged >= std::chrono::seconds(1)) {
@@ -3676,25 +3718,31 @@ void issue_runs(bool early_depth, uint32_t vertex_start, uint32_t index_start, u
         use_program(*program);
         bind_unit(kRowsUnit, GL_TEXTURE_BUFFER, g_device.run_rows_texture);
     }
+#ifndef __SWITCH__
     gl.BindVertexArray(g_device.run_layout);
+#endif
     const RunDraw* group = nullptr;
+#if !defined(__SWITCH__) || defined(WP_DEKO3D)
     GLuint index_buffer = 0;
+#endif
     uint32_t cull = 0;
     for (const RunDraw& draw : g_run_draws) {
 #ifdef __SWITCH__
         uint32_t vertices_at = draw.kept ? draw.vertex_offset : vertex_start + draw.vertex_offset;
-        keep_run_inputs(draw.layout, draw.stride, draw.kept ? g_device.kept_vertices : g_device.run_vertices, vertices_at % draw.stride);
+        keep_run_inputs(draw.layout, draw.stride, draw.kept, vertices_at % draw.stride);
 #endif
         if (!group || group->layout != draw.layout || group->stride != draw.stride || group->kept != draw.kept) {
             group = &draw;
 #ifndef __SWITCH__
             point_run_inputs(draw.layout, draw.stride, draw.kept ? g_device.kept_vertices : g_device.run_vertices, draw.kept ? 0 : vertex_start + draw.vertex_offset);
 #endif
+#if !defined(__SWITCH__) || defined(WP_DEKO3D)
             GLuint wanted = draw.kept ? g_device.kept_indices : g_device.run_indices;
             if (index_buffer != wanted) {
                 index_buffer = wanted;
                 gl.BindBuffer(GL_ELEMENT_ARRAY_BUFFER, wanted);
             }
+#endif
         }
         if (draw.cull != cull) {
             if (cull == 0) {
@@ -4419,6 +4467,7 @@ bool write_back(const PendingWriteBack& pending, bool wait) {
             }
         }
         gl.UnmapBuffer(GL_PIXEL_PACK_BUFFER);
+        written::mark(pending.address, blocks_y * pending.row_bytes);
     }
     gl.BindBuffer(GL_PIXEL_PACK_BUFFER, 0);
     return true;

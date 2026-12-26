@@ -15,7 +15,7 @@ def load_symbols(nm, elf):
     for line in subprocess.run([nm, "-C", "--defined-only", elf], check=True, capture_output=True, text=True).stdout.splitlines():
         address, kind, name = line.split(" ", 2)
         if kind in "tTwW":
-            symbols.append((int(address, 16), name.split("(")[0]))
+            symbols.append((int(address, 16), name.replace("(anonymous namespace)::", "").split("(")[0]))
     symbols.sort()
     return symbols
 

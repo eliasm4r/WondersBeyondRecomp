@@ -15,6 +15,7 @@ add_library(wp_engine STATIC
     src/core/modules.cpp
     src/core/format.cpp
     src/core/log.cpp
+    src/core/written.cpp
     src/gpu/gx.cpp
     src/gpu/gx_lighting.cpp
     src/gpu/custom_textures.cpp
@@ -259,6 +260,7 @@ if(NOT WIN32 OR WP_OPENGL)
         if(WP_SWITCH_RENDERER STREQUAL "deko3d")
             option(WP_DEKO_CHECKS "Let deko3d check every call and report mistakes (slower)" OFF)
             target_link_libraries(wp_engine PUBLIC uam $<IF:$<BOOL:${WP_DEKO_CHECKS}>,deko3dd,deko3d>)
+            target_link_options(wp_engine PUBLIC -Wl,--wrap=nvGpuChannelGetErrorNotification)
         else()
             target_link_libraries(wp_engine PUBLIC EGL GLESv2 glapi drm_nouveau)
         endif()

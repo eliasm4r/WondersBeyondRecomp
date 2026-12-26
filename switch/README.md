@@ -4,15 +4,56 @@ The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
-loading. It has not run on a console. The current builds are the two of [0.2-prerelease](#02-prerelease-towards-60-fps).
+loading. It has not run on a console. The current builds are the two of [0.3-prerelease](#03-prerelease-less-work-for-the-processor).
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
 
+## 0.3-prerelease: less work for the processor
+
+Again two files, `pokeparks1-0.3-prerelease-opengl.nro` and `pokeparks1-0.3-prerelease-deko3d.nro`. **Neither has run on a console yet.**
+
+### What 0.2 showed on the console
+
+* OpenGL: 60 fps in the menus, 33 to 37 fps in Fd0601. The thread that draws needed about 26 ms for a picture there, the graphics chip about
+  14 ms. At 60 fps a picture may take 16.7 ms. So the processor was the limit, and a lower resolution would not have helped.
+* The picture is drawn at 1x, which is the Wii's own 640x456.
+* deko3d: crashed at launch. The renderer sent a command by hand (method `0x142C`) that the Switch's graphics chip does not have. It is gone.
+  Of 14 million recorded commands, every other one is known to deko3d or to NVIDIA's published list.
+
+### What is new in both
+
+* **Memory is no longer compared for every picture** (`wp/written.h`, `game/cache.cpp`). The Wii's graphics chip reads past the processor's
+  cache, so the game has to announce what it has written. Models and textures nobody announced a change for are taken as they are. Each is still
+  read once in 32 pictures, and one that turns out to change unannounced is compared every time from then on.
+* Unchanged display lists are drawn in one step instead of being taken apart again (`draw_shape` in `gx.cpp`).
+* Writing a value to a graphics register that is there already no longer counts as a change.
+* OpenGL makes missing shaders at once, for up to half a second per picture, instead of one in two pictures. An area can stop for a moment when
+  it is seen for the first time, and then runs normally instead of being slow for minutes.
+* The game looks for finished work of the other threads every 50 microseconds instead of every few.
+* If the graphics chip stops, the deko3d build writes the reason to the log.
+* **A freeze is repaired** that 0.2 and all earlier builds can have as well. The game marks the end of every picture for the graphics chip and
+  keeps a list of the marks on the way, with room for two. When one arrived while the game was still busy with the one before, this program lost
+  it; after another delay the list ran over, and the game wrote over its own memory. Marks are no longer lost (`gx.cpp`), and the game waits
+  when the list is full (`game/draw_sync.cpp`). Traced from a freeze in the emulator, and repeated on a PC with delays made on purpose: two of three runs
+  overflowed before, none of six after.
+
+The Switch 2 keeps its old behaviour for the first and the fifth point.
+
+### Switches for a comparison
+
+In `switch/WBrecomp/environment.txt`, one per line, only for builds with diagnostics:
+
+| | |
+| --- | --- |
+| `WP_WATCH_WRITES=0` | compares all memory for every picture, as 0.2 did; `2` compares it too and reports what was missed |
+| `WP_READ_LISTS=1` | takes every display list apart, as 0.2 did |
+| `WP_POLL_OFTEN=1` | looks for finished work as often as 0.2 did |
+| `WP_GENERIC_SHADER=1` | the general shaders |
+
 ## 0.2-prerelease: towards 60 fps
 
-Two test builds of the same source, both with measuring. **Neither has run on a console yet.** What is below was counted or
-compared on a PC; how fast it is has to be measured on the Switch.
+Two test builds of the same source, both with measuring. What is below was counted or compared on a PC before they ran on a console.
 
 | File | Draws with |
 | --- | --- |

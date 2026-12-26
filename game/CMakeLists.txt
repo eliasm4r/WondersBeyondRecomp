@@ -43,7 +43,7 @@ if(WP_FAST_GUEST)
     list(APPEND WP_CODE_OPT -fvisibility=hidden -freorder-blocks-and-partition)
 endif()
 
-add_library(pokepark2_code STATIC game.cpp lookup.cpp attractions.cpp prompts.cpp modifiers.cpp puppets.cpp achievements.cpp achievement_rules.cpp $<$<BOOL:${WP_FAST_GUEST}>:movie_filter.cpp> $<$<BOOL:${WP_FAST_GUEST}>:reverb.cpp> $<$<BOOL:${WP_FAST_GUEST}>:matrix.cpp> $<$<BOOL:${WP_FAST_GUEST}>:archive.cpp> ${WP_DOL_SOURCES})
+add_library(pokepark2_code STATIC game.cpp lookup.cpp attractions.cpp prompts.cpp modifiers.cpp puppets.cpp achievements.cpp achievement_rules.cpp $<$<BOOL:${WP_FAST_GUEST}>:movie_filter.cpp> $<$<BOOL:${WP_FAST_GUEST}>:reverb.cpp> $<$<BOOL:${WP_FAST_GUEST}>:matrix.cpp> $<$<BOOL:${WP_FAST_GUEST}>:archive.cpp> $<$<BOOL:${WP_FAST_GUEST}>:cache.cpp> $<$<BOOL:${WP_FAST_GUEST}>:draw_sync.cpp> ${WP_DOL_SOURCES})
 set_source_files_properties(${WP_DOL_SOURCES} ${WP_MODULE_SOURCES} PROPERTIES COMPILE_OPTIONS "${WP_CODE_OPT}")
 set_source_files_properties(matrix.cpp archive.cpp PROPERTIES COMPILE_OPTIONS "${WP_CODE_OPT}" COMPILE_DEFINITIONS "$<$<BOOL:${WP_FAST_GUEST}>:WP_FAST_GUEST>")
 target_include_directories(pokepark2_code PUBLIC "${WP_GENERATED}/dol")

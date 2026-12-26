@@ -32,6 +32,8 @@ void write_pixel_engine_control(uint16_t value);
 uint64_t frames_drawn();
 size_t gpu_backlog();
 bool frame_owed();
+/// The graphics chip has raised an interrupt that is not delivered yet.
+bool interrupt_waiting();
 bool take_frame_held();
 void run_frame_task(std::function<void()> task);
 bool wait_for_token(std::chrono::milliseconds limit);

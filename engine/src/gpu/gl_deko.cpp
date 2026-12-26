@@ -35,6 +35,35 @@ extern "C" const uint8_t wp_deko_shaders[];
 extern "C" const uint8_t wp_deko_shaders_end[];
 #endif
 
+// What the graphics chip did not like. deko3d asks for it when its queue stops, but only its checking library says so.
+extern "C" Result __real_nvGpuChannelGetErrorNotification(NvGpuChannel* channel, NvNotification* notification);
+extern "C" Result __wrap_nvGpuChannelGetErrorNotification(NvGpuChannel* channel, NvNotification* notification) {
+    const Result result = __real_nvGpuChannelGetErrorNotification(channel, notification);
+    static bool said = false;
+    if (R_SUCCEEDED(result) && notification->status && !said) {
+        said = true;
+        NvError error{};
+        const Result asked = nvGpuChannelGetErrorInfo(channel, &error);
+        char text[320];
+        if (R_FAILED(asked)) {
+            std::snprintf(text, sizeof text, "kind %u, no details (0x%x)", notification->info32, asked);
+        } else if (error.type == 1) {
+            std::snprintf(text, sizeof text, "kind %u, address 0x%02x%08x is not there, %s, info 0x%08x", notification->info32, error.info[1], error.info[2],
+                          error.info[3] == 2 ? "writing" : "reading", error.info[0]);
+        } else if (error.type == 2) {
+            std::snprintf(text, sizeof text, "kind %u, command 0x%04x of class %04x with 0x%08x, irq 0x%08x, more 0x%08x 0x%08x", notification->info32,
+                          error.info[1] & 0xFFFF, error.info[4], error.info[3], error.info[0], error.info[2], error.info[1] >> 16);
+        } else {
+            std::snprintf(text, sizeof text, "kind %u, type %u (3 = commands refused, 4 = took too long), info 0x%08x 0x%08x 0x%08x 0x%08x", notification->info32,
+                          error.type, error.info[0], error.info[1], error.info[2], error.info[3]);
+        }
+        wp::log::write("video", "deko3d: the graphics chip reports: %s", text);
+        WP_SWITCH_MARK("deko3d: the graphics chip reports: %s", text);
+        wp::log::flush();
+    }
+    return result;
+}
+
 namespace wp::gl_deko {
 
 namespace {
@@ -342,6 +371,66 @@ Compiler g_compiler;
 
 // ---- Memory and submissions ----
 
+#ifdef WP_SWITCH_DIAGNOSTICS
+/// WP_DEKO_RECORD=N writes the commands of the first N submissions, and which memory there is, to a file. An emulator
+/// passes over commands the real graphics chip stops at, so they are compared with NVIDIA's list of registers on a PC.
+struct Recorder {
+    uint64_t wanted = 0;
+    std::FILE* file = nullptr;
+    std::vector<std::pair<uint32_t*, uint32_t>> regions;
+
+    Recorder() {
+        if (const char* value = std::getenv("WP_DEKO_RECORD")) {
+            wanted = std::strtoull(value, nullptr, 10);
+            file = wanted ? std::fopen("captures/deko_commands.bin", "wb") : nullptr;
+        }
+    }
+
+    void write(uint32_t kind, uint64_t first, uint64_t second) {
+        if (file) {
+            const uint64_t words[3] = {kind, first, second};
+            std::fwrite(words, 1, sizeof words, file);
+        }
+    }
+
+    void begin(const Chunk& region) {
+        if (file) {
+            uint32_t* words = reinterpret_cast<uint32_t*>(region.memory.cpu + region.used);
+            std::memset(words, 0xFF, region.memory.size);
+            regions.emplace_back(words, region.memory.size / 4);
+        }
+    }
+
+    void submit(uint64_t serial) {
+        if (!file) {
+            return;
+        }
+        for (const auto& [words, count] : regions) {
+            uint32_t used = count;
+            while (used && words[used - 1] == ~0u) {
+                used--;
+            }
+            write(1, serial, used);
+            std::fwrite(words, 4, used, file);
+        }
+        regions.clear();
+        if (serial >= wanted) {
+            std::fclose(file);
+            file = nullptr;
+            log::write("video", "deko3d: commands of %llu submissions written", static_cast<unsigned long long>(serial));
+        }
+    }
+};
+
+Recorder& recorder() {
+    static Recorder recorder;
+    return recorder;
+}
+#define WP_DEKO_NOTE(...) recorder().write(__VA_ARGS__)
+#else
+#define WP_DEKO_NOTE(...) ((void)0)
+#endif
+
 Memory make_memory(uint32_t size, uint32_t flags) {
     Memory memory;
     DkMemBlockMaker maker;
@@ -354,6 +443,7 @@ Memory make_memory(uint32_t size, uint32_t flags) {
     }
     memory.size = maker.size;
     memory.gpu = dkMemBlockGetGpuAddr(memory.block);
+    WP_DEKO_NOTE(2, memory.gpu, memory.size);
     memory.cpu = flags & DkMemBlockFlags_CpuAccessMask ? static_cast<uint8_t*>(dkMemBlockGetCpuAddr(memory.block)) : nullptr;
     return memory;
 }
@@ -424,15 +514,17 @@ Chunk& command_region(uint32_t size) {
 void add_commands(void*, DkCmdBuf commands, size_t size) {
     const Chunk& region = command_region(static_cast<uint32_t>(size));
     dkCmdBufAddMemory(commands, region.memory.block, region.used, region.memory.size);
+#ifdef WP_SWITCH_DIAGNOSTICS
+    recorder().begin(region);
+#endif
 }
 
 void begin_commands() {
     const Chunk& region = command_region(kCommandRegion);
     dkCmdBufAddMemory(g.commands, region.memory.block, region.used, region.memory.size);
-    // Empties the cache of the unit that fetches vertices, whose memory is written again and again. deko3d empties the
-    // other caches with every submission but leaves this one out.
-    const uint32_t flush_vertices = 0x8000050Bu;
-    dkCmdBufReplayCmds(g.commands, &flush_vertices, 1);
+#ifdef WP_SWITCH_DIAGNOSTICS
+    recorder().begin(region);
+#endif
     g.recorded = false;
     g.draws = 0;
 }
@@ -443,6 +535,9 @@ void submit() {
         return;
     }
     DkCmdList list = dkCmdBufFinishList(g.commands);
+#ifdef WP_SWITCH_DIAGNOSTICS
+    recorder().submit(g.open);
+#endif
     dkQueueSubmitCommands(g.queue, list);
     if (g.open - g.done >= kSubmissions - 1) {
         finished(g.open - (kSubmissions - 1) + 1, -1);
@@ -549,6 +644,7 @@ Place place_image(uint32_t size, uint32_t alignment, bool alone) {
 
 void free_place(const Place& place) {
     if (place.own.block) {
+        WP_DEKO_NOTE(3, place.own.gpu, place.own.size);
         dkMemBlockDestroy(place.own.block);
         return;
     }
@@ -642,6 +738,9 @@ void drop_image(Texture& texture) {
 
 void make_image(Texture& texture, uint32_t width, uint32_t height, bool target, bool depth) {
     drop_image(texture);
+    if (target) {
+        g.dirty |= kDirtyTarget; // It may be bound as one, and is somewhere else now.
+    }
     texture.width = width;
     texture.height = height;
     texture.levels = std::max(1u, texture.next_levels);
@@ -670,6 +769,7 @@ void make_image(Texture& texture, uint32_t width, uint32_t height, bool target, 
         return;
     }
     dkImageInitialize(&texture.image, &layout, block, texture.place.offset);
+    WP_DEKO_NOTE(4, dkImageGetGpuAddr(&texture.image), dkImageLayoutGetSize(&layout));
     texture.ready = true;
     texture.written = texture.sampled = 0;
     describe(texture);
@@ -1432,7 +1532,10 @@ void APIENTRY BindBuffer(GLenum target, GLuint buffer) { buffer_binding(target) 
 void drop_memory(Buffer& buffer) {
     if (buffer.memory.block) {
         if (buffer.reading) {
-            retire([block = buffer.memory.block] { dkMemBlockDestroy(block); });
+            retire([memory = buffer.memory] {
+                WP_DEKO_NOTE(3, memory.gpu, memory.size);
+                dkMemBlockDestroy(memory.block);
+            });
         } else {
             g.spare_buffers.emplace_back(g.open, buffer.memory);
         }
@@ -2081,6 +2184,7 @@ bool open_window() {
     const DkImage* images[kWindowImages];
     for (uint32_t i = 0; i < kWindowImages; i++) {
         dkImageInitialize(&g.window_images[i], &layout, g.window_memory.block, i * each);
+        WP_DEKO_NOTE(4, dkImageGetGpuAddr(&g.window_images[i]), dkImageLayoutGetSize(&layout));
         images[i] = &g.window_images[i];
     }
     DkSwapchainMaker swapchain;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstring>
 #include <string>
 #include <vector>
 
@@ -39,6 +40,14 @@ struct FastConstants {
 void fill_fast_constants(FastConstants& fast, const Constants& constants);
 
 /// Everything a pixel shader is made for. `projective`: the coordinates that need a division, a bit for each.
+struct FastPixelKey {
+    uint32_t count = 0;
+    uint32_t words[kVariantHeader + kMaxStages * 5];
+
+    bool operator==(const FastPixelKey& other) const { return count == other.count && std::memcmp(words, other.words, count * sizeof words[0]) == 0; }
+    std::string text() const { return std::string(reinterpret_cast<const char*>(words), count * sizeof words[0]); }
+};
+FastPixelKey fast_pixel_words(const Constants& constants, bool early_depth, uint32_t projective);
 std::string fast_pixel_key(const Constants& constants, bool early_depth, uint32_t projective);
 struct FastPixel {
     std::string source;

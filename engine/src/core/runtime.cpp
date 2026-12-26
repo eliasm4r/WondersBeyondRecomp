@@ -33,6 +33,7 @@
 #include "wp/function_table.h"
 #include "wp/modules.h"
 #include "wp/watch.h"
+#include "wp/written.h"
 #include "wp/runtime.h"
 
 namespace wp {
@@ -352,6 +353,7 @@ void locked_cache_dma(Cpu& c) {
         std::memcpy(host(cache), host(memory), bytes);
     } else {
         std::memcpy(host(memory), host(cache), bytes);
+        written::mark(memory, bytes);
     }
     c.spr[923] &= ~kDmaClear;
 }

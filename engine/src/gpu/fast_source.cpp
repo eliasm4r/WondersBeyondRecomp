@@ -484,8 +484,9 @@ bool fast_single_output(const Constants& constants) {
     return output_source(constants) == 0 && !(constants.header[3] & 1) && !(constants.header[2] & 0x100);
 }
 
-std::string fast_pixel_key(const Constants& constants, bool early_depth, uint32_t projective) {
-    std::string key = variant_key(constants, false);
+FastPixelKey fast_pixel_words(const Constants& constants, bool early_depth, uint32_t projective) {
+    FastPixelKey key;
+    key.count = variant_words(constants, false, key.words);
     uint32_t steps = early_depth ? kEarly : 0;
     steps |= (constants.header[3] & 1 ? kSixBits : 0) | (constants.header[3] & 2 ? kDither : 0);
     steps |= output_source(constants) << kOutputShift;
@@ -506,12 +507,14 @@ std::string fast_pixel_key(const Constants& constants, bool early_depth, uint32_
         first = second = logic = 0;
     }
     steps |= (first << kFirstTestShift) | (second << kSecondTestShift) | (logic << kTestLogicShift);
-    uint32_t words[kVariantHeader];
-    std::memcpy(words, key.data(), sizeof words);
-    const uint32_t texgens = std::min((words[6] >> 8) & 15, 8u);
+    const uint32_t texgens = std::min((key.words[6] >> 8) & 15, 8u);
     steps |= (projective & ((1u << texgens) - 1)) << kProjectiveShift;
-    std::memcpy(key.data() + sizeof(uint32_t), &steps, sizeof steps);
+    key.words[1] = steps;
     return key;
+}
+
+std::string fast_pixel_key(const Constants& constants, bool early_depth, uint32_t projective) {
+    return fast_pixel_words(constants, early_depth, projective).text();
 }
 
 uint32_t fast_pixel_inputs(const std::string& key) {

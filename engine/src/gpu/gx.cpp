@@ -40,6 +40,7 @@
 #include "wp/gx_state.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/written.h"
 #include "wp/perf.h"
 #include "wp/host_stacks.h"
 #include "wp/profile.h"
@@ -1234,6 +1235,7 @@ void submit_draw(const DrawOutput& out) {
 }
 
 constexpr uint32_t kRunLimit = 512;
+constexpr uint32_t kShapeLimit = 4096; // Draws in a list that is drawn as one.
 constexpr uint32_t kParallelRun = 16;
 constexpr uint32_t kRunChunk = 4;
 constexpr uint32_t kRunHelpers = 3;
@@ -1286,7 +1288,7 @@ struct RunPlace {
 };
 
 RunFormat g_format;
-RunPlace g_places[kRunLimit];
+RunPlace g_places[kShapeLimit];
 uint32_t g_pool_first = 0;
 uint8_t* g_run_vertices = nullptr;
 uint16_t* g_run_indices = nullptr;
@@ -1546,6 +1548,7 @@ constexpr uint32_t kKeptChanges = 4;
 constexpr uint64_t kKeptSleepFrames = 64;
 constexpr size_t kKeptLimit = 1u << 15;
 constexpr uint32_t kKeptArrays = 12;
+constexpr uint32_t kUnannounced = 2;
 
 struct KeptRange {
     uint32_t first;
@@ -1555,6 +1558,10 @@ struct KeptRange {
 
 struct KeptList {
     uint64_t spans = 0;
+    uint64_t memory = 0;  // Hash of everything the list reads from memory,
+    uint64_t written = 0; // and the state of that memory at the time.
+    bool compared = false;
+    uint32_t unannounced = 0; // How often something had written to it without a word.
     uint64_t content = 0;
     uint64_t wake = 0;
     uint64_t drawn = ~0ull;
@@ -1586,18 +1593,13 @@ uint64_t mix(uint64_t hash, uint64_t value) {
     return hash ^ (hash >> 29);
 }
 
-KeptList* find_kept(uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices) {
+KeptList* kept_for(const uint8_t* first, const uint8_t* last, uint32_t draws, uint32_t vertices, uint32_t indices) {
     if (vertices < kKeptMinVertices || (g_colors.lit && !g_format.lit)) {
         return nullptr;
     }
-    for (uint32_t i = first; i < end; i++) {
-        if (!g_run[i].in_list) {
-            return nullptr;
-        }
-    }
-    uint64_t words[8] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_run[first].data)),
-                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_run[end - 1].data)),
-                         end - first,
+    uint64_t words[8] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(first)),
+                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(last)),
+                         draws,
                          vertices,
                          indices,
                          g_format.stride | (g_format.inputs << 8) | (g_format.normal ? 1u << 16 : 0) | (g_format.indices ? 1u << 17 : 0) | (g_format.lit ? 1u << 18 : 0),
@@ -1608,20 +1610,43 @@ KeptList* find_kept(uint32_t first, uint32_t end, uint32_t vertices, uint32_t in
     return g_kept_frame < list.wake ? nullptr : &list;
 }
 
-uint64_t hash_spans(uint32_t first, uint32_t end) {
-    uint64_t hash = 0;
+KeptList* find_kept(uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices) {
+    for (uint32_t i = first; i < end; i++) {
+        if (!g_run[i].in_list) {
+            return nullptr;
+        }
+    }
+    return kept_for(g_run[first].data, g_run[end - 1].data, end - first, vertices, indices);
+}
+
+template <typename Visit>
+void visit_spans(uint32_t first, uint32_t end, Visit visit) {
     const uint8_t* begin = g_run[first].data - 3;
     const uint8_t* stop = begin;
     for (uint32_t i = first; i < end; i++) {
         const DrawJob& job = g_run[i];
         if (job.data - 3 != stop) {
-            hash = mix(hash, render::hash_bytes(begin, static_cast<size_t>(stop - begin)));
+            visit(begin, static_cast<size_t>(stop - begin));
             begin = job.data - 3;
         }
         stop = job.data + static_cast<size_t>(job.count) * job.layout->size;
     }
-    g_kept_checked += static_cast<uint64_t>(stop - begin);
-    return mix(hash, render::hash_bytes(begin, static_cast<size_t>(stop - begin)));
+    visit(begin, static_cast<size_t>(stop - begin));
+}
+
+uint64_t hash_spans(uint32_t first, uint32_t end) {
+    uint64_t hash = 0;
+    visit_spans(first, end, [&](const uint8_t* data, size_t size) {
+        g_kept_checked += size;
+        hash = mix(hash, render::hash_bytes(data, size));
+    });
+    return hash;
+}
+
+uint64_t written_spans(uint32_t first, uint32_t end) {
+    uint64_t state = 0;
+    visit_spans(first, end, [&](const uint8_t* data, size_t size) { state = mix(state, written::state(data, size)); });
+    return state;
 }
 
 void scan_ranges(KeptList& list, uint32_t first, uint32_t end) {
@@ -1668,33 +1693,34 @@ void scan_ranges(KeptList& list, uint32_t first, uint32_t end) {
     }
 }
 
-bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertices, uint64_t& content) {
-    uint64_t hash = hash_spans(first, end);
-    if (!list.scanned || list.spans != hash) {
-        scan_ranges(list, first, end);
-        list.spans = hash;
-        list.scanned = true;
-    }
+/// The parts of the vertex arrays a list reads. False when they are too large to look at for every picture.
+template <typename Visit>
+bool visit_arrays(const KeptList& list, uint32_t vertices, Visit visit) {
     size_t budget = static_cast<size_t>(vertices) * kKeptCheckBytes;
     for (uint32_t a = 0; a < kKeptArrays; a++) {
-        if (!(list.arrays & (1u << a))) {
+        const KeptRange& range = list.ranges[a];
+        if (!(list.arrays & (1u << a)) || range.first > range.last) {
             continue;
         }
         const ArrayState& state = g_arrays[a];
-        const KeptRange& range = list.ranges[a];
         size_t offset = static_cast<size_t>(range.first) * state.stride;
-        if (range.first > range.last) {
-            continue;
-        }
         size_t bytes = static_cast<size_t>(range.last - range.first) * state.stride + range.size;
         if (bytes > budget || static_cast<size_t>(state.address & kAddressMask) + offset + bytes + kArrayReadMargin > kPhysicalSize) {
             return false;
         }
         budget -= bytes;
-        g_kept_checked += bytes;
-        hash = mix(hash, (static_cast<uint64_t>(state.stride) << 32) | state.address);
-        hash = mix(hash, render::hash_bytes(state.base + offset, bytes));
+        visit((static_cast<uint64_t>(state.stride) << 32) | state.address, state.base + offset, bytes);
     }
+    return true;
+}
+
+/// The state of all memory a list reads, given that of the list itself. The ranges have to be known.
+bool kept_written(const KeptList& list, uint32_t vertices, uint64_t& state) {
+    return visit_arrays(list, vertices, [&](uint64_t place, const uint8_t* data, size_t size) { state = mix(mix(state, place), written::state(data, size)); });
+}
+
+/// What a kept list depends on besides memory.
+uint64_t kept_registers(const KeptList& list, uint64_t hash) {
     for (uint32_t k = 0; k < 2; k++) {
         uint32_t controls = g_xf[0x100E + k] | g_xf[0x1010 + k];
         uint32_t sources = (g_colors.from_vertex[k][0] ? 1u : 0u) | (g_colors.from_vertex[k][1] ? 2u : 0u);
@@ -1705,7 +1731,51 @@ bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertice
     if (g_format.indices) {
         hash = mix(hash, (static_cast<uint64_t>(g_xf[0x1019]) << 32) | g_xf[0x1018]);
     }
-    content = hash;
+    return hash;
+}
+
+/// `whole` is the state of a display list that is drawn as one; without it the state is that of the draws.
+bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertices, uint64_t& content, const uint8_t* whole = nullptr, size_t whole_size = 0) {
+    const bool tracked = written::known() && list.unannounced < kUnannounced;
+    auto state_of_draws = [&] { return whole ? written::state(whole, whole_size) : written_spans(first, end); };
+    uint64_t spans_state = 0;
+    bool same = false;
+    if (tracked) {
+        spans_state = state_of_draws();
+        uint64_t state = spans_state;
+        same = list.compared && kept_written(list, vertices, state) && state == list.written;
+        if (same && !written::recheck(g_kept_frame, reinterpret_cast<uintptr_t>(g_run[first].data) >> 5)) {
+            content = kept_registers(list, list.memory);
+            return true;
+        }
+    }
+    uint64_t hash = hash_spans(first, end);
+    if (!list.scanned || list.spans != hash) {
+        scan_ranges(list, first, end);
+        list.spans = hash;
+        list.scanned = true;
+    }
+    uint64_t state = spans_state;
+    if (tracked && !kept_written(list, vertices, state)) {
+        return false;
+    }
+    if (!visit_arrays(list, vertices, [&](uint64_t place, const uint8_t* data, size_t size) {
+            g_kept_checked += size;
+            hash = mix(mix(hash, place), render::hash_bytes(data, size));
+        })) {
+        return false;
+    }
+    if (same && hash != list.memory) {
+        uint64_t now = state_of_draws();
+        if (kept_written(list, vertices, now) && now == list.written) {
+            written::missed("a model", kRamBase | static_cast<uint32_t>(g_run[first].data - g_memory));
+            list.unannounced++;
+        }
+    }
+    list.memory = hash;
+    list.written = state;
+    list.compared = tracked;
+    content = kept_registers(list, hash);
     return true;
 }
 
@@ -1715,13 +1785,130 @@ void forget_kept() {
     render::reset_kept();
 }
 
-void pack_run(uint32_t count, uint32_t helpers) {
+bool keeps_models() {
+    static const settings::LiveFlag keeps("video.keep_models", "WP_KEEP_MODELS");
+    return keeps() && !g_kept_refused;
+}
+
+bool verifies_kept() {
+    static const bool verify = std::getenv("WP_CHECK_KEPT") != nullptr;
+    return verify;
+}
+
+render::VertexRun describe_run(uint32_t vertices, uint32_t indices, uint32_t rows, uint32_t cull) {
+    render::VertexRun run;
+    run.stride = g_format.stride;
+    run.texture_inputs = g_format.inputs;
+    run.normal = g_format.normal;
+    run.matrix_indices = g_format.indices;
+    run.cull = cull;
+    run.vertices = vertices;
+    run.indices = indices;
+    run.rows = g_run_rows;
+    run.row_count = rows;
+    run.palette = g_format.indices ? g_xf : nullptr;
+    run.palette_serial = g_palette_serial;
+    return run;
+}
+
+uint32_t run_helpers() {
+    static const uint32_t helpers = start_helpers();
+    return helpers;
+}
+
+/// Draws the draws from `first` to `end` of g_run, whose places are known, with one call.
+bool pack_part(uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices, uint32_t rows, uint32_t cull, const uint8_t* whole = nullptr, size_t whole_size = 0) {
+    const bool keeping = keeps_models();
+    render::VertexRun run = describe_run(vertices, indices, rows, cull);
+    if (g_recording) {
+        uint64_t words[6] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_run[first].data)),
+                             end - first,
+                             vertices,
+                             indices,
+                             g_format.stride | (static_cast<uint64_t>(rows) << 16) | (static_cast<uint64_t>(cull) << 32),
+                             (static_cast<uint64_t>(g_bp[0x94]) << 32) | g_bp[0x88]};
+        run.key = render::hash_bytes(reinterpret_cast<const uint8_t*>(words), sizeof words) | 1;
+        run.shape = render::hash_bytes(reinterpret_cast<const uint8_t*>(words + 1), 4 * sizeof words[0]) | 1;
+        for (uint32_t reg = 0x101A; reg <= 0x1026; reg++) {
+            run.camera = (run.camera ^ g_xf[reg]) * 0x9E3779B1u;
+        }
+        run.matrix = g_xf[0x1018] & 0x3F;
+    }
+    KeptList* list = keeping ? find_kept(first, end, vertices, indices) : nullptr;
+    uint64_t content = 0;
+    if (list && !kept_content(*list, first, end, vertices, content, whole, whole_size)) {
+        list->wake = g_kept_frame + kKeptSleepFrames;
+        list = nullptr;
+    }
+    const bool verify = verifies_kept();
+    const bool held = list && list->stored && list->content == content;
+    if (held && !verify && render::draw_kept(run, list->kept)) {
+        g_kept_drawn++;
+        list->drawn = g_kept_frame;
+        return true;
+    }
+    if (!render::begin_run(run, &g_run_vertices, &g_run_indices)) {
+        return false;
+    }
+    uint32_t jobs = end - first;
+    if (jobs >= kParallelRun && run_helpers() != 0) {
+        g_pool_packs = true;
+        g_pool_first = first;
+        build_run(jobs);
+        g_pool_packs = false;
+    } else {
+        for (uint32_t i = first; i < end; i++) {
+            pack_draw(i);
+        }
+    }
+    const size_t vertex_bytes = static_cast<size_t>(vertices) * g_format.stride;
+    const size_t index_bytes = static_cast<size_t>(indices) * sizeof(uint16_t);
+    if (held && !verify) {
+        list->stored = false;
+    } else if (held) {
+        g_kept_verified++;
+        if (list->copy.size() != vertex_bytes + index_bytes || std::memcmp(list->copy.data(), g_run_vertices, vertex_bytes) != 0 ||
+            std::memcmp(list->copy.data() + vertex_bytes, g_run_indices, index_bytes) != 0) {
+            g_kept_different++;
+        }
+    } else if (list) {
+        g_kept_decoded++;
+        uint64_t after = 0;
+        if (list->drawn != g_kept_frame && list->seen && list->content == content && kept_content(*list, first, end, vertices, after, whole, whole_size) && after == content) {
+            list->changes = 0;
+            list->stored = render::keep_run(run, g_run_vertices, g_run_indices, list->kept, list->placed);
+            list->placed = list->stored;
+            if (list->stored) {
+                g_kept_stored++;
+                g_kept_held++;
+                if (verify) {
+                    list->copy.assign(g_run_vertices, g_run_vertices + vertex_bytes);
+                    list->copy.insert(list->copy.end(), reinterpret_cast<const uint8_t*>(g_run_indices), reinterpret_cast<const uint8_t*>(g_run_indices) + index_bytes);
+                }
+            } else {
+                g_kept_refused = g_kept_held == 0;
+            }
+            if (!list->stored || g_kept.size() > kKeptLimit) {
+                forget_kept();
+            }
+        } else {
+            if (list->seen && ++list->changes >= kKeptChanges) {
+                list->changes = kKeptChanges - 1;
+                list->wake = g_kept_frame + kKeptSleepFrames;
+            }
+            list->content = content;
+            list->seen = true;
+            list->stored = false;
+        }
+    }
+    return true;
+}
+
+void pack_run(uint32_t count) {
     uint32_t cull = (g_bp[0x00] >> 14) & 3;
     if (cull == 3) {
         return;
     }
-    static const settings::LiveFlag keeps("video.keep_models", "WP_KEEP_MODELS");
-    const bool keeping = keeps() && !g_kept_refused;
     uint32_t rows = begin_packed_run();
     uint32_t first = 0;
     while (first < count) {
@@ -1734,101 +1921,8 @@ void pack_run(uint32_t count, uint32_t helpers) {
             indices += index_count(g_run[end]);
             end++;
         }
-        if (indices != 0) {
-            render::VertexRun run;
-            run.stride = g_format.stride;
-            run.texture_inputs = g_format.inputs;
-            run.normal = g_format.normal;
-            run.matrix_indices = g_format.indices;
-            run.cull = cull;
-            run.vertices = vertices;
-            run.indices = indices;
-            run.rows = g_run_rows;
-            run.row_count = rows;
-            run.palette = g_format.indices ? g_xf : nullptr;
-            run.palette_serial = g_palette_serial;
-            if (g_recording) {
-                uint64_t words[6] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(g_run[first].data)),
-                                     end - first,
-                                     vertices,
-                                     indices,
-                                     g_format.stride | (static_cast<uint64_t>(rows) << 16) | (static_cast<uint64_t>(cull) << 32),
-                                     (static_cast<uint64_t>(g_bp[0x94]) << 32) | g_bp[0x88]};
-                run.key = render::hash_bytes(reinterpret_cast<const uint8_t*>(words), sizeof words) | 1;
-                run.shape = render::hash_bytes(reinterpret_cast<const uint8_t*>(words + 1), 4 * sizeof words[0]) | 1;
-                for (uint32_t reg = 0x101A; reg <= 0x1026; reg++) {
-                    run.camera = (run.camera ^ g_xf[reg]) * 0x9E3779B1u;
-                }
-                run.matrix = g_xf[0x1018] & 0x3F;
-            }
-            KeptList* list = keeping ? find_kept(first, end, vertices, indices) : nullptr;
-            uint64_t content = 0;
-            if (list && !kept_content(*list, first, end, vertices, content)) {
-                list->wake = g_kept_frame + kKeptSleepFrames;
-                list = nullptr;
-            }
-            static const bool verify = std::getenv("WP_CHECK_KEPT") != nullptr;
-            const bool held = list && list->stored && list->content == content;
-            if (held && !verify && render::draw_kept(run, list->kept)) {
-                g_kept_drawn++;
-                list->drawn = g_kept_frame;
-                first = end;
-                continue;
-            }
-            if (!render::begin_run(run, &g_run_vertices, &g_run_indices)) {
-                return;
-            }
-            uint32_t jobs = end - first;
-            if (jobs >= kParallelRun && helpers != 0) {
-                g_pool_packs = true;
-                g_pool_first = first;
-                build_run(jobs);
-                g_pool_packs = false;
-            } else {
-                for (uint32_t i = first; i < end; i++) {
-                    pack_draw(i);
-                }
-            }
-            const size_t vertex_bytes = static_cast<size_t>(vertices) * g_format.stride;
-            const size_t index_bytes = static_cast<size_t>(indices) * sizeof(uint16_t);
-            if (held && !verify) {
-                list->stored = false;
-            } else if (held) {
-                g_kept_verified++;
-                if (list->copy.size() != vertex_bytes + index_bytes || std::memcmp(list->copy.data(), g_run_vertices, vertex_bytes) != 0 ||
-                    std::memcmp(list->copy.data() + vertex_bytes, g_run_indices, index_bytes) != 0) {
-                    g_kept_different++;
-                }
-            } else if (list) {
-                g_kept_decoded++;
-                uint64_t after = 0;
-                if (list->drawn != g_kept_frame && list->seen && list->content == content && kept_content(*list, first, end, vertices, after) && after == content) {
-                    list->changes = 0;
-                    list->stored = render::keep_run(run, g_run_vertices, g_run_indices, list->kept, list->placed);
-                    list->placed = list->stored;
-                    if (list->stored) {
-                        g_kept_stored++;
-                        g_kept_held++;
-                        if (verify) {
-                            list->copy.assign(g_run_vertices, g_run_vertices + vertex_bytes);
-                            list->copy.insert(list->copy.end(), reinterpret_cast<const uint8_t*>(g_run_indices), reinterpret_cast<const uint8_t*>(g_run_indices) + index_bytes);
-                        }
-                    } else {
-                        g_kept_refused = g_kept_held == 0;
-                    }
-                    if (!list->stored || g_kept.size() > kKeptLimit) {
-                        forget_kept();
-                    }
-                } else {
-                    if (list->seen && ++list->changes >= kKeptChanges) {
-                        list->changes = kKeptChanges - 1;
-                        list->wake = g_kept_frame + kKeptSleepFrames;
-                    }
-                    list->content = content;
-                    list->seen = true;
-                    list->stored = false;
-                }
-            }
+        if (indices != 0 && !pack_part(first, end, vertices, indices, rows, cull)) {
+            return;
         }
         first = end;
     }
@@ -2003,13 +2097,9 @@ void fit_canvas(uint32_t count) {
     }
 }
 
-void flush_run() {
-    uint32_t count = static_cast<uint32_t>(g_run.size());
-    if (count == 0) {
-        return;
-    }
-    static const uint32_t helpers = start_helpers();
-    static const bool check = std::getenv("WP_CHECK_DRAWS") != nullptr;
+/// Everything a run needs from the registers. `count` is the number of its draws, and they lie in g_run if the picture is
+/// wider than the game's.
+void begin_run_state(uint32_t count) {
     render::finish_frame();
     count_indirect(count);
     begin_vertex_arrays();
@@ -2024,8 +2114,14 @@ void flush_run() {
     fit_canvas(count);
     begin_colors();
     g_recording = render::interpolating();
+}
+
+void draw_run(uint32_t count) {
+    const uint32_t helpers = run_helpers();
+    static const bool check = std::getenv("WP_CHECK_DRAWS") != nullptr;
+    begin_run_state(count);
     if (!g_log_draws && !g_capture && run_of_triangles() && (!g_recording || run_in_lists()) && render::transforms_vertices()) {
-        pack_run(count, helpers);
+        pack_run(count);
     } else if (count >= kParallelRun && helpers != 0 && !g_log_draws && !g_capture) {
         build_run(count);
         for (uint32_t i = 0; i < count; i++) {
@@ -2041,6 +2137,148 @@ void flush_run() {
         }
     }
     g_run.clear();
+}
+
+inline void flush_run() {
+    if (!g_run.empty()) {
+        draw_run(static_cast<uint32_t>(g_run.size()));
+    }
+}
+
+/// A display list that does nothing but draw triangles in one vertex format, the way the game stores what does not move.
+/// Such a list has hundreds of short strips. As long as nobody writes to it, it is known what they add up to.
+struct ListShape {
+    uint64_t place = 0;   // Address and length.
+    uint64_t written = 0; // State of its memory when it was read.
+    uint64_t wake = 0;    // It changes all the time: not looked at before this picture.
+    uint32_t formats[5] = {};
+    uint32_t changes = 0;
+    uint32_t draws = 0;
+    uint32_t vertices = 0;
+    uint32_t indices = 0;
+    const uint8_t* first = nullptr;
+    const uint8_t* last = nullptr;
+    uint8_t format = 0;
+    bool plain = false;
+};
+
+constexpr uint32_t kShapes = 4096;
+constexpr uint32_t kShapeChanges = 4;
+ListShape g_shapes[kShapes];
+
+void current_formats(uint32_t format, uint32_t (&formats)[5]) {
+    formats[0] = g_vat[0][format];
+    formats[1] = g_vat[1][format];
+    formats[2] = g_vat[2][format];
+    formats[3] = g_vcd_low;
+    formats[4] = g_vcd_high;
+}
+
+/// Counts what a list draws, and puts its draws into g_run if asked to. False if there is anything else in the list.
+bool read_shape(ListShape& shape, const uint8_t* data, uint32_t length, bool collect) {
+    shape.draws = 0;
+    shape.vertices = 0;
+    shape.indices = 0;
+    const Layout* layout = nullptr;
+    uint32_t at = 0;
+    while (at < length) {
+        const uint8_t command = data[at];
+        if (command == kCommandNop) {
+            at++;
+            continue;
+        }
+        if (!(command & kCommandDrawMask) || ((command >> 3) & 7) >= 5 || at + 3 > length || (layout && (command & 7) != shape.format)) {
+            return false;
+        }
+        if (!layout) {
+            shape.format = command & 7;
+            layout = &make_layout(shape.format);
+            shape.first = data + at + 3;
+        }
+        const DrawJob job{data + at + 3, layout, be16(data + at + 1), command, true};
+        const size_t size = 3 + static_cast<size_t>(job.count) * layout->size;
+        if (at + size > length || shape.draws == kShapeLimit || shape.vertices + job.count > 0xFFFF) {
+            return false;
+        }
+        if (collect) {
+            g_places[shape.draws] = {shape.vertices, shape.indices};
+            g_run.push_back(job);
+        }
+        shape.last = job.data;
+        shape.draws++;
+        shape.vertices += job.count;
+        shape.indices += index_count(job);
+        at += static_cast<uint32_t>(size);
+    }
+    return shape.draws != 0 && shape.indices != 0;
+}
+
+/// Draws a list as one if it is of that kind. False if it has to be gone through command by command.
+bool draw_shape(uint32_t address, uint32_t length) {
+    static const bool wanted = std::getenv("WP_READ_LISTS") == nullptr;
+    if (!wanted || !written::known() || length == 0 || !g_render_enabled || g_drawing_skipped.load(std::memory_order_relaxed) || g_log_draws || g_capture) {
+        return false;
+    }
+    const uint8_t* data = host(address);
+    ListShape& shape = g_shapes[((address >> 5) ^ (address >> 17)) % kShapes];
+    const uint64_t place = (static_cast<uint64_t>(address) << 32) | length;
+    if (shape.place != place) {
+        shape = {};
+        shape.place = place;
+        shape.written = ~0ull;
+    }
+    if (g_kept_frame < shape.wake) {
+        return false;
+    }
+    const uint64_t state = written::state(data, length);
+    uint32_t formats[5];
+    current_formats(shape.format, formats);
+    if (shape.written != state || (shape.plain && std::memcmp(shape.formats, formats, sizeof formats) != 0)) {
+        if (shape.written != ~0ull && ++shape.changes >= kShapeChanges) {
+            shape.changes = 0;
+            shape.wake = g_kept_frame + kKeptSleepFrames;
+        }
+        shape.written = state;
+        shape.plain = read_shape(shape, data, length, false);
+        current_formats(shape.format, shape.formats);
+    }
+    if (!shape.plain) {
+        return false;
+    }
+    const render::Canvas canvas = render::canvas();
+    if (canvas.margin_x != 0 || canvas.margin_y != 0 || render::interpolating() || !render::transforms_vertices()) {
+        return false;
+    }
+    flush_run();
+    const uint32_t cull = (g_bp[0x00] >> 14) & 3;
+    if (cull != 3) {
+        begin_run_state(shape.draws);
+        const uint32_t rows = begin_packed_run();
+        KeptList* list = keeps_models() && !verifies_kept() ? kept_for(shape.first, shape.last, shape.draws, shape.vertices, shape.indices) : nullptr;
+        uint64_t now = state;
+        if (list && list->stored && list->compared && list->unannounced < kUnannounced && kept_written(*list, shape.vertices, now) && now == list->written &&
+            !written::recheck(g_kept_frame, reinterpret_cast<uintptr_t>(shape.first) >> 5) && kept_registers(*list, list->memory) == list->content &&
+            render::draw_kept(describe_run(shape.vertices, shape.indices, rows, cull), list->kept)) {
+            g_kept_drawn++;
+            list->drawn = g_kept_frame;
+        } else {
+            const ListShape before = shape;
+            const bool same = read_shape(shape, data, length, true) && shape.draws == before.draws && shape.vertices == before.vertices && shape.indices == before.indices;
+            if (!same) {
+                g_run.clear();
+                shape.place = 0;
+                if (written::state(data, length) == state) {
+                    written::missed("a display list", address);
+                }
+                return false;
+            }
+            pack_part(0, shape.draws, shape.vertices, shape.indices, rows, cull, data, length);
+            g_run.clear();
+        }
+    }
+    g_stats.draws += shape.draws;
+    g_stats.vertices += shape.vertices;
+    return true;
 }
 
 void draw_primitive(uint8_t command, const uint8_t* data, uint32_t count, const Layout& layout) {
@@ -2300,8 +2538,13 @@ void execute_copy(uint32_t value) {
 }
 
 std::atomic<bool> g_finish_pending{false};
-std::atomic<bool> g_token_pending{false};
+constexpr uint32_t kTokenRaised = 0x10000;
+std::atomic<uint32_t> g_token_pending{0}; // The token with kTokenRaised, in one value: the next one can arrive at any moment.
 std::atomic<uint32_t> g_token{0};
+// The game's handlers confirm an interrupt at their end. What the graphics chip has raised meanwhile is another one and has to
+// stay: PokéPark 2 keeps a list of two tokens on the way and writes past its end when one of them never arrives.
+bool g_finish_taken = false;
+bool g_token_taken = false;
 std::atomic<uint32_t> g_token_sent{0};
 std::atomic<uint32_t> g_token_done{0};
 std::mutex g_interrupt_lock;
@@ -2322,11 +2565,15 @@ void raise_interrupt() {
 
 uint64_t g_register_serial = 0;
 
+/// Registers that do something when they are written, whatever they held.
+constexpr bool acts(uint32_t reg) {
+    return reg == kBpDrawDone || reg == kBpToken || reg == kBpTokenInterrupt || reg == kBpCopyExecute || reg == kBpInvalidateTexture || reg == kBpLoadTlut;
+}
+
 void load_bp(uint32_t word) {
-    flush_run();
-    g_register_serial++;
     uint32_t reg = word >> 24;
     uint32_t value = word & 0xFFFFFF;
+    flush_run();
     g_stats.bp_writes++;
     note_register(0, reg, value);
     if (reg == kBpMask) {
@@ -2335,11 +2582,17 @@ void load_bp(uint32_t word) {
     }
     uint32_t mask = g_bp_mask;
     g_bp_mask = 0xFFFFFF;
-    if (reg >= 0xE0 && reg <= 0xE7 && (value & (1u << 23))) {
-        g_konst[reg - 0xE0] = (g_konst[reg - 0xE0] & ~mask) | (value & mask);
+    const bool konst = reg >= 0xE0 && reg <= 0xE7 && (value & (1u << 23));
+    uint32_t& held = konst ? g_konst[reg - 0xE0] : g_bp[reg];
+    const uint32_t next = (held & ~mask) | (value & mask);
+    if (held == next && !acts(reg)) {
+        return; // Nine of ten: the game sends all of a material again for every model.
+    }
+    g_register_serial++;
+    held = next;
+    if (konst) {
         return;
     }
-    g_bp[reg] = (g_bp[reg] & ~mask) | (value & mask);
     if (reg == kBpDrawDone && (value & 2)) {
         render::finish_copies();
         g_finish_pending = true;
@@ -2349,7 +2602,7 @@ void load_bp(uint32_t word) {
         render::finish_copies();
         g_token = value & 0xFFFF;
         if (reg == kBpTokenInterrupt) {
-            g_token_pending = true;
+            g_token_pending = kTokenRaised | (value & 0xFFFF);
             g_token_done = value & 0xFFFF;
             raise_interrupt();
         }
@@ -2385,11 +2638,18 @@ void load_cp(uint8_t reg, uint32_t value) {
     }
 }
 
+constexpr uint32_t kXfRegisters = 0x1000;
+
 void write_xf(uint32_t address, uint32_t value) {
     if (address < kXfSize) {
         flush_run();
-        if (address >= 0x1000) {
+        if (address >= kXfRegisters) {
             note_register(2, address, value);
+        }
+        if (g_xf[address] == value) {
+            return;
+        }
+        if (address >= kXfRegisters) {
             g_register_serial++;
         } else if (address < render::kPaletteRows * 4 || (address >= render::kNormalWords && address < render::kNormalWords + render::kNormalRows * 4)) {
             g_palette_serial++;
@@ -2398,15 +2658,33 @@ void write_xf(uint32_t address, uint32_t value) {
     }
 }
 
+/// Up to 16 words, nearly always a matrix.
+void write_xf_words(uint32_t address, const uint8_t* data, uint32_t count) {
+    constexpr uint32_t kMost = 16;
+    if (count > kMost || address + count > kXfRegisters) {
+        for (uint32_t i = 0; i < count; i++) {
+            write_xf(address + i, be32(data + 4 * i));
+        }
+        return;
+    }
+    flush_run();
+    uint32_t words[kMost];
+    std::memcpy(words, data, count * sizeof words[0]);
+    for (uint32_t i = 0; i < count; i++) {
+        words[i] = __builtin_bswap32(words[i]);
+    }
+    if (std::memcmp(&g_xf[address], words, count * sizeof words[0]) == 0) {
+        return;
+    }
+    if (address < render::kPaletteRows * 4 || (address + count > render::kNormalWords && address < render::kNormalWords + render::kNormalRows * 4)) {
+        g_palette_serial++;
+    }
+    std::memcpy(&g_xf[address], words, count * sizeof words[0]);
+}
+
 void indexed_xf_load(uint8_t command, uint32_t word) {
     uint32_t array = 12 + ((command >> 3) & 3);
-    uint32_t index = word >> 16;
-    uint32_t count = ((word >> 12) & 15) + 1;
-    uint32_t address = word & 0xFFF;
-    const uint8_t* source = array_element_live(array, index);
-    for (uint32_t i = 0; i < count; i++) {
-        write_xf(address + i, be32(source + 4 * i));
-    }
+    write_xf_words(word & 0xFFF, array_element_live(array, word >> 16), ((word >> 12) & 15) + 1);
 }
 
 size_t parse(const uint8_t* data, size_t size, bool list);
@@ -2432,9 +2710,7 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
         if (size < 5 + 4 * static_cast<size_t>(count)) {
             return 0;
         }
-        for (uint32_t i = 0; i < count; i++) {
-            write_xf((header & 0xFFFF) + i, be32(data + 5 + 4 * i));
-        }
+        write_xf_words(header & 0xFFFF, data + 5, count);
         g_stats.xf_words += count;
         return 5 + 4 * static_cast<size_t>(count);
     }
@@ -2458,7 +2734,7 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
             g_stats.unknown++;
             return 9;
         }
-        if (!list) {
+        if (!list && !draw_shape(address, length)) {
             g_in_list = true;
             parse(host(address), length, true);
             g_in_list = false;
@@ -2644,7 +2920,15 @@ void flush_stage() {
     g_staged = 0;
 }
 
+// The display list the game is putting together in memory, until it sends commands somewhere else.
+uint32_t g_list_from = 0;
+uint32_t g_list_to = 0;
+
 PipeTarget::Mode find_target(uint32_t pi_raw, uint32_t cp_raw, uint16_t control_raw) {
+    if (g_list_to > g_list_from) {
+        written::mark(g_list_from, g_list_to - g_list_from);
+    }
+    g_list_from = g_list_to = 0;
     g_target = {pi_raw, cp_raw, control_raw, PipeTarget::kDirect};
     uint32_t pi_base = register32(kPiFifoBase) & kFifoPhysicalMask;
     uint32_t cp_base = cp_register(kCpFifoBaseLow) & kFifoPhysicalMask;
@@ -2679,6 +2963,8 @@ inline void push_value(T value) {
         uint32_t pointer = load_register(memory, kPiFifoWritePointer);
         uint32_t address = pointer & kFifoPhysicalMask;
         std::memcpy(g_memory + address, &swapped, sizeof swapped);
+        g_list_from = g_list_to == 0 ? address : std::min(g_list_from, address);
+        g_list_to = std::max(g_list_to, address + static_cast<uint32_t>(sizeof swapped));
         store_register(g_memory, kPiFifoWritePointer, (pointer & ~kFifoPhysicalMask) | (address + static_cast<uint32_t>(sizeof swapped)));
         return;
     }
@@ -2741,6 +3027,8 @@ void push_bytes(const uint8_t* data, size_t count) {
         uint32_t pointer = register32(kPiFifoWritePointer);
         uint32_t address = pointer & kFifoPhysicalMask;
         std::memcpy(g_memory + address, data, count);
+        g_list_from = g_list_to == 0 ? address : std::min(g_list_from, address);
+        g_list_to = std::max(g_list_to, address + static_cast<uint32_t>(count));
         store32(kPiFifoWritePointer, (pointer & ~kFifoPhysicalMask) | (address + static_cast<uint32_t>(count)));
         return;
     }
@@ -2788,13 +3076,22 @@ bool take_finish_interrupt() {
     if (!(register16(kPeControl) & kPeFinishEnable)) {
         return false;
     }
-    return g_finish_pending.exchange(false);
+    if (!g_finish_pending.exchange(false)) {
+        return false;
+    }
+    g_finish_taken = true;
+    return true;
 }
 
 bool take_token_interrupt() {
-    bool pending = (register16(kPeControl) & kPeTokenEnable) && g_token_pending.exchange(false);
-    store16(kPeToken, static_cast<uint16_t>(g_token.load()));
-    return pending;
+    const uint32_t raised = register16(kPeControl) & kPeTokenEnable ? g_token_pending.exchange(0) : 0;
+    store16(kPeToken, static_cast<uint16_t>(raised ? raised : g_token.load()));
+    g_token_taken = g_token_taken || raised != 0;
+    return raised != 0;
+}
+
+bool interrupt_waiting() {
+    return g_token_pending.load(std::memory_order_relaxed) != 0 || g_finish_pending.load(std::memory_order_relaxed);
 }
 
 bool frame_owed() {
@@ -2827,10 +3124,10 @@ bool take_frame_held() {
 
 void write_pixel_engine_control(uint16_t value) {
     store16(kPeControl, value & (kPeTokenEnable | kPeFinishEnable));
-    if (value & kPeTokenClear) {
-        g_token_pending = false;
+    if ((value & kPeTokenClear) && !std::exchange(g_token_taken, false)) {
+        g_token_pending = 0;
     }
-    if (value & kPeFinishClear) {
+    if ((value & kPeFinishClear) && !std::exchange(g_finish_taken, false)) {
         g_finish_pending = false;
     }
 }

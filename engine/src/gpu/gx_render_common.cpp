@@ -8,6 +8,7 @@
 #include <string>
 
 #include "wp/memory.h"
+#include "wp/written.h"
 #include "wp/settings.h"
 
 namespace wp::gx::render {
@@ -283,8 +284,7 @@ std::vector<uint8_t> cmpr_to_bc1(const uint8_t* data, uint32_t width, uint32_t h
     return blocks;
 }
 
-std::string variant_key(const Constants& constants, bool early_depth) {
-    uint32_t words[kVariantHeader + kMaxStages * 5] = {};
+uint32_t variant_words(const Constants& constants, bool early_depth, uint32_t (&words)[kVariantHeader + kMaxStages * 5]) {
     uint32_t count = std::min(constants.header[0], kMaxStages);
     words[0] = count;
     words[1] = early_depth ? 1 : 0;
@@ -294,7 +294,13 @@ std::string variant_key(const Constants& constants, bool early_depth) {
         std::memcpy(words + kVariantHeader + i * 5, constants.stage[i], sizeof constants.stage[i]);
         words[kVariantHeader + i * 5 + 4] = constants.tevind[i][0];
     }
-    return std::string(reinterpret_cast<const char*>(words), (kVariantHeader + count * 5) * sizeof(uint32_t));
+    return kVariantHeader + count * 5;
+}
+
+std::string variant_key(const Constants& constants, bool early_depth) {
+    uint32_t words[kVariantHeader + kMaxStages * 5];
+    const uint32_t count = variant_words(constants, early_depth, words);
+    return std::string(reinterpret_cast<const char*>(words), count * sizeof(uint32_t));
 }
 
 uint64_t hash_bytes(const uint8_t* data, size_t size) {
@@ -622,12 +628,39 @@ TextureRequest describe_texture(uint32_t map) {
     return request;
 }
 
-uint64_t texture_hash(const TextureRequest& request) {
-    uint64_t hash = hash_bytes(request.source, request.total);
+namespace {
+
+uint64_t with_palette(const TextureRequest& request, uint64_t hash) {
     if (request.tlut) {
         hash = (hash ^ hash_bytes(request.tlut, request.entries * 2)) * 1099511628211ull ^ request.tlut_format;
     }
     return hash;
+}
+
+}
+
+uint64_t texture_hash(const TextureRequest& request) {
+    return with_palette(request, hash_bytes(request.source, request.total));
+}
+
+uint64_t texture_hash(const TextureRequest& request, TextureMemory& memory, uint64_t frame, bool& read) {
+    constexpr uint32_t kUnannounced = 2;
+    const bool tracked = written::known() && memory.unannounced < kUnannounced;
+    const uint64_t state = tracked ? written::state(request.source, request.total) : 0;
+    const bool same = tracked && memory.compared && memory.written == state;
+    read = !same || (memory.rechecked != frame && written::recheck(frame, request.address >> 5));
+    if (read) {
+        const uint64_t hash = hash_bytes(request.source, request.total);
+        if (same && hash != memory.hash && written::state(request.source, request.total) == state) {
+            written::missed("a texture", request.address);
+            memory.unannounced++;
+        }
+        memory.hash = hash;
+        memory.written = state;
+        memory.rechecked = frame;
+        memory.compared = tracked;
+    }
+    return with_palette(request, memory.hash);
 }
 
 std::vector<std::vector<uint32_t>> decode_levels(const TextureRequest& request) {

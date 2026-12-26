@@ -15,3 +15,9 @@ address,name
 0x802a86d0,send_light
 0x802c0ae0,unpack_piece
 0x80015de0,load_archive_step
+0x8028e920,cache_range
+0x8028e950,cache_range_and_wait
+0x8028e980,cache_range_and_wait
+0x8028e9b0,cache_range
+0x8028e9e0,cache_range
+0x8002d840,add_draw_mark

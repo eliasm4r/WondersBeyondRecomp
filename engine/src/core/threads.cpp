@@ -565,6 +565,11 @@ void print_guest_threads() {
             std::fprintf(stderr, " %08x", address);
         }
         std::fputc(10, stderr);
+        std::fputs("registers:", stderr);
+        for (uint32_t value : g_cpu->r) {
+            std::fprintf(stderr, " %08x", value);
+        }
+        std::fprintf(stderr, " ctr=%08x msr=%08x\n", g_cpu->ctr, g_cpu->msr);
     }
 }
 
