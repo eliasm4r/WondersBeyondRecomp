@@ -5,6 +5,8 @@
 #include <iterator>
 #include <map>
 
+#include "wp/canvas.h"
+
 namespace wp::game {
 
 namespace {
@@ -79,6 +81,11 @@ constexpr KnownPicture kKnownPictures[] = {
     {0x71a46816, {ControlScene::Badge, 1.00f, 0.00f, false}},
     {0x87ce1587, {ControlScene::Badge, 2.00f, 0.00f, false}},
     {0x3ddd7213, {ControlScene::Badge, 3.00f, 0.00f, false}},
+    {0xe9091095, {ControlScene::AddLabel, 0.00f, 0.00f, false}},
+    {0xf196334c, {ControlScene::AddLabel, 1.00f, 0.00f, false}},
+    {0x5e7454bc, {ControlScene::AddLabel, 2.00f, 0.00f, false}},
+    {0x4dfb6915, {ControlScene::AddLabel, 3.00f, 0.00f, false}},
+    {0x18491352, {ControlScene::AddLabel, 4.00f, 0.00f, false}},
 };
 
 constexpr int kControlSize = 150;
@@ -92,6 +99,8 @@ constexpr int kCardButton = 22;
 constexpr int kOverlaySize = 30;
 constexpr int kBadgeWidth = 23;
 constexpr int kBadgeHeight = 58;
+constexpr int kLabelWidth = 290;
+constexpr int kLabelHeight = 28;
 
 constexpr size_t ci8_bytes(int width, int height) {
     return static_cast<size_t>((width + 7) / 8) * ((height + 3) / 4) * 32;
@@ -102,7 +111,8 @@ constexpr ControlKind kControlKinds[] = {{kControlCmpr, kControlSize, kControlSi
                                          {kControlCi8, kFieldWidth, kFieldHeight, ci8_bytes(kFieldWidth, kFieldHeight)},
                                          {kControlCi8, kCardWidth, kCardHeight, ci8_bytes(kCardWidth, kCardHeight)},
                                          {kControlCi8, kOverlaySize, kOverlaySize, ci8_bytes(kOverlaySize, kOverlaySize)},
-                                         {kControlCi8, kBadgeWidth, kBadgeHeight, ci8_bytes(kBadgeWidth, kBadgeHeight)}};
+                                         {kControlCi8, kBadgeWidth, kBadgeHeight, ci8_bytes(kBadgeWidth, kBadgeHeight)},
+                                         {kControlCi8, kLabelWidth, kLabelHeight, ci8_bytes(kLabelWidth, kLabelHeight)}};
 
 constexpr uint32_t kPaper = 0xffffffffu;
 constexpr uint32_t kInk = 0xff4a5462u;
@@ -321,6 +331,38 @@ ControlImage draw_badge_card(int player) {
     return image;
 }
 
+ControlImage draw_add_label(int language) {
+    static constexpr const char* kLabels[] = {"Add Controllers", "Ajout de manettes", "Weitere Controller", "Aggiungi controller", "A\u00f1adir mandos"};
+    constexpr int kLetters = 24;
+    constexpr int kLeft = 3;
+    constexpr int kReach = 3;
+    constexpr float kOutline = 2.5f;
+    constexpr float kLevels = 7.0f;
+    ControlImage image = empty_image(kLabelWidth, kLabelHeight, 0);
+    if (!canvas::font_ok(canvas::FontId::Heavy)) {
+        return image;
+    }
+    canvas::Canvas letters{kLabelWidth, kLabelHeight, image.pixels};
+    letters.text(canvas::make_face(canvas::FontId::Heavy, kLetters), 0xffffff, kLabels[language], kLeft, 0, kLabelWidth, kLabelHeight, canvas::Align::Left, false);
+    auto ink = [&](int x, int y) {
+        return x < 0 || y < 0 || x >= kLabelWidth || y >= kLabelHeight ? 0.0f : static_cast<float>(letters.pixels[static_cast<size_t>(y) * kLabelWidth + x] >> 24) / 255.0f;
+    };
+    for (int y = 0; y < kLabelHeight; y++) {
+        for (int x = 0; x < kLabelWidth; x++) {
+            float near = 0.0f;
+            for (int dy = -kReach; dy <= kReach; dy++) {
+                for (int dx = -kReach; dx <= kReach; dx++) {
+                    near = std::max(near, ink(x + dx, y + dy) * std::clamp(kOutline + 0.5f - std::hypot(static_cast<float>(dx), static_cast<float>(dy)), 0.0f, 1.0f));
+                }
+            }
+            const uint32_t alpha = static_cast<uint32_t>(std::lround(std::lround(near * kLevels) * 255.0f / kLevels));
+            const uint32_t white = static_cast<uint32_t>(std::lround(std::lround(ink(x, y) * kLevels) * 255.0f / kLevels));
+            image.pixels[static_cast<size_t>(y) * kLabelWidth + x] = alpha == 0 ? 0 : alpha << 24 | white << 16 | white << 8 | white;
+        }
+    }
+    return image;
+}
+
 uint16_t rgb565(uint32_t color) {
     return static_cast<uint16_t>((color >> 19 & 31) << 11 | (color >> 10 & 63) << 5 | (color >> 3 & 31));
 }
@@ -472,6 +514,8 @@ ControlImage draw_control_picture(const ControlStep& step, const ControlPrompts&
         return draw_lit_button(prompts.two);
     case ControlScene::Badge:
         return draw_badge_card(static_cast<int>(step.x));
+    case ControlScene::AddLabel:
+        return draw_add_label(static_cast<int>(step.x));
     }
     return image;
 }

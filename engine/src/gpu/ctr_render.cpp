@@ -74,11 +74,13 @@ constexpr uint32_t kPictureAlong = 512;
 constexpr uint32_t kBlur = 8;
 constexpr uint32_t kPictureIdleFrames = 2;
 constexpr float kFadeDepth = -29999.0f;
+constexpr uint32_t kWritesColor = 8;
 uint32_t g_view = kTopView;
 C3D_Tex g_pictures[2]{};
 std::atomic<int> g_picture{-1};
 std::atomic<uint32_t> g_picture_frame{0};
 uint8_t g_fade[4] = {};
+bool g_top_painted = false;
 C3D_Tex g_frozen{};
 C3D_Tex g_blurred{};
 bool g_have_frozen = false;
@@ -1867,6 +1869,11 @@ void draw_movie() {
 }
 
 void fade_bottom() {
+    if (!g_top_painted) {
+        std::memset(g_fade, 0, 3);
+        g_fade[3] = 255;
+    }
+    g_top_painted = false;
     if (g_fade[3] == 0) {
         return;
     }
@@ -1911,8 +1918,10 @@ void draw_pictures() {
     const bool menu = (g_views_before & 1u << kMenuView) != 0;
     if (menu && newest_movie()) {
         draw_movie();
+        g_top_painted = true;
     } else if (menu && g_have_frozen) {
         draw_picture(g_frozen, g_target, 400.0f);
+        g_top_painted = true;
     }
 }
 
@@ -1920,6 +1929,7 @@ void count_draw(uint32_t vertices) {
     g_batches++;
     g_vertex_count += vertices;
     std::memset(g_fade, 0, sizeof g_fade);
+    g_top_painted |= !kViews[g_view].bottom && (bp_registers()[0x41] & kWritesColor) != 0;
 }
 
 bool begin_frame() {
@@ -2303,15 +2313,16 @@ void submit_raw(const RawDraw& draw, const uint16_t* indices, uint32_t n) {
 
 bool is_fade(const RawDraw& draw) {
     constexpr uint32_t kPaintedColor = 0x08FFFA;
-    constexpr uint32_t kWritesColor = 8;
     const uint32_t* bp = bp_registers();
     return draw.count == 4 && g_view == kTopView && bp[0xC0] == kPaintedColor && (bp[0x41] & kWritesColor) != 0 && g_raw[g_raw_used].position[2] == kFadeDepth;
 }
 
 void raw_end(const RawDraw& draw) {
-    count_draw(draw.count);
     if (is_fade(draw)) {
+        g_batches++;
         std::memcpy(g_fade, g_raw[g_raw_used].color, sizeof g_fade);
+    } else {
+        count_draw(draw.count);
     }
     if (draw.cull == 3) {
         return;

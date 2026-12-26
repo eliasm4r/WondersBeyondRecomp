@@ -708,11 +708,12 @@ void test_control_pictures() {
     CHECK(blocks.size() == 152 * 152 / 2);
     CHECK(blocks[0] == 0xff && blocks[1] == 0xff && blocks[2] == 0 && blocks[3] == 0 && blocks[4] == 0x40 && blocks[5] == 0);
 
-    for (const ControlScene scene : {ControlScene::Field, ControlScene::Card, ControlScene::CardOne, ControlScene::CardTwo, ControlScene::Badge}) {
+    for (const ControlScene scene : {ControlScene::Field, ControlScene::Card, ControlScene::CardOne, ControlScene::CardTwo, ControlScene::Badge, ControlScene::AddLabel}) {
         const wp::game::ControlImage small = wp::game::draw_control_picture({scene, 0, 0, true}, prompts, -1);
         const wp::game::ControlKind* kind = wp::game::find_control_kind(wp::game::kControlCi8, small.width, small.height);
         std::vector<uint16_t> palette;
         CHECK(kind != nullptr && wp::game::encode_ci8(small, 48, palette).size() == kind->bytes && palette.size() <= 48);
+        CHECK(scene != ControlScene::AddLabel || palette.size() < 32);
     }
     std::vector<uint8_t> photo(69 * 38 * 64 + 64, 7);
     wp::game::draw_bomb_label(prompts.two, photo.data());

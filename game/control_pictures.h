@@ -8,7 +8,7 @@
 
 namespace wp::game {
 
-enum class ControlScene { Aim, Press, Dance, Pose, Shake, Fly, Field, Bomb, Card, CardOne, CardTwo, Badge };
+enum class ControlScene { Aim, Press, Dance, Pose, Shake, Fly, Field, Bomb, Card, CardOne, CardTwo, Badge, AddLabel };
 
 struct ControlStep {
     ControlScene scene = ControlScene::Press;
