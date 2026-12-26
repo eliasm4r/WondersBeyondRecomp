@@ -125,7 +125,7 @@ const std::vector<Option>& options() {
         }
         std::string system = system_language();
         for (Option& option : result) {
-            if (option.key == "system.interface_language" && (system == "fr" || system == "es" || system == "gl" || system == "de" || system == "it" || system == "nl")) {
+            if (option.key == "system.interface_language" && (system == "fr" || system == "es" || system == "gl" || system == "de" || system == "it" || system == "nl" || system == "pt")) {
                 option.fallback = system;
             }
         }
@@ -155,6 +155,8 @@ std::string system_language() {
         return "it";
     case LANG_DUTCH:
         return "nl";
+    case LANG_PORTUGUESE:
+        return "pt";
     case LANG_GALICIAN:
         return "gl";
     default:

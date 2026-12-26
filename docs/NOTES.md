@@ -24,6 +24,7 @@ Every change that alters runtime behavior is recorded here with what was verifie
 - Verified: 12 runs of 40-50 s with no crash or hang; the token sequence logged on 3 runs has no repeat and no gap; the game draws (about 6,000 vertices per frame).
 
 - Two tokens close together (2026-12-26): the value and the pending flag were two variables. A game thread that polled between the GPU thread's two writes was given token N+1 for N, then N+1 again, and the second call found the queue empty (call to address 0; seen once on 3DS while a zone loaded). They are now one atomic value, delivered once, and the handler's acknowledge no longer erases a token that came during the callback. Checked on PC with a 6 ms pause between the two writes: the old code dies within 3 s, twice out of twice; the new one goes round 12 zones with no repeat and no gap. `test_draw_tokens` covers the acknowledge.
+- glibc blocks at the end of a program while a thread still waits on a global condition variable. The game leaves with `_Exit`, so it is not concerned; `runtime_tests` starts the graphics thread since the draw token test and leaves the same way.
 
 ## IOS: `/dev/fs` ReadDir forms
 
@@ -1192,7 +1193,20 @@ the pause menu and the crash in the texture-object init `f_80070fc0`.
   4 times faster did not help (the script does not wait on sounds). A real skip would need the event script
   interpreter (vtable 0x80439628) to finish its waits at once.
 
+## Lost graphics device (Direct3D 11)
+
+- When the driver hangs or is reset, every Direct3D object is dead and `GetDeviceRemovedReason` fails. `recover_device`,
+  called once per picture from `copy_to_framebuffer`, then drops the recorded frame, releases every object, creates a new
+  device (20 tries, 250 ms apart, while the driver restarts) and requeues every specialised shader.
+- Kept models come back by themselves: `reset_kept` changes the generation, so `draw_kept` refuses the old ones.
+  EFB copies that lived only on the graphics card are lost until the game draws them again.
+- `WP_D3D_LOSE=300` runs the same path every 300 pictures on a healthy card. It cannot imitate the failed calls between the
+  real loss and the next picture.
+
 ## Button icons
+
+- `Coverage::text` draws at 4 times the size, measures the ink and moves its middle to the middle of the box: the line height
+  of the font put capitals up to 1.5 pixels too high on a 30-pixel key.
 
 - `game/prompts.cpp`, `game.button_icons` (Game tab, live, on by default). Idea from the rival PP2 recomp
   (`hle_prompts.c`); its icons are Icons8 pictures, so ours are drawn by code (distance fields: rings, keycaps,

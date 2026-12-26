@@ -10,6 +10,17 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.8.3-alpha · 2026-12-26
+
+### Added
+- **Brazilian Portuguese** for the options menu, the achievements and the Android setup. The game's own text stays in the languages of the disc.
+
+### Fixed
+- **Crash when two images follow each other too closely**, seen while a zone loads: the graphics thread could announce the same image twice, and the game then stopped.
+- **Online multiplayer**: other players are no longer all removed and loaded again each time you move after a long scene or menu, which could crash the game when one of them was still loading.
+- **Graphics driver crashes on Windows**: when Windows resets the graphics card, the game starts Direct3D again and goes on instead of staying frozen.
+- **Button icons**: the letters and symbols now sit in the middle of their key or button.
+
 ## v0.8.2-alpha · 2026-12-22
 
 ### Improved

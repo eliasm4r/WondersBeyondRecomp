@@ -194,17 +194,43 @@ public:
         if (value.empty() || !canvas::font_ok(canvas::FontId::Heavy)) {
             return;
         }
+        constexpr int kFine = 4;
         int height = largest;
-        canvas::Face face = canvas::make_face(canvas::FontId::Heavy, height);
-        while (height > 6 && canvas::text_width(face, value) > right - left) {
-            face = canvas::make_face(canvas::FontId::Heavy, --height);
+        canvas::Face face = canvas::make_face(canvas::FontId::Heavy, height * kFine);
+        while (height > 6 && canvas::text_width(face, value) > (right - left) * kFine) {
+            face = canvas::make_face(canvas::FontId::Heavy, --height * kFine);
         }
-        canvas::Canvas target{size_, size_, std::vector<uint32_t>(static_cast<size_t>(size_) * size_, 0)};
-        target.text(face, 0xffffff, value, static_cast<int>(std::floor(left)), static_cast<int>(std::floor(top)), static_cast<int>(std::ceil(right)),
-                    static_cast<int>(std::ceil(bottom)), canvas::Align::Center, false);
+        int wide = static_cast<int>(std::ceil(canvas::text_width(face, value))) + size_ * kFine;
+        int tall = size_ * kFine * 2;
+        canvas::Canvas target{wide, tall, std::vector<uint32_t>(static_cast<size_t>(wide) * tall, 0)};
+        target.text(face, 0xffffff, value, 0, 0, wide, tall, canvas::Align::Center, false);
+        auto ink = [&](int x, int y) { return x >= 0 && y >= 0 && x < wide && y < tall ? target.pixels[static_cast<size_t>(y) * wide + x] >> 24 : 0u; };
+        int first_x = wide;
+        int last_x = -1;
+        int first_y = tall;
+        int last_y = -1;
+        for (int y = 0; y < tall; y++) {
+            for (int x = 0; x < wide; x++) {
+                if (ink(x, y) >= 128) {
+                    first_x = std::min(first_x, x);
+                    last_x = std::max(last_x, x);
+                    first_y = std::min(first_y, y);
+                    last_y = std::max(last_y, y);
+                }
+            }
+        }
+        if (last_x < 0) {
+            return;
+        }
+        int shift_x = static_cast<int>(std::lround((first_x + last_x + 1 - (left + right) * kFine) / 2.0f));
+        int shift_y = static_cast<int>(std::lround((first_y + last_y + 1 - (top + bottom) * kFine) / 2.0f));
         for (int y = 0; y < size_; y++) {
             for (int x = 0; x < size_; x++) {
-                put(x, y, static_cast<float>(target.pixels[static_cast<size_t>(y) * size_ + x] >> 24) / 255.0f);
+                uint32_t sum = 0;
+                for (int part = 0; part < kFine * kFine; part++) {
+                    sum += ink(x * kFine + part % kFine + shift_x, y * kFine + part / kFine + shift_y);
+                }
+                put(x, y, static_cast<float>(sum) / (255.0f * kFine * kFine));
             }
         }
     }
@@ -268,7 +294,7 @@ void draw_prompt(Coverage& target, const Prompt& prompt) {
         break;
     case Look::Key:
         target.box(inset, inset, s - inset, s - inset, s * 0.18f, stroke);
-        target.text(prompt.text, stroke * 2.0f, stroke, s - stroke * 2.0f, s - stroke * 1.5f, text_height);
+        target.text(prompt.text, stroke * 2.0f, stroke * 1.5f, s - stroke * 2.0f, s - stroke * 1.5f, text_height);
         break;
     case Look::Arrow:
         target.box(inset, inset, s - inset, s - inset, s * 0.18f, stroke);
@@ -276,7 +302,7 @@ void draw_prompt(Coverage& target, const Prompt& prompt) {
         break;
     case Look::Space:
         target.box(inset, inset, s - inset, s - inset, s * 0.18f, stroke);
-        space_bar(target, mid, mid + s * 0.05f, s * 0.27f, stroke);
+        space_bar(target, mid, mid + s * 0.0243f, s * 0.27f, stroke);
         break;
     case Look::Mouse: {
         float left = s * 0.2f;
@@ -667,7 +693,7 @@ void draw_picture(const Picture& picture, const Prompt& prompt) {
         return;
     }
     if (picture.kind->spot == Spot::Key) {
-        int size = static_cast<int>(std::lround(picture.ring * 1.5f));
+        int size = static_cast<int>(picture.ring * 0.75f) * 2;
         Coverage icon(size);
         draw_prompt(icon, prompt);
         float left = picture.cx - size / 2.0f;
