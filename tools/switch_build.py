@@ -36,6 +36,9 @@ OUNCE_SERVER = "https://pkg.ouncebrew.org"
 OUNCE_KEY = "DFEAE7FA965D1E6C0D41D4D75DB9FDBFA4A4DE29"
 NODTOOL_INTEL_MAC = {"url": "https://github.com/encounter/nod/releases/download/v1.4.4/nodtool-macos-x86_64",
                      "sha256": "d1869db4fd4d8c1aa6506bb3a2e2226413ec18889f7967bed7c94d4e4a637285"}
+# Set by build-immutable.sh, which runs all of this in a container: the folders the container shares with the real system.
+SHARED = [Path(folder) for folder in os.environ.get("WP_CONTAINER_FOLDERS", "").split(":") if folder]
+REAL_SYSTEM = Path("/run/host")  # the rest of the real system as the container sees it, only for reading
 # File systems that cannot hold a build folder, or only a very slow one: shared folders and memory cards.
 UNFIT_FOR_BUILDING = {"vboxsf", "9p", "drvfs", "cifs", "smb3", "nfs", "nfs4", "vfat", "exfat"}
 
@@ -94,6 +97,11 @@ def agree(question, options, default=True):
             return False
 
 
+def agree_to_install(question, options):
+    # For the container it was asked once, before the container was made.
+    return bool(SHARED) or agree(question, options)
+
+
 def run(command, what, line_seen=None, **more):
     """Runs a program quietly. Its output goes to the log; the last lines are shown when it fails."""
     command = [str(part) for part in command]
@@ -149,13 +157,24 @@ def typed_path(text):
         text = text.strip("\"'")
         return Path(subprocess.run(["cygpath", "-u", text], capture_output=True, text=True).stdout.strip() or text).expanduser()
     plain = Path(text).expanduser()
-    if plain.exists():
+    if os.path.exists(plain):
         return plain
     try:
         parts = shlex.split(text)
     except ValueError:
         parts = []
     return Path(parts[0]).expanduser() if len(parts) == 1 else plain
+
+
+def typed_disc(text):
+    path = typed_path(text)
+    real = REAL_SYSTEM / str(path).lstrip("/")
+    return real if SHARED and path.is_absolute() and not os.path.exists(path) and os.path.exists(real) else path
+
+
+def lost_in_container(folder):
+    """Whether a folder would be in the container only, where nobody finds it."""
+    return bool(SHARED) and not any(folder.resolve().is_relative_to(shared) for shared in SHARED)
 
 
 def sha256(path):
@@ -276,7 +295,7 @@ def install_missing(options):
         print("These are downloaded into the project's own toolchain folder:")
         for details in tools.values():
             print(f"  {details['name']}")
-        if not agree("Download them now?", options):
+        if not agree_to_install("Download them now?", options):
             raise Problem("Nothing was downloaded. The build needs these tools.")
         for name, details in tools.items():
             install_tool(name, details)
@@ -289,16 +308,16 @@ def install_missing(options):
             raise Problem("devkitPro's package manager is missing. See https://devkitpro.org/wiki/Getting_Started")
         if common:
             print(f"\nThese come from devkitPro and are installed in {shown_path(DEVKITPRO)}:\n  " + ", ".join(sorted(common)))
-            if manager.root:
+            if manager.root and not SHARED:
                 print("Your computer asks for your password for this.")
-            if not agree("Install them now?", options):
+            if not agree_to_install("Install them now?", options):
                 raise Problem("Nothing was installed. The build needs these packages.")
             manager.install(common)
         if ounce:
             print(f"\nThe Switch 2 needs two more packages ({', '.join(sorted(ounce))}). They do not come from devkitPro but from the\n"
                   f"ouncebrew project ({OUNCE_SERVER}), which is added to devkitPro's package manager as a second source.\n"
                   "Without them you can only build for the Switch 1.")
-            if agree("Add this source and install them?", options):
+            if agree_to_install("Add this source and install them?", options):
                 manager.add_ounce()
                 manager.install(ounce)
     if not tools and not packages:
@@ -381,10 +400,10 @@ def disc_argument(disc):
 
 def why_not(disc):
     """What is wrong with this disc image, or None when it is the right one."""
-    if disc.is_dir():
+    if os.path.isdir(disc):
         return "That is a folder. The disc image is a single file."
-    if not disc.is_file():
-        return f"There is no file at {disc}"
+    if not os.path.isfile(disc):
+        return f"There is no file at {disc}" + ("\nIf it is there, copy it into your home folder. The container cannot see every place." if SHARED else "")
     try:
         details = run([nodtool(), "--no-color", "info", disc_argument(disc)], "Reading the disc image", env=disc_environment())
     except Problem:
@@ -403,7 +422,7 @@ def disc_environment():
 
 def ask_for_disc(options):
     if options.disc:
-        disc = typed_path(options.disc)
+        disc = typed_disc(options.disc)
         problem = why_not(disc)
         if problem:
             raise Problem(problem)
@@ -413,7 +432,7 @@ def ask_for_disc(options):
         answer = ask("Type its path or drop the file into this window, then press Enter:\n>")
         if not answer:
             continue
-        disc = typed_path(answer)
+        disc = typed_disc(answer)
         problem = why_not(disc)
         if not problem:
             return disc
@@ -494,6 +513,12 @@ def ask_for_output(options):
         answer = options.output or ("" if options.yes else ask(f"\nFolder for the finished program [{shown_path(standard)}]:"))
         folder = typed_path(answer) if answer else standard
         folder = folder if folder.is_absolute() else Path.cwd() / folder
+        if lost_in_container(folder):
+            problem = "The container only writes in your home folder. Choose a folder there; the program can be copied anywhere afterwards."
+            if options.output:
+                raise Problem(problem)
+            print(problem)
+            continue
         try:
             folder.mkdir(parents=True, exist_ok=True)
             probe = folder / ".wonders-beyond-test"
@@ -524,7 +549,10 @@ def file_system(path):
 
 def work_folder(options, console):
     if options.work:
-        return typed_path(options.work).resolve() / f"switch{console}"
+        folder = typed_path(options.work).resolve()
+        if lost_in_container(folder):
+            raise Problem("The folder for --work has to be in your home folder, because the container only writes there.")
+        return folder / f"switch{console}"
     if file_system(ROOT) in UNFIT_FOR_BUILDING:
         folder = Path.home() / "wonders-beyond-SW-build" / f"switch{console}"
         print(f"This project is on a shared folder or memory card, so the build itself runs in {folder}")

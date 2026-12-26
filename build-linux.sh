@@ -22,6 +22,8 @@ for argument in "$@"; do
         --help|-h|--check) ONLY_LOOKING=yes ;;
     esac
 done
+# Set by build-immutable.sh, which asked already.
+[ -n "$WP_CONTAINER_FOLDERS" ] && YES=yes
 
 stop() {
     printf '\n%s\n' "$1"
@@ -37,6 +39,12 @@ agree() {
 
 as_root() {
     if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi
+}
+
+# Systems where programs cannot simply be installed: Silverblue, Bazzite and others with ostree, NixOS, openSUSE's, SteamOS.
+read_only_system() {
+    if [ -e /run/.containerenv ] || [ -e /.dockerenv ]; then return 1; fi
+    [ -e /run/ostree-booted ] || [ -e /etc/NIXOS ] || command -v transactional-update >/dev/null 2>&1 || grep -qs '^ID=steamos' /etc/os-release
 }
 
 fitting() {
@@ -69,6 +77,9 @@ set_up_on_fedora() {
 }
 
 if [ -z "$ONLY_LOOKING" ]; then
+    read_only_system && stop "This Linux keeps its system read-only, so nothing can be installed the usual way. Start the script made for that:
+  bash build-immutable.sh"
+
     echo "PokePark Switch: first what this computer needs."
 
     missing=""

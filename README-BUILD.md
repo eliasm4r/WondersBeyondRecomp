@@ -8,11 +8,12 @@ knowledge: start the script for your system and answer its questions.
 | Windows | `build-windows.bat` |
 | macOS | `build-macos.command` |
 | Linux | `build-linux.sh` |
+| Linux with a read-only system: NixOS, Silverblue, Bazzite, SteamOS and others | `build-immutable.sh` |
 
 **Contents:** [What you need](#what-you-need) · [Windows](#windows) · [macOS](#macos) · [Linux](#linux) ·
-[What the script asks](#what-the-script-asks) · [SD card](#putting-it-on-the-sd-card) · [New version](#building-a-new-version) ·
-[Options](#options) · [Problems](#if-something-goes-wrong) · [What gets installed](#what-gets-installed-and-how-to-remove-it) ·
-[What has been tested](#what-has-been-tested)
+[Linux with a read-only system](#linux-with-a-read-only-system) · [What the script asks](#what-the-script-asks) ·
+[SD card](#putting-it-on-the-sd-card) · [New version](#building-a-new-version) · [Options](#options) ·
+[Problems](#if-something-goes-wrong) · [What gets installed](#what-gets-installed-and-how-to-remove-it) · [What has been tested](#what-has-been-tested)
 
 ## What you need
 
@@ -69,7 +70,27 @@ once [as described by devkitPro](https://devkitpro.org/wiki/devkitPro_pacman), t
 On Fedora, devkitPro's packages are installed with Fedora's own `pacman` program. It comes with the package sources of Arch Linux; the
 script switches those off, because their packages do not belong on Fedora. The original settings stay in `/etc/pacman.conf.original`.
 
-Systems with a read-only base, such as Fedora Silverblue, Bazzite, SteamOS or NixOS, are not supported yet.
+## Linux with a read-only system
+
+On some Linux systems programs cannot be installed the usual way. They are often called immutable or atomic: NixOS (also Ryoku on
+NixOS), Fedora Silverblue and Kinoite, Bazzite, SteamOS, openSUSE Aeon and others. For these there is `build-immutable.sh`.
+
+It changes nothing on your system. Everything the build needs goes into a **container**, a small Fedora Linux that runs beside your
+system, and the normal Linux script runs in there. It only writes in your home folder.
+
+1. Put the project in your home folder. The disc image can be anywhere.
+2. Open a terminal in the project's folder and start the script:
+
+   ```sh
+   bash build-immutable.sh
+   ```
+
+3. Press Enter when it asks whether to make the container. After that it installs everything without asking again.
+4. Answer [the questions](#what-the-script-asks) about the disc image, the console and the folder. The folder for the finished program
+   has to be in your home folder.
+
+The script needs Podman or Docker, and most of these systems bring one of them along. If only the administrator may use Docker, the
+script asks for your password. If you have neither, it tells you what to do.
 
 ## What the script asks
 
@@ -132,6 +153,8 @@ On Windows, open a command prompt in the project's folder:
 build-windows.bat --disc "C:\Games\game.rvz" --console 2 --output C:\switch --yes
 ```
 
+`build-immutable.sh` takes the same options.
+
 The first run can still need you, even with `--yes`: for devkitPro's installer on Windows, and for your password on macOS and Linux.
 
 | Option | Meaning |
@@ -144,6 +167,7 @@ The first run can still need you, even with `--yes`: for devkitPro's installer o
 | `--jobs NUMBER` | how many files are compiled at once. Less needs less memory |
 | `--work FOLDER` | puts the build files (about 1 GB) somewhere else |
 | `--help` | lists the options |
+| `--remove` | only for `build-immutable.sh`: deletes the container with everything installed in it |
 
 ## If something goes wrong
 
@@ -159,6 +183,8 @@ The last lines on the screen say what happened. Starting the script again is saf
 | `The build tools cannot work in a folder with…` | Move the project to a folder with a plain name |
 | `Killed` or `out of memory` | Start again with `--jobs 1` |
 | `The ready-made shaders do not belong to this version…` | Files of two versions are mixed. Unpack the project into a new, empty folder |
+| `This Linux keeps its system read-only…` | Use [`build-immutable.sh`](#linux-with-a-read-only-system) |
+| `The container could not be made` or `does not start` | Start `bash build-immutable.sh --remove`, then try again |
 | The game does not start on the console | Compare the SD card with [the picture above](#putting-it-on-the-sd-card), and start with full memory (hold R) |
 
 To report a problem, send the file `logs/switch-build.log` from the project's folder. It contains the names of your folders, which
@@ -177,6 +203,9 @@ On Windows, Python, CMake and Ninja go into devkitPro's folder instead of `toolc
 `wget`, `tar`, `gzip` and `ca-certificates` from your system. If the project is on a shared folder or a memory card, the build files go to
 `wonders-beyond-SW-build` in your home folder.
 
+With `build-immutable.sh`, devkitPro is in the container `pokepark-switch-build` instead, which takes about 2 GB. It stays there for
+the next build.
+
 To remove everything, delete the project's folder. Remove devkitPro only if you do not build other homebrew with it:
 
 - **Windows:** in the list of installed apps.
@@ -184,6 +213,7 @@ To remove everything, delete the project's folder. Remove devkitPro only if you 
 - **Ubuntu and Debian:** `sudo apt remove devkitpro-pacman`, then delete `/opt/devkitpro`.
 - **Fedora:** `sudo pacman -Rns $(pacman -Qq)`, then `sudo dnf remove pacman`. The first command removes everything that was installed with
   `pacman`; on Fedora that is normally only devkitPro.
+- **Linux with a read-only system:** `bash build-immutable.sh --remove`, before you delete the project's folder.
 
 ## What has been tested
 
@@ -191,6 +221,7 @@ To remove everything, delete the project's folder. Remove devkitPro only if you 
 | --- | --- |
 | Ubuntu | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished program for both consoles |
 | Fedora | Complete, on a fresh Fedora 45 (Intel/AMD), from installing to the finished Switch 2 program |
+| Linux with a read-only system | **Not run completely on a real one yet.** On NixOS with Docker it ran until the first installation in the container; the problem that stopped it there is fixed. Everything up to the finished Switch 2 program ran in the same Fedora with a stand-in for Podman |
 | macOS | **Not run on a real Mac yet.** The start script ran under macOS's old bash with stand-ins for Apple's programs; the downloads were checked |
 | Windows | **Not run on a real Windows PC yet.** The start script ran in PowerShell 7 with a stand-in for devkitPro's environment |
 
