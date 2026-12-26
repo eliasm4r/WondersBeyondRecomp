@@ -212,7 +212,6 @@ std::vector<Puppet> g_puppets;
 uint32_t g_zone = 0;
 int g_cooldown = 0;
 int g_idle = 0;
-constexpr int kIdleForget = 30;
 constexpr int kPausedFrames = 10;
 constexpr int kNeverStepped = 180;
 bool g_starting_motion = false;
@@ -790,14 +789,6 @@ void step(Cpu& c, bool active, uint32_t frame) {
             }
         }
         return;
-    }
-    if (g_idle > kIdleForget && !g_puppets.empty()) {
-        log::write("online", "player back after %d frames, showing the other players again", g_idle);
-        for (Puppet& puppet : g_puppets) {
-            remove(c, puppet);
-        }
-        g_puppets.clear();
-        g_cooldown = kRemoveCooldown;
     }
     g_idle = 0;
     std::vector<presence::Peer> peers = online::running() ? online::peers() : std::vector<presence::Peer>{};
