@@ -12,8 +12,9 @@ For the separate experimental Switch 2 build, see
 
 ## 0.8-prerelease: the drawing thread
 
-`pokeparks1-0.8-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet.** The aim is a steady 60 fps at the console's normal
-clocks, and no more short hitches.
+`pokeparks1-0.8-prerelease-deko3d.nro`, deko3d only. The aim is a steady 60 fps at the console's normal clocks, and no more short hitches. It ran
+on a console for 15 minutes without a crash, see [below](#measured-with-08-on-the-console), but with a faster processor. **At normal clocks
+it has not been tested yet.**
 
 ### What 0.7 showed on the console
 
@@ -37,8 +38,8 @@ to 768 MHz.
 
 * **No unpacking for a color nobody sees.** A model part is kept in video memory as long as nothing it is made from changes. The registers of the
   second color channel counted as such, although hardly any model shows that channel: when another model left a new color there, nearly
-  everything in the picture was unpacked again. Now only the channels count that the pixels read. That was the reason for all repeated unpacking
-  seen in the emulator; that it was also the one on the console is likely, not proven. The `models` lines of the log now give the reasons.
+  everything in the picture was unpacked again. Now only the channels count that the pixels read. The `models` lines of the log now give the
+  reasons.
 * **Up to four versions of a part.** When the game goes back to an earlier look, that version is still there.
 * **Unpacking in columns** (`vertex_columns.h`). Where a value comes from and how it is stored is decided once for a draw and no longer for every
   vertex. 68 to 168 instructions per vertex instead of 533 to 549.
@@ -49,6 +50,28 @@ to 768 MHz.
   compiler ignores all counts and does not say so. So `switch/training.bin` did nothing in 0.4 to 0.7; what helped there were other
   optimizations that the same option switches on. `tools/training.py` now adds the numbers, new counts cause a new build of what uses them, and
   the drawing thread's code is counted too.
+
+### Measured with 0.8 on the console
+
+27 December 2026, 905 s in handheld mode. Something outside the game kept the processor at 1581 instead of 1020 MHz from the first second to the
+last. The graphics chip ran at the 460.8 MHz the game asks for, the memory at 1331 MHz.
+
+| | Seconds | Average | At least 59 fps | Drawing thread | Game thread |
+| --- | --- | --- | --- | --- | --- |
+| Fd0101 | 635 | 59.0 | 587 s | 42% | 71% |
+| Fd0102 | 125 | 59.5 | 121 s | 39% | 69% |
+| Fd0601 | 116 | 59.1 | 111 s | 33% | 54% |
+
+* The hitches of 0.7 are gone: only 21 model parts in 15 minutes were unpacked again for another look. In 0.7 it was up to 220 at a time, about
+  ten times in five minutes. So the hidden color was the reason on the console too.
+* The drawing thread needs 31 instead of 45 microseconds for a draw batch in Fd0102 at the same clocks (0.7: 12 s, 0.8: 123 s).
+* 5.0 submissions for a picture on average instead of 13.7.
+* Four moments of 1.4 s at 15 fps (201, 399, 483 and 657 s), see "Frame pacing" in `docs/NOTES.md`.
+* 101 shaders were built during play, which causes most of the single slow pictures that are left. The worst was 0.85 s on entering Fd0601.
+* The graphics chip needs 12.1 ms for a picture (median), about 13.5 ms in Fd0601.
+* A menu in Fd0601 with about 470 batches, open for 8 s: 59.9 fps. The pause menu in Fd0101 was not opened.
+
+Not tested: normal clocks, and the pause menu in Fd0101.
 
 ### What was measured without a console
 
