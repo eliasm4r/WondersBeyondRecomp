@@ -17,7 +17,7 @@ if(ANDROID)
     add_link_options(-Wl,-Bsymbolic-functions)
 endif()
 
-set(WP_BUILD "2612-260")
+set(WP_BUILD "2612-280")
 set(WP_VERSION "0.8.4-alpha")
 option(WP_TRACE_CALLS "Record every guest function entry for diagnostics (slower)" OFF)
 option(WP_CONSOLE "Build the game as a console program" OFF)
