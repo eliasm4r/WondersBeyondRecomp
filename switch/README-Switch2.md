@@ -1,5 +1,8 @@
 # Switch 2 build
 
+**0.2-prerelease** (27 December 2026, `build/dist/pokeparks2-0.2-prerelease.nro`) has the shared changes of the Switch 1 versions 0.2 to 0.5: graphics
+commands, threads, interrupts, mixer and reverb ([`README.md`](README.md)). **It has not run on a console yet**; keep 0.1 on the card to go back.
+
 **PokéPark Switch 2**, version 0.1-prerelease: `build/dist/pokeparks2-0.1-prerelease.nro`. It is `play10` with a new name, icon and version
 number (see [Versions](#versions)). It carries everything the Switch 1 port gained over to the Switch 2
 and draws with Vulkan at 1080p. The first hardware test is below; `play7` ran for about 12 minutes handheld and docked without a fault; `play8` ran for 109 s docked, slow at first (see there); `play9` ran for 16 minutes docked and handheld without a fault; `play10` works according to the user, without a log. Everything below marked "expected" comes from

@@ -4,15 +4,39 @@ The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
-loading. It has not run on a console. The current builds are the two of [0.4-prerelease](#04-prerelease-the-games-own-code).
+loading. It has not run on a console. The current build is [0.5-prerelease](#05-prerelease-the-deko3d-crash).
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
 
+## 0.5-prerelease: the deko3d crash
+
+`pokeparks1-0.5-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet**, so it is open whether the crash is gone.
+
+### What 0.4 showed on the console
+
+* OpenGL: five minutes without a crash. In the first area (Fd0101) 28.3 fps instead of the 21.6 of 0.3, and the game thread needs 34.1 ms per
+  picture instead of 43.8.
+* deko3d: the menus ran at 60 fps, then it stopped 1.2 s after a save began to load: `kind 31, address 0x0608c0f000 is not there, reading`.
+
+### What is new
+
+The cause is not proven. These are the likely ones, all in `gl_deko.cpp`:
+
+* The graphics chip's early depth rejection (zcull) is off again. `WP_DEKO_ZCULL=1` in `environment.txt` turns it on.
+* The chip's caches are cleared at the start of every submission, because the processor writes shaders, descriptions and data past them.
+* Memory of dropped pictures is kept for reuse, up to 32 MB, instead of being given back at once.
+* If it still happens, the log says which memory the address belonged to and what lies next to it.
+
+### What was tested without a console
+
+Five minutes and three minutes in the emulator, from the menus into the first cave, without a crash. The emulator did not show the crash of 0.4 either,
+and these runs loaded no save and used no shaders of an earlier session.
+
 ## 0.4-prerelease: the game's own code
 
-`pokeparks1-0.4-prerelease-deko3d.nro` and `pokeparks1-0.4-prerelease-opengl.nro`. **Neither has run on a console yet.** The deko3d build is the one
-to work on for 60 fps.
+`pokeparks1-0.4-prerelease-deko3d.nro` and `pokeparks1-0.4-prerelease-opengl.nro`. What they did on
+the console is under [0.5](#what-04-showed-on-the-console). The deko3d build is the one to work on for 60 fps.
 
 ### What 0.3 showed on the console
 
@@ -44,7 +68,7 @@ Both ran for almost ten minutes without a crash, handheld, 1020 MHz, mostly in t
 * Graphics commands go to their buffer in the translated code itself, not through a call for every value (`wp/memory.h`, `gx.cpp`).
 * Mixer and reverb work on several values at once, with the same result to the bit (`hle_audio.cpp`, `game/reverb.cpp`).
 * Asking the time and looking for finished work cost less, and an interrupt keeps 1.3 KB of registers instead of 4.8 KB.
-* deko3d: the graphics chip's early depth rejection (zcull) is on. `WP_DEKO_ZCULL=0` in `environment.txt` turns it off.
+* deko3d: the graphics chip's early depth rejection (zcull) is on. `WP_DEKO_ZCULL=0` in `environment.txt` turns it off. (Off again in 0.5.)
 
 To count again: build with `-DWP_TRAINING=collect` and a profile name, play, and run
 `python3 tools/training.py pack logs/training-<name>.bin <build folder>`. The program writes the counts every 20 seconds.
@@ -138,7 +162,7 @@ the whole renderer, and a difference between them comes from the layer below it.
   run a build once, copy the file from the SD card over that one, and raise the number in `kShaderFile` if old files must not be used any more.
 * deko3d 0.5.0 uses the colour's factor for alpha when blending; the values are sent past it.
 * `-DWP_DEKO_CHECKS=ON` links the library that checks every call and writes mistakes to the log.
-* The graphics chip's early depth rejection (zcull) is off, as in the deko3d port this was learned from. On since 0.4.
+* The graphics chip's early depth rejection (zcull) is off, as in the deko3d port this was learned from. It was on in 0.4 only.
 
 ### Measuring
 

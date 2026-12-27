@@ -35,6 +35,10 @@ extern "C" const uint8_t wp_deko_shaders[];
 extern "C" const uint8_t wp_deko_shaders_end[];
 #endif
 
+namespace wp::gl_deko {
+std::string about_address(uint64_t address);
+}
+
 // What the graphics chip did not like. deko3d asks for it when its queue stops, but only its checking library says so.
 extern "C" Result __real_nvGpuChannelGetErrorNotification(NvGpuChannel* channel, NvNotification* notification);
 extern "C" Result __wrap_nvGpuChannelGetErrorNotification(NvGpuChannel* channel, NvNotification* notification) {
@@ -50,6 +54,7 @@ extern "C" Result __wrap_nvGpuChannelGetErrorNotification(NvGpuChannel* channel,
         } else if (error.type == 1) {
             std::snprintf(text, sizeof text, "kind %u, address 0x%02x%08x is not there, %s, info 0x%08x", notification->info32, error.info[1], error.info[2],
                           error.info[3] == 2 ? "writing" : "reading", error.info[0]);
+            wp::log::write("video", "deko3d: %s", wp::gl_deko::about_address(static_cast<uint64_t>(error.info[1]) << 32 | error.info[2]).c_str());
         } else if (error.type == 2) {
             std::snprintf(text, sizeof text, "kind %u, command 0x%04x of class %04x with 0x%08x, irq 0x%08x, more 0x%08x 0x%08x", notification->info32,
                           error.info[1] & 0xFFFF, error.info[4], error.info[3], error.info[0], error.info[2], error.info[1] >> 16);
@@ -295,6 +300,7 @@ struct Context {
     std::vector<Memory> command_blocks;
     std::vector<Chunk> chunks;
     int chunk = -1;
+    std::vector<Memory> spare_images; // of pictures that are gone
     std::deque<std::pair<uint64_t, std::function<void()>>> retired;
 
     std::vector<ImageBlock> image_blocks;
@@ -431,7 +437,17 @@ Recorder& recorder() {
 #define WP_DEKO_NOTE(...) ((void)0)
 #endif
 
-Memory make_memory(uint32_t size, uint32_t flags) {
+/// Every piece of memory the graphics chip was given, to tell what an address belonged to when it stops.
+struct KnownMemory {
+    DkGpuAddr gpu;
+    uint32_t size;
+    const char* what;
+    uint64_t made;
+    uint64_t dropped; // 0 while it is there
+};
+std::vector<KnownMemory> g_known;
+
+Memory make_memory(uint32_t size, uint32_t flags, const char* what) {
     Memory memory;
     DkMemBlockMaker maker;
     dkMemBlockMakerDefaults(&maker, g.device, round_up(size, DK_MEMBLOCK_ALIGNMENT));
@@ -444,8 +460,25 @@ Memory make_memory(uint32_t size, uint32_t flags) {
     memory.size = maker.size;
     memory.gpu = dkMemBlockGetGpuAddr(memory.block);
     WP_DEKO_NOTE(2, memory.gpu, memory.size);
+    constexpr size_t kMostKnown = 4096;
+    if (g_known.size() >= kMostKnown) {
+        auto old = std::find_if(g_known.begin(), g_known.end(), [](const KnownMemory& known) { return known.dropped != 0; });
+        g_known.erase(old == g_known.end() ? g_known.begin() : old);
+    }
+    g_known.push_back({memory.gpu, memory.size, what, g.open, 0});
     memory.cpu = flags & DkMemBlockFlags_CpuAccessMask ? static_cast<uint8_t*>(dkMemBlockGetCpuAddr(memory.block)) : nullptr;
     return memory;
+}
+
+void destroy_memory(const Memory& memory) {
+    WP_DEKO_NOTE(3, memory.gpu, memory.size);
+    for (auto known = g_known.rbegin(); known != g_known.rend(); ++known) {
+        if (known->gpu == memory.gpu && known->dropped == 0) {
+            known->dropped = g.open;
+            break;
+        }
+    }
+    dkMemBlockDestroy(memory.block);
 }
 
 void check_queue() {
@@ -497,7 +530,7 @@ Chunk& command_region(uint32_t size) {
     }
     const uint32_t each = std::max(kCommandRegion, round_up(size, DK_MEMBLOCK_ALIGNMENT));
     constexpr uint32_t kAtOnce = 8;
-    Memory block = make_memory(each * kAtOnce, kUncached);
+    Memory block = make_memory(each * kAtOnce, kUncached, "commands");
     g.command_blocks.push_back(block);
     const size_t first = g.command_regions.size();
     for (uint32_t i = 0; i < kAtOnce; i++) {
@@ -525,6 +558,13 @@ void begin_commands() {
 #ifdef WP_SWITCH_DIAGNOSTICS
     recorder().begin(region);
 #endif
+    // The processor writes shaders, descriptions and data past the chip's caches, into memory that may have been in use before.
+    // Whatever the chip still keeps of that is dropped here, before it reads anything of this submission.
+    dkCmdBufBarrier(g.commands, DkBarrier_Full,
+                    g.invalidate | DkInvalidateFlags_Image | DkInvalidateFlags_Shader | DkInvalidateFlags_Descriptors | DkInvalidateFlags_L2Cache);
+    g.barriers++;
+    g.barrier = Barrier::kNone;
+    g.invalidate = 0;
     g.recorded = false;
     g.draws = 0;
 }
@@ -575,7 +615,7 @@ Slice transient(uint32_t size, uint32_t alignment) {
     }
     if (g.chunk < 0) {
         Chunk chunk;
-        chunk.memory = make_memory(std::max(size, kTransientChunk), kUncached);
+        chunk.memory = make_memory(std::max(size, kTransientChunk), kUncached, "passing data");
         g.chunks.push_back(chunk);
         g.chunk = static_cast<int>(g.chunks.size() - 1);
     }
@@ -609,7 +649,15 @@ Place place_image(uint32_t size, uint32_t alignment, bool alone) {
     Place place;
     place.size = size;
     if (alone || size > kImageBlock) {
-        place.own = make_memory(size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+        const uint32_t whole = round_up(size, DK_MEMBLOCK_ALIGNMENT);
+        for (auto spare = g.spare_images.begin(); spare != g.spare_images.end(); ++spare) {
+            if (spare->size == whole) {
+                place.own = *spare;
+                g.spare_images.erase(spare);
+                return place;
+            }
+        }
+        place.own = make_memory(size, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "a picture");
         return place;
     }
     for (int turn = 0; turn < 2; turn++) {
@@ -635,7 +683,7 @@ Place place_image(uint32_t size, uint32_t alignment, bool alone) {
             }
         }
         ImageBlock block;
-        block.memory = make_memory(kImageBlock, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+        block.memory = make_memory(kImageBlock, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "textures");
         block.free[0] = kImageBlock;
         g.image_blocks.push_back(std::move(block));
     }
@@ -644,8 +692,18 @@ Place place_image(uint32_t size, uint32_t alignment, bool alone) {
 
 void free_place(const Place& place) {
     if (place.own.block) {
-        WP_DEKO_NOTE(3, place.own.gpu, place.own.size);
-        dkMemBlockDestroy(place.own.block);
+        // Pictures of a few sizes come and go. Memory that stays is there even if something still reads it.
+        constexpr size_t kMostSpare = 32u << 20;
+        g.spare_images.push_back(place.own);
+        size_t spare = 0;
+        for (const Memory& memory : g.spare_images) {
+            spare += memory.size;
+        }
+        while (spare > kMostSpare) {
+            spare -= g.spare_images.front().size;
+            destroy_memory(g.spare_images.front());
+            g.spare_images.erase(g.spare_images.begin());
+        }
         return;
     }
     if (place.block < 0) {
@@ -960,7 +1018,7 @@ std::unique_ptr<Stage> make_stage(const std::shared_ptr<Code>& code) {
     }
     if (size != 0) {
         if (g.constants_used + size > g.constants.size) {
-            g.constants = make_memory(kConstantBytes, kUncached);
+            g.constants = make_memory(kConstantBytes, kUncached, "constants");
             g.constants_used = 0;
         }
         stage->constants = g.constants.gpu + g.constants_used;
@@ -1532,10 +1590,7 @@ void APIENTRY BindBuffer(GLenum target, GLuint buffer) { buffer_binding(target) 
 void drop_memory(Buffer& buffer) {
     if (buffer.memory.block) {
         if (buffer.reading) {
-            retire([memory = buffer.memory] {
-                WP_DEKO_NOTE(3, memory.gpu, memory.size);
-                dkMemBlockDestroy(memory.block);
-            });
+            retire([memory = buffer.memory] { destroy_memory(memory); });
         } else {
             g.spare_buffers.emplace_back(g.open, buffer.memory);
         }
@@ -1557,7 +1612,7 @@ bool have_memory(Buffer& buffer) {
         }
     }
     if (!buffer.memory.block) {
-        buffer.memory = make_memory(buffer.size, buffer.reading ? DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached : kUncached);
+        buffer.memory = make_memory(buffer.size, buffer.reading ? DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached : kUncached, "a buffer");
     }
     buffer.slice = {buffer.memory.cpu, buffer.memory.gpu};
     return buffer.slice.cpu != nullptr;
@@ -1679,7 +1734,7 @@ void APIENTRY ReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum
         dkMemBlockFlushCpuCache(buffer->memory.block, 0, bytes);
         to = buffer->slice.gpu + reinterpret_cast<uintptr_t>(pixels);
     } else {
-        memory = make_memory(bytes, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached);
+        memory = make_memory(bytes, DkMemBlockFlags_CpuCached | DkMemBlockFlags_GpuUncached, "a picture read back");
         to = memory.gpu;
     }
     if (color && color->ready && to != 0) {
@@ -1699,7 +1754,7 @@ void APIENTRY ReadPixels(GLint x, GLint y, GLsizei width, GLsizei height, GLenum
         finished(serial, -1);
         dkMemBlockFlushCpuCache(memory.block, 0, bytes);
         std::memcpy(pixels, memory.cpu, bytes);
-        dkMemBlockDestroy(memory.block);
+        destroy_memory(memory);
     }
 }
 
@@ -2177,7 +2232,7 @@ bool open_window() {
     DkImageLayout layout;
     dkImageLayoutInitialize(&layout, &maker);
     const uint32_t each = round_up(static_cast<uint32_t>(dkImageLayoutGetSize(&layout)), dkImageLayoutGetAlignment(&layout));
-    g.window_memory = make_memory(each * kWindowImages, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image);
+    g.window_memory = make_memory(each * kWindowImages, DkMemBlockFlags_GpuCached | DkMemBlockFlags_Image, "the screen");
     if (!g.window_memory.block) {
         return false;
     }
@@ -2262,6 +2317,37 @@ Counts take_counts() {
     return std::exchange(g_counts, Counts{});
 }
 
+/// For the log: which memory an address belongs to, or belonged to, or what is next to it, and the textures made last.
+std::string about_address(uint64_t address) {
+    char text[200];
+    std::string all;
+    const KnownMemory* inside = nullptr;
+    const KnownMemory* below = nullptr;
+    const KnownMemory* above = nullptr;
+    for (const KnownMemory& known : g_known) {
+        if (address >= known.gpu && address < known.gpu + known.size) {
+            inside = &known; // The last one made there.
+        } else if (known.gpu + known.size <= address && (!below || known.gpu > below->gpu)) {
+            below = &known;
+        } else if (known.gpu > address && (!above || known.gpu < above->gpu)) {
+            above = &known;
+        }
+    }
+    auto add = [&](const char* where, const KnownMemory* known) {
+        if (known) {
+            std::snprintf(text, sizeof text, "%s %s, 0x%010llx with %u bytes, made at %llu, dropped at %llu; ", where, known->what, static_cast<unsigned long long>(known->gpu), known->size,
+                          static_cast<unsigned long long>(known->made), static_cast<unsigned long long>(known->dropped));
+            all += text;
+        }
+    };
+    std::snprintf(text, sizeof text, "submission %llu, done %llu, %zu pieces of memory known; ", static_cast<unsigned long long>(g.open), static_cast<unsigned long long>(g.done), g_known.size());
+    all += text;
+    add("the address is in", inside);
+    add("before it:", below);
+    add("after it:", above);
+    return all;
+}
+
 bool Window::open() {
     DkDeviceMaker device;
     dkDeviceMakerDefaults(&device);
@@ -2273,9 +2359,12 @@ bool Window::open() {
     }
     DkQueueMaker queue;
     dkQueueMakerDefaults(&queue, g.device);
-    // The chip rejects hidden pixels in whole tiles before they are worked out. WP_DEKO_ZCULL=0 does without.
+    // With WP_DEKO_ZCULL=1 the chip rejects hidden pixels in whole tiles before they are worked out. Off until it is certain
+    // that it had nothing to do with the stop of 0.4.
     const char* zcull = std::getenv("WP_DEKO_ZCULL");
-    queue.flags = DkQueueFlags_Graphics | (zcull && *zcull == '0' ? DkQueueFlags_DisableZcull : DkQueueFlags_EnableZcull);
+    const bool with_zcull = zcull && *zcull == '1';
+    queue.flags = DkQueueFlags_Graphics | (with_zcull ? DkQueueFlags_EnableZcull : DkQueueFlags_DisableZcull);
+    log::write("video", "deko3d: hidden pixels are %s", with_zcull ? "skipped early (zcull)" : "not skipped early (no zcull)");
     queue.perWarpScratchMemorySize = kScratch;
     g.queue = dkQueueCreate(&queue);
     DkCmdBufMaker commands;
@@ -2286,11 +2375,11 @@ bool Window::open() {
         failed_step_ = "create queue";
         return false;
     }
-    g.descriptors = make_memory(kImageSlots * sizeof(DkImageDescriptor) + kSamplerSlots * sizeof(DkSamplerDescriptor), kUncached);
-    g.code = make_memory(kCodeBytes, kUncached | DkMemBlockFlags_Code);
-    g.constants = make_memory(kConstantBytes, kUncached);
-    g.zeros = make_memory(DK_MEMBLOCK_ALIGNMENT, kUncached);
-    g.queries = make_memory(kQueries * 16, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached);
+    g.descriptors = make_memory(kImageSlots * sizeof(DkImageDescriptor) + kSamplerSlots * sizeof(DkSamplerDescriptor), kUncached, "descriptions of textures");
+    g.code = make_memory(kCodeBytes, kUncached | DkMemBlockFlags_Code, "shaders");
+    g.constants = make_memory(kConstantBytes, kUncached, "constants");
+    g.zeros = make_memory(DK_MEMBLOCK_ALIGNMENT, kUncached, "zeros");
+    g.queries = make_memory(kQueries * 16, DkMemBlockFlags_CpuUncached | DkMemBlockFlags_GpuUncached, "time stamps");
     if (!g.descriptors.cpu || !g.code.cpu || !g.constants.cpu || !g.zeros.cpu || !g.queries.cpu) {
         failed_step_ = "reserve memory";
         return false;
