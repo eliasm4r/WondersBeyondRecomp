@@ -73,6 +73,13 @@ def pack(options):
     print(f"{options.output}: {len(parts)} files with counts, {options.output.stat().st_size // 1024} KB; {empty} without any")
 
 
+def compiler_of(file):
+    """The first number of the compiler's version that a packed file of counts fits, for example 16."""
+    data = zlib.decompress(file.read_bytes()[len(MARK):])
+    version = data[8 + word(data, 0):][4:8][::-1].decode()  # B61* for 16.1
+    return (ord(version[0]) - ord("A")) * 10 + int(version[1])
+
+
 def unpack(options):
     packed = options.packed.read_bytes()
     if not packed.startswith(MARK):

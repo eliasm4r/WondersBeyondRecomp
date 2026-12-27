@@ -213,6 +213,8 @@ The last lines on the screen say what happened. Starting the script again is saf
 | `The disc image is damaged` | Make a new image from your disc |
 | `wrong checksum` | The download was incomplete or changed, and was deleted. Start again |
 | `The build tools cannot work in a folder with…` | Move the project to a folder with a plain name |
+| `Your devkitPro has the compiler…` | Yours is older than the one this version is made for. Agree to the update; without it the program is slower |
+| `…it will be SLOWER than it should be` | The program works. Look for a newer version of this project, or report it with `logs/switch-build.log` |
 | `Killed` or `out of memory` | Start again with `--jobs 1` |
 | `The ready-made shaders do not belong to this version…` | Files of two versions are mixed. Unpack the project into a new, empty folder |
 | `This Linux keeps its system read-only…` | Use [`build-immutable.sh`](#linux-with-a-read-only-system) |
@@ -253,9 +255,9 @@ To remove everything, delete the project's folder. Remove devkitPro only if you 
 | --- | --- |
 | Ubuntu | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished program for both consoles |
 | Fedora | Complete, on a fresh Fedora 45 (Intel/AMD), from installing to the finished Switch 2 program |
-| Linux with a read-only system | **Not run completely on a real one yet.** On NixOS with Docker it ran until the first installation in the container; the problem that stopped it there is fixed. Everything up to the finished Switch 2 program ran in the same Fedora with a stand-in for Podman |
+| Linux with a read-only system | `build-immutable.sh` complete with Podman, from installing to the finished programs for both consoles, but on Ubuntu. **Not run completely on a read-only system yet**; on NixOS with Docker it ran until the first installation in the container, and the problem that stopped it there is fixed |
 | macOS | **Not run on a real Mac yet.** The start script ran under macOS's old bash with stand-ins for Apple's programs; the downloads were checked |
-| Windows | **Not run on a real Windows PC yet.** The start script ran in PowerShell 7 with a stand-in for devkitPro's environment |
+| Windows | **Not run on a real Windows PC yet.** The start script ran in PowerShell 7 with a stand-in for devkitPro's environment. devkitPro's compiler for Windows ran under Wine and made the same code as the one for Linux from one of the game's files |
 
 - `.rvz` and `.iso` images were tested, `.wbfs` was not.
 - devkitPro always installs its newest compiler, 16.2.0 in the Linux tests. The versions that ran on a console so far were built with

@@ -86,11 +86,14 @@ if(WP_TRAINING STREQUAL "use")
         message(WARNING "Building without the counts of switch/training.bin: ${WP_TRAINING_ERROR}")
     endif()
 endif()
+# The build folder as the compiler sees it. A compiler for Windows names it with a drive letter and backslashes, finds no counts under any
+# other name and compiles without them; tools/switch_build.py hands over the right one.
+set(WP_TRAINING_PREFIX "${CMAKE_BINARY_DIR}" CACHE STRING "The build folder's name for the compiler")
 # Only branches are counted: what GCC's library does for the values and call targets needs a register the Switch does not set.
 if(WP_TRAINING STREQUAL "collect")
-    set(WP_TRAINING_OPTIONS -fprofile-generate -fno-profile-values -fprofile-info-section=wp_gcov_info "-fprofile-prefix-path=${CMAKE_BINARY_DIR}")
+    set(WP_TRAINING_OPTIONS -fprofile-generate -fno-profile-values -fprofile-info-section=wp_gcov_info "-fprofile-prefix-path=${WP_TRAINING_PREFIX}")
 elseif(WP_TRAINING STREQUAL "use" AND WP_TRAINING_RESULT EQUAL 0)
-    set(WP_TRAINING_OPTIONS "-fprofile-use=${CMAKE_BINARY_DIR}/training" "-fprofile-prefix-path=${CMAKE_BINARY_DIR}" -fno-profile-values -fprofile-partial-training
+    set(WP_TRAINING_OPTIONS "-fprofile-use=${CMAKE_BINARY_DIR}/training" "-fprofile-prefix-path=${WP_TRAINING_PREFIX}" -fno-profile-values -fprofile-partial-training
         -Wno-missing-profile -Wno-coverage-mismatch)
 endif()
 # Either for a whole target or, if any are named, for some of its files.

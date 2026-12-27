@@ -18,6 +18,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "installer"))
 import ready_shaders  # noqa: E402
+import training  # noqa: E402
 from steps import TOOLS as INSTALLER_TOOLS  # noqa: E402  (the pinned downloads of the PC version's setup)
 
 WINDOWS = sys.platform in ("cygwin", "msys")
@@ -28,6 +29,7 @@ TOOLCHAIN = ROOT / "toolchain"
 EXTRACTED = ROOT / "game" / "extracted"
 GENERATED = ROOT / "build" / "pokepark2" / "generated"
 LOG = ROOT / "logs" / "switch-build.log"
+COUNTS = ROOT / "switch" / "training.bin"
 DISC_ID = "S2LP01"
 OTHER_DISCS = {"S2LE01": "the American version of PokePark 2", "S2LJ01": "the Japanese version of PokePark 2",
                "R8AP01": "the first PokePark", "R8AE01": "the first PokePark", "R8AJ01": "the first PokePark"}
@@ -260,6 +262,17 @@ def missing_parts():
     return [part for part in PARTS if not program(DEVKITPRO / part[1]).is_file()]
 
 
+def compiler_version():
+    """For example 16.2.0, or None when there is no compiler or it does not run."""
+    return version_of([program(DEVKITPRO / PARTS[0][1]), "-dumpfullversion"])
+
+
+def compiler_fit(version):
+    """Below 0 for a compiler that is too old for the counts of often used code, above 0 for one that is too new. Without them
+    the program works, but is slower."""
+    return int(version.split(".")[0]) - training.compiler_of(COUNTS)
+
+
 class PackageManager:
     """devkitPro's pacman: dkp-pacman on macOS and most Linux systems, the system's own on Arch and in MSYS2."""
 
@@ -301,6 +314,12 @@ def install_missing(options):
         for name, details in tools.items():
             install_tool(name, details)
     packages = {part[3] for part in missing_parts()}
+    version = compiler_version()
+    if version and compiler_fit(version) < 0:
+        print(f"\nYour devkitPro has the compiler {version}. This version of the game is made for {training.compiler_of(COUNTS)}: with an older one the\n"
+              "program is slower. An update changes devkitPro for everything else you build with it, too.")
+        if agree_to_install("Update devkitPro's compiler and Switch libraries?", options):
+            packages = {part[3] for part in PARTS}
     ounce = packages & OUNCE_PACKAGES
     common = packages - OUNCE_PACKAGES
     if packages:
@@ -365,6 +384,8 @@ def check_dependencies():
             state = version_of([program(DEVKITPRO / file), "--version"])
             good = state is not None
             state = (state or "does not run").replace("aarch64-none-elf-g++ ", "").replace("aarch64-none-elf-g++.exe ", "")
+            if good and compiler_fit(compiler_version()):
+                state += f" (made for {training.compiler_of(COUNTS)}, so the program will be slower)"
         row(name, state, good, consoles)
     print()
     if not ready:
@@ -555,7 +576,7 @@ def work_folder(options, console):
             raise Problem("The folder for --work has to be in your home folder, because the container only writes there.")
         return folder / f"switch{console}"
     if file_system(ROOT) in UNFIT_FOR_BUILDING:
-        folder = Path.home() / "wonders-beyond-SW-build" / f"switch{console}"
+        folder = Path.home().resolve() / "wonders-beyond-SW-build" / f"switch{console}"
         print(f"This project is on a shared folder or memory card, so the build itself runs in {folder}")
         return folder
     return ROOT / "build" / f"switch{console}"
@@ -582,8 +603,12 @@ def build(options, console):
     cache = folder / "CMakeCache.txt"
     if cache.is_file():
         made_for = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.*)$", cache.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
-        if not made_for or Path(made_for.group(1)).resolve() != ROOT:
+        made_with = [re.search(r'^set\(CMAKE_CXX_COMPILER_VERSION "(.*)"\)$', file.read_text(encoding="utf-8", errors="replace"), re.MULTILINE)
+                     for file in folder.glob("CMakeFiles/*/CMakeCXXCompiler.cmake")]
+        if not made_for or Path(made_for.group(1)).resolve() != ROOT or [found and found.group(1) for found in made_with] != [compiler_version()]:
             shutil.rmtree(folder)
+        else:
+            cache.unlink()  # It keeps the settings of an earlier version of the source. What is compiled already stays.
     print(f"Preparing the build for the {details['console']}...", flush=True)
     settings = list(details["options"])
     if console == 1:
@@ -593,9 +618,9 @@ def build(options, console):
         if not ready_shaders.unpack(shaders):
             raise Problem("The ready-made shaders do not belong to this version of the source. Get a complete, fresh copy of the project.")
         settings.append(f"-DWP_VK_PREBUILT={shaders}")
-    run([tool("cmake"), "-S", ROOT, "-B", folder, "-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={tool('ninja')}", f"-DPython3_EXECUTABLE={sys.executable}",
-         f"-DCMAKE_TOOLCHAIN_FILE={DEVKITPRO / details['toolchain']}", "-DCMAKE_BUILD_TYPE=Release", "-DWP_CODE_OPT=-O2", "-DWP_SWITCH_DIAGNOSTICS=ON"]
-        + settings, "Preparing the build")
+    prepared = run([tool("cmake"), "-S", ROOT, "-B", folder, "-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={tool('ninja')}", f"-DPython3_EXECUTABLE={sys.executable}",
+         f"-DCMAKE_TOOLCHAIN_FILE={DEVKITPRO / details['toolchain']}", "-DCMAKE_BUILD_TYPE=Release", "-DWP_CODE_OPT=-O2", "-DWP_SWITCH_DIAGNOSTICS=ON",
+         "-DWP_TRAINING=use", f"-DWP_TRAINING_PREFIX={shown_path(folder)}"] + settings, "Preparing the build")
     for old in folder.glob("pokeparks*.nro"):
         old.unlink()
     shown = [-1]
@@ -614,7 +639,7 @@ def build(options, console):
 
     print("Building the program. This is the long part, usually several minutes.", flush=True)
     try:
-        run([tool("cmake"), "--build", folder, "--target", "pokepark2_nro", "--parallel", jobs(options)], "Building the program", progress)
+        built = run([tool("cmake"), "--build", folder, "--target", "pokepark2_nro", "--parallel", jobs(options)], "Building the program", progress)
     except Problem as problem:
         raise Problem(f"{problem}\n\nIf it says \"Killed\" or \"out of memory\", start the script again with --jobs 1. What is built already is kept.")
     finally:
@@ -623,6 +648,10 @@ def build(options, console):
     finished = list(folder.glob(f"pokeparks{console}-*.nro"))
     if len(finished) != 1:
         raise Problem(f"The finished program is not where it should be, in {shown_path(folder)}")
+    if "Building without the counts" in prepared or "does not start with profile prefix" in built:
+        print(f"\nThe program is finished, but it will be SLOWER than it should be. The compiler here is {compiler_version()}, and it could not use the\n"
+              f"list of often used code, which is made for {training.compiler_of(COUNTS)}. Look for a newer version of this project, or report it with the file\n"
+              f"{shown_path(LOG)}")
     return finished[0]
 
 
