@@ -10,7 +10,7 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
-## Unreleased
+## v0.8.4-alpha · 2026-12-27
 
 ### Fixed
 - **Friendship portals**: holding the shake button now shakes faster, so 50,000 Friendship Power can be reached at the Seasong Beach portal with every friend. Before, 47,700 was the most the game could count there.
