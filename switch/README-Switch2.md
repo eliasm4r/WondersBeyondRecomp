@@ -4,7 +4,7 @@ The current build is **0.8-prerelease**, see [below](#08-prerelease). It has the
 code; there is no 0.3 to 0.7 for the Switch 2.
 
 **0.2-prerelease** (27 December 2026, `build/dist/pokeparks2-0.2-prerelease.nro`) has the shared changes of the Switch 1 versions 0.2 to 0.5: graphics
-commands, threads, interrupts, mixer and reverb ([`README.md`](README.md)). **It has not run on a console yet**; keep 0.1 on the card to go back.
+commands, threads, interrupts, mixer and reverb ([`README.md`](README.md)). There is no console run of it; 0.8 has the same changes and has run.
 
 **PokéPark Switch 2**, version 0.1-prerelease: `build/dist/pokeparks2-0.1-prerelease.nro`. It is `play10` with a new name, icon and version
 number (see [Versions](#versions)). It carries everything the Switch 1 port gained over to the Switch 2
@@ -16,8 +16,8 @@ none that a program can open. `play2` uses the game's own font there (`canvas.cp
 
 ## 0.8-prerelease
 
-`build/dist/pokeparks2-0.8-prerelease.nro` (27 December 2026). **It has not run on a console yet**, and neither has 0.2; keep 0.1 on the card
-to go back.
+`build/dist/pokeparks2-0.8-prerelease.nro` (27 December 2026). It ran on a console in handheld mode for 12 minutes 39 seconds without a crash,
+see [below](#measured-with-08-on-the-console). **Docked mode has not been tested yet**; keep 0.1 on the card to go back.
 
 ### From the Switch 1 without further work
 
@@ -39,10 +39,34 @@ to go back.
   were dropped and unpacked again. A place is written over when no picture has used it for 8 pictures; the graphics card is at most 3 behind.
 * The log has a new line for each second: textures checked and read, memory used for models, places used again.
 
+### Measured with 0.8 on the console
+
+27 December 2026, 759 s, handheld at scale 2 throughout, nearly all of it in Fd0102.
+
+| Fd0102, 713 s | Average | Lowest or highest |
+| --- | --- | --- |
+| Frames a second | 59.6, at least 59 in 702 s | 15.0 |
+| The same without loading and the 15 fps moments, 697 s | 59.9 | 58.9 |
+| Graphics card per picture | 11.2 ms | 15.0 ms |
+| Game thread busy | 57% | 79% |
+| Drawing thread busy | 32% | 44% |
+
+* No crash and no error from the graphics card. The checks made once in 32 pictures found no model and no texture that had changed
+  unannounced.
+* Three moments of about 1.4 s at 15 fps (230, 371 and 670 s) with both threads mostly idle, see "Frame pacing" in `docs/NOTES.md`. They are
+  left as they are for now.
+* First visit to Fd0301: 34 to 40 fps for about two seconds, while 18 shaders for the picture were still being built.
+* A menu, probably the pause menu, was open for 7 s with about 30 passes: about 59 fps, but 16.2 ms of the 16.7 ms a picture may take.
+* Memory for models: 12.7 of 64 MB. No place had to be used again, so that change has not been put to use on a console.
+* Sound: four gaps in the first 4.5 s, none after.
+* There is no older log from the same area, so how much faster 0.8 is than 0.1 is not known.
+
+Not tested: docked mode, the pause menu there (about 48 fps with `play6`), and more than one change of area.
+
 ### What was measured without a console
 
 There is no emulator for this program. The Vulkan renderer ran on a PC with an AMD graphics chip instead, through the intro into the first
-cave. How much of it arrives on the console is not known.
+cave.
 
 | | Before | 0.8 |
 | --- | --- | --- |
