@@ -15,6 +15,7 @@ constexpr uint32_t kAttractionResult = 12;
 constexpr uint32_t kSharedWin = 13;
 constexpr uint32_t kSharedStep = 14;
 
+bool step_of_arrival(uint32_t list);
 bool shared_step(uint32_t list, const std::string& name);
 struct Vote {
     uint32_t place;

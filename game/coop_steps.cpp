@@ -62,6 +62,7 @@ struct Asked {
 };
 Asked g_asked;
 bool g_repeating = false;
+bool g_on_arrival = false;
 
 std::string text_at(uint32_t address) {
     std::string text;
@@ -190,6 +191,7 @@ bool start_pending(Cpu& c, uint32_t manager, const presence::Event& event) {
     bool started = dispatch(c, manager, event.a, rd32(entry + kEntryTarget), event.b);
     g_repeating = false;
     if (started) {
+        g_on_arrival = false;
         note_started(event.id);
         log::write("online", "step %s starts with the other players", name.c_str());
     }
@@ -200,6 +202,10 @@ bool start_pending(Cpu& c, uint32_t manager, const presence::Event& event) {
 
 bool step_running() {
     return g_running;
+}
+
+bool step_on_arrival() {
+    return g_on_arrival;
 }
 
 bool step_waiting() {
@@ -223,6 +229,7 @@ void step_start(Cpu& c, HleFunction original) {
     std::string name = entry != 0 ? text_at(rd32(entry)) : std::string();
     if (!shared_step(list, name)) {
         original(c);
+        g_on_arrival = c.r[3] != 0 ? step_of_arrival(list) : g_on_arrival;
         return;
     }
     uint32_t hash = hash_of(name);
@@ -246,6 +253,7 @@ void step_start(Cpu& c, HleFunction original) {
     uint32_t target = rd32(entry + kEntryTarget);
     original(c);
     if (c.r[3] != 0) {
+        g_on_arrival = false;
         share(list, index, target, hash);
         log::write("online", "step %s starts for everyone", name.c_str());
     }

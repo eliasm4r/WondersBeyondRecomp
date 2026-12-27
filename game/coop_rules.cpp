@@ -57,11 +57,15 @@ bool merge_items(uint8_t* mine, const uint8_t* theirs) {
 
 }
 
-bool shared_step(uint32_t list, const std::string& name) {
+bool step_of_arrival(uint32_t list) {
     constexpr uint32_t kEnterZone = 0;
-    constexpr uint32_t kCheckObject = 2;
     constexpr uint32_t kBackFromAttraction = 3;
-    if (list == kEnterZone || list == kBackFromAttraction) {
+    return list == kEnterZone || list == kBackFromAttraction;
+}
+
+bool shared_step(uint32_t list, const std::string& name) {
+    constexpr uint32_t kCheckObject = 2;
+    if (step_of_arrival(list)) {
         return false;
     }
     bool chapter = name.size() > 7 && name.compare(0, 7, "Chapter") == 0 && name[7] >= '0' && name[7] <= '9';

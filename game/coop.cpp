@@ -126,6 +126,22 @@ void coop_frame(Cpu& c, bool share) {
     }
 }
 
+std::vector<uint32_t> coop_players_past(Cpu& c, bool challenge) {
+    std::vector<uint32_t> past;
+    uint32_t data = save_data(c);
+    if (!data) {
+        return past;
+    }
+    std::vector<uint8_t> mine = challenge ? read_save(data) : std::vector<uint8_t>();
+    for (const presence::Peer& peer : online::peers()) {
+        auto received = std::find_if(g_received.begin(), g_received.end(), [&](const auto& entry) { return entry.first == peer.id; });
+        if (peer.pose.story > rd16(data) || (challenge && received != g_received.end() && won_beyond(mine.data(), received->second.data()))) {
+            past.push_back(peer.id);
+        }
+    }
+    return past;
+}
+
 int coop_players_here() {
     if (!coop_on()) {
         return 1;

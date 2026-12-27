@@ -874,6 +874,7 @@ void test_coop_rules() {
     CHECK(wp::game::vote_result({{3, 1}, {2, 1}, {1, 0}, {0, 0}}) == 0);
     CHECK(wp::game::vote_result({{0, -1}}) == -1);
     CHECK(wp::game::shared_step(1, "Chapter0530"));
+    CHECK(wp::game::step_of_arrival(0) && wp::game::step_of_arrival(3) && !wp::game::step_of_arrival(1) && !wp::game::shared_step(0, "Chapter0530"));
     CHECK(wp::game::shared_step(7, "Chapter0540"));
     CHECK(wp::game::shared_step(2, "TkPochama00"));
     CHECK(!wp::game::shared_step(0, "Chapter0100"));
