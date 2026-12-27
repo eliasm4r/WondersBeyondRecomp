@@ -68,7 +68,7 @@ The emulator stops at 60 fps: 59.8 on average, 57.2 at the lowest.
 * `WP_CHECK_KEPT=1`: 237,322 times a kept part was unpacked again and compared, no difference.
 * The game's code against 0.6, as for 0.7: the same 27,547 of 28,031 recorded calls end the same, and in 220,000 made-up calls the same nine
   functions differ with the same values as when built like 0.7.
-* The Switch 2 program compiles with the shared changes. It has not been handed out.
+* The Switch 2 has the same shared changes in [its own 0.8](README-Switch2.md#08-prerelease).
 
 ## 0.7-prerelease: the game's own code, translated anew
 

@@ -55,6 +55,7 @@
 #endif
 #include "wp/touch.h"
 #include "wp/video.h"
+#include "wp/written.h"
 
 #ifdef __SWITCH__
 // What most of the game needs, so that the first start already prepares it.
@@ -250,6 +251,7 @@ struct CachedTexture {
     uint32_t format = 0;
     uint32_t levels = 0;
     uint64_t verified_epoch = ~0ull;
+    TextureMemory memory;
     bool mipmaps = false;
     bool custom = false;
 };
@@ -450,6 +452,8 @@ bool g_log_gx = std::getenv("WP_LOG_GX") != nullptr;
 bool g_logged_palette = false;
 bool g_logged_copy_format = false;
 uint64_t g_frame = 0;
+uint32_t g_textures_checked = 0;
+uint64_t g_texture_bytes_read = 0;
 uint64_t g_texture_epoch = 0;
 int g_scale = 1;
 uint32_t g_batches = 0;
@@ -2878,7 +2882,10 @@ Image* texture_for(uint32_t map) {
     if (matches() && entry.verified_epoch == g_texture_epoch) {
         return use(entry);
     }
-    uint64_t hash = texture_hash(request);
+    bool read = false;
+    uint64_t hash = texture_hash(request, entry.memory, g_frame, read);
+    g_textures_checked++;
+    g_texture_bytes_read += read ? request.total : 0;
     if (matches() && entry.hash == hash) {
         entry.verified_epoch = g_texture_epoch;
         return use(entry);
@@ -3009,6 +3016,7 @@ uint32_t g_run_kept = 0;
 uint32_t g_run_kept_indices = 0;
 uint32_t g_kept_vertex_used = 0;
 uint32_t g_kept_index_used = 0;
+uint32_t g_kept_again = 0; // How often a new version went where an old one was.
 uint32_t g_kept_generation = 1;
 
 struct RecordedDraw {
@@ -3704,6 +3712,7 @@ bool write_back(const PendingWriteBack& pending, bool wait) {
             std::memcpy(row + bx * bytes, block, bytes);
         }
     }
+    written::mark(pending.address, blocks_y * pending.row_bytes);
     return true;
 }
 
@@ -4310,6 +4319,11 @@ void report_frame_figures() {
     if (g_gpu_time > 0.0) {
         g_picture_cost = g_gpu_time / (frames + g_replays);
     }
+    log::write("video", "Vulkan: %u textures checked, %llu KB of them read; %u of %u KB for models used, %u places used again", g_textures_checked,
+               static_cast<unsigned long long>(g_texture_bytes_read >> 10), g_kept_vertex_used >> 10, kKeptVertexBytes >> 10, g_kept_again);
+    g_textures_checked = 0;
+    g_texture_bytes_read = 0;
+    g_kept_again = 0;
     log::write("video", "Vulkan: %u copies kept out of RAM because the game makes them all the time", g_copies_not_written);
     g_copies_not_written = 0;
     double elapsed = std::chrono::duration<double>(now - logged).count();
@@ -4683,13 +4697,15 @@ bool fill_kept(Buffer& target, uint32_t offset, const void* data, uint32_t bytes
 
 }
 
-bool keep_run(const VertexRun& run, const uint8_t* vertices, const uint16_t* indices, KeptRun& kept, bool) {
+bool keep_run(const VertexRun& run, const uint8_t* vertices, const uint16_t* indices, KeptRun& kept, bool placed) {
     if (!initialize()) {
         return false;
     }
     uint32_t bytes = run.vertices * run.stride;
-    uint32_t vertex = (g_kept_vertex_used + run.stride - 1) / run.stride * run.stride;
-    uint32_t index = g_kept_index_used;
+    // A place no picture has used for a while takes the new vertices: copy_frame() has waited for all pictures but the last few.
+    const bool again = placed && kept.generation == g_kept_generation;
+    uint32_t vertex = again ? kept.vertex : (g_kept_vertex_used + run.stride - 1) / run.stride * run.stride;
+    uint32_t index = again ? kept.index : g_kept_index_used;
     if (vertex + bytes > kKeptVertexBytes || (index + run.indices) * sizeof(uint16_t) > kKeptIndexBytes) {
         return false;
     }
@@ -4697,6 +4713,10 @@ bool keep_run(const VertexRun& run, const uint8_t* vertices, const uint16_t* ind
         !fill_kept(g_device.kept_indices, index * static_cast<uint32_t>(sizeof(uint16_t)), indices, run.indices * static_cast<uint32_t>(sizeof(uint16_t)),
                    VK_PIPELINE_STAGE_VERTEX_INPUT_BIT, VK_ACCESS_INDEX_READ_BIT)) {
         return false;
+    }
+    if (again) {
+        g_kept_again++;
+        return true;
     }
     kept.vertex = vertex;
     kept.index = index;

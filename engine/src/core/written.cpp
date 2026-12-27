@@ -38,11 +38,7 @@ void flushed(uint32_t address, uint32_t size) {
 }
 
 bool known() {
-#ifdef __SWITCH2__
-    return false; // Fast enough without, and not tried there yet.
-#else
     return g_mode != 0 && g_flushes_seen.load(std::memory_order_relaxed);
-#endif
 }
 
 bool recheck(uint64_t frame, uint64_t salt) {

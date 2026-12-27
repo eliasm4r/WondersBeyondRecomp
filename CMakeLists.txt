@@ -33,15 +33,17 @@ endif()
 
 set(WP_BUILD "2612-190")
 set(WP_VERSION "0.8.1-alpha")
-# The Switch ports are named and numbered on their own, each console by itself. WP_VERSION above is the release they are based on.
+# The Switch ports have names and a number of their own, the same number for both consoles. WP_VERSION above is the release they are
+# based on.
+set(WP_SWITCH_VERSION "0.8-prerelease")
 if(NINTENDO_SWITCH2)
     set(WP_SWITCH_TITLE "PokéPark Switch 2")
     set(WP_SWITCH_FILE "pokeparks2")
-    set(WP_VERSION "0.2-prerelease")
+    set(WP_VERSION "${WP_SWITCH_VERSION}")
 elseif(WP_SWITCH)
     set(WP_SWITCH_TITLE "PokéPark Switch")
     set(WP_SWITCH_FILE "pokeparks1")
-    set(WP_VERSION "0.8-prerelease")
+    set(WP_VERSION "${WP_SWITCH_VERSION}")
     set(WP_SWITCH_RENDERER "opengl" CACHE STRING "What draws the pictures on the Switch 1: opengl or deko3d")
     set_property(CACHE WP_SWITCH_RENDERER PROPERTY STRINGS opengl deko3d)
     if(NOT WP_SWITCH_RENDERER MATCHES "^(opengl|deko3d)$")
@@ -54,18 +56,22 @@ option(WP_TRACE_CALLS "Record every guest function entry for diagnostics (slower
 option(WP_CONSOLE "Build the game as a console program" OFF)
 set(WP_CODE_OPT "-O1" CACHE STRING "Optimization flag for the translated game code")
 
-# Switch 1: which code of the game runs often, counted during play. "collect" builds the program that counts, "use" gives the
-# counts in switch/training.bin to the compiler (tools/training.py). A function that has changed since is compiled without.
+# Which code of the game runs often, counted during play. "collect" builds the program that counts, for the Switch 1 only. "use" gives
+# the counts in switch/training.bin to the compiler (tools/training.py), for both consoles. A function that has changed since, or is
+# another one on the Switch 2, is compiled without.
 set(WP_TRAINING_FILE "${CMAKE_SOURCE_DIR}/switch/training.bin")
 set(WP_TRAINING_DEFAULT OFF)
-if(WP_SWITCH AND NOT NINTENDO_SWITCH2 AND EXISTS "${WP_TRAINING_FILE}")
+if(WP_SWITCH AND EXISTS "${WP_TRAINING_FILE}")
     set(WP_TRAINING_DEFAULT use)
 endif()
-set(WP_TRAINING "${WP_TRAINING_DEFAULT}" CACHE STRING "Switch 1: OFF, collect or use")
+set(WP_TRAINING "${WP_TRAINING_DEFAULT}" CACHE STRING "Switch: OFF, collect (Switch 1 only) or use")
 set_property(CACHE WP_TRAINING PROPERTY STRINGS OFF collect use)
 if(NOT WP_TRAINING STREQUAL "OFF")
-    if(NOT WP_SWITCH OR NINTENDO_SWITCH2)
-        message(FATAL_ERROR "WP_TRAINING is for Switch 1 builds")
+    if(NOT WP_SWITCH)
+        message(FATAL_ERROR "WP_TRAINING is for Switch builds")
+    endif()
+    if(NINTENDO_SWITCH2 AND WP_TRAINING STREQUAL "collect")
+        message(FATAL_ERROR "The counting program is for the Switch 1")
     endif()
     if(NOT WP_TRAINING MATCHES "^(collect|use)$")
         message(FATAL_ERROR "WP_TRAINING must be OFF, collect or use")

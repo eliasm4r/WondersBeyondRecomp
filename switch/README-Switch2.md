@@ -1,5 +1,8 @@
 # Switch 2 build
 
+The current build is **0.8-prerelease**, see [below](#08-prerelease). It has the same number as the Switch 1 build with the same shared
+code; there is no 0.3 to 0.7 for the Switch 2.
+
 **0.2-prerelease** (27 December 2026, `build/dist/pokeparks2-0.2-prerelease.nro`) has the shared changes of the Switch 1 versions 0.2 to 0.5: graphics
 commands, threads, interrupts, mixer and reverb ([`README.md`](README.md)). **It has not run on a console yet**; keep 0.1 on the card to go back.
 
@@ -11,13 +14,65 @@ the code and from other ports' notes, not from a measurement.
 `play1` showed no frame rate counter on the console: its font was looked for among the system's fonts, and the console has
 none that a program can open. `play2` uses the game's own font there (`canvas.cpp`).
 
+## 0.8-prerelease
+
+`build/dist/pokeparks2-0.8-prerelease.nro` (27 December 2026). **It has not run on a console yet**, and neither has 0.2; keep 0.1 on the card
+to go back.
+
+### From the Switch 1 without further work
+
+* The game's own code translated anew (0.7): about half the instructions.
+* Models are unpacked in columns, a color that no pixel reads no longer makes the game unpack them again, and up to four versions of a
+  model part are kept (0.8).
+
+[`README.md`](README.md) describes both. They are shared code.
+
+### New for the Switch 2
+
+* **Memory is no longer compared for every picture** (`wp/written.h`), as on the Switch 1 since 0.3: models and textures are only read again
+  when the game has announced a change there, and once in 32 pictures in any case. The Vulkan renderer now keeps in mind the state of each
+  texture's memory, and it announces the copies of the picture it writes to memory itself. Without that, textures made from them stay as they
+  were. `WP_WATCH_WRITES=0` turns it off, `2` compares everything and logs what was missed.
+* **The game's code and the shared drawing code are arranged by use**, with the counts of the Switch 1 (`switch/training.bin`). The
+  counting program itself is for the Switch 1 only. The Vulkan renderer has no counts.
+* **The memory of old model versions is used again.** Until now every new version took a new place, and when the 64 MB were full, all models
+  were dropped and unpacked again. A place is written over when no picture has used it for 8 pictures; the graphics card is at most 3 behind.
+* The log has a new line for each second: textures checked and read, memory used for models, places used again.
+
+### What was measured without a console
+
+There is no emulator for this program. The Vulkan renderer ran on a PC with an AMD graphics chip instead, through the intro into the first
+cave. How much of it arrives on the console is not known.
+
+| | Before | 0.8 |
+| --- | --- | --- |
+| Textures read in a second | 200 MB | 6 MB |
+| Models compared in a second | 88 MB | 4 MB |
+| Drawing thread, share of the time | 12.2% | 5.8% |
+| The game's own code, one recorded picture, built for this console, on a model of the Switch 1's processor | 1.55 ms | 1.43 ms |
+
+"Before" is today's code with the change in question turned off, not 0.2.
+
+### What was tested without a console
+
+* The game's code as built for this console, against 0.6 of the Switch 1: the same results as those of the Switch 1's 0.8, 27,547 recorded
+  calls the same and the same twelve and nine known differences.
+* Unpacking built for this console: 200,000 random vertex formats, no difference.
+* `WP_WATCH_WRITES=2` for 170 s: nothing had changed unannounced. The same with every copy of the picture read back from memory. Without the
+  new announcement that second run does find outdated textures.
+* `WP_CHECK_KEPT=1`: 294,378 kept model parts compared, no difference.
+* Models made to change every 12 pictures: 33,457 places used again, none that the graphics card still needed, and the contents right each
+  time everything was compared. The same at 120 Hz with in-between pictures. A version that writes over places too early is found out.
+* 24 pictures of the old and the new way next to each other: they differ in the time and the camera's position, as two runs of the same
+  program do. The three that differed most were looked at, nothing was missing or outdated.
+
 ## On the SD card
 
 Copy the whole `switch/WBrecomp` folder of the Switch 1 card, with the saves in it, and add the new NRO:
 
 ```text
 switch/WBrecomp/
-  pokeparks2-0.1-prerelease.nro
+  pokeparks2-<version>.nro
   game/extracted/...
   (settings, virtual NAND and logs from the Switch 1, if there are any)
 ```
@@ -76,11 +131,14 @@ in `build/dist` is made by hand.
 
 ## Versions
 
-The title, file name and version of both consoles are set in the main `CMakeLists.txt` (`WP_SWITCH_TITLE`, `WP_SWITCH_FILE`, `WP_VERSION`);
+The titles, file names and the version of both consoles are set in the main `CMakeLists.txt` (`WP_SWITCH_TITLE`, `WP_SWITCH_FILE`,
+`WP_SWITCH_VERSION`);
 the icon is `switch/icon.jpg`, made from `newicon.png` (256x256, baseline JPEG).
 
 - Every build that is handed out gets the next number: 0.1-prerelease, 0.2-prerelease, ... 0.9, 0.10. No 1.0 and no dropping of
-  "prerelease" unless the user asks. Each console counts for itself.
+  "prerelease" unless the user asks.
+- From 0.8 on both consoles have the same number. If only one of them gets a build, the other one skips that number. Before that each
+  console counted for itself, so 0.2 is not the same on both.
 - Each one is tagged in Git: `switch-2-v0.1-prerelease`, `switch-1-v0.1-prerelease`.
 - The first line of `pokepark2.log` names the version. The options menu shows it too (Advanced).
 - Based on WondersBeyondRecomp 0.8.1-alpha. Builds up to `play10` carried that number.
