@@ -207,6 +207,7 @@ struct Program {
 
 struct Pipeline {
     uint32_t programs[2] = {};
+    uint32_t active = 0; // Which program Uniform1i() and its like are for while the pipeline is in use.
 };
 
 /// Objects by the names OpenGL gives out.
@@ -2056,12 +2057,21 @@ void set_uniform(GLuint name, GLint location, const void* values, uint32_t bytes
     }
 }
 
-void APIENTRY Uniform1i(GLint location, GLint value) { set_uniform(g.program, location, &value, 4); }
-void APIENTRY Uniform1f(GLint location, GLfloat value) { set_uniform(g.program, location, &value, 4); }
+/// The program in use, or the one that ActiveShaderProgram() named for the pipeline in use.
+uint32_t active_program() {
+    if (g.program != 0) {
+        return g.program;
+    }
+    const Pipeline* pipeline = g.pipelines.find(g.pipeline);
+    return pipeline ? pipeline->active : 0;
+}
+
+void APIENTRY Uniform1i(GLint location, GLint value) { set_uniform(active_program(), location, &value, 4); }
+void APIENTRY Uniform1f(GLint location, GLfloat value) { set_uniform(active_program(), location, &value, 4); }
 
 void APIENTRY Uniform4f(GLint location, GLfloat x, GLfloat y, GLfloat z, GLfloat w) {
     const float values[4] = {x, y, z, w};
-    set_uniform(g.program, location, values, sizeof values);
+    set_uniform(active_program(), location, values, sizeof values);
 }
 
 void APIENTRY ProgramUniform4fv(GLuint program, GLint location, GLsizei count, const GLfloat* values) {
@@ -2096,8 +2106,12 @@ void APIENTRY UseProgramStages(GLuint name, GLbitfield stages, GLuint program) {
     }
 }
 
-// The constants of a pipeline's vertex program are set as if it was in use, see join_stages().
-void APIENTRY ActiveShaderProgram(GLuint, GLuint) {}
+void APIENTRY ActiveShaderProgram(GLuint name, GLuint program) {
+    if (Pipeline* pipeline = g.pipelines.find(name)) {
+        pipeline->active = program;
+    }
+}
+
 void APIENTRY ValidateProgramPipeline(GLuint) {}
 void APIENTRY GetProgramPipelineiv(GLuint, GLenum, GLint* value) { *value = GL_TRUE; }
 

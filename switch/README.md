@@ -4,14 +4,39 @@ The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
-loading. It has not run on a console. The current build is [0.5-prerelease](#05-prerelease-the-deko3d-crash).
+loading. It has not run on a console. The current build is
+[0.6-prerelease](#06-prerelease-the-cause-of-the-deko3d-crash).
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
 
+## 0.6-prerelease: the cause of the deko3d crash
+
+`pokeparks1-0.6-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet.**
+
+### What 0.5 showed on the console
+
+It stopped while a save loaded, like 0.4: `kind 31, address 0x0608bff000 is not there, reading`. So the early depth rejection and the
+caches, the suspects of 0.5, were not the cause.
+
+### The cause
+
+While a shader is still being built, its batches are drawn with one general shader. It learns from a constant (`run_row`) where its values
+stand in a list. The renderer names the program such constants are for with `ActiveShaderProgram`, and that function was empty in
+`gl_deko.cpp` since 0.2. The constant never arrived, the shader read far outside the list, and the graphics chip stopped. The menus and the
+first cave have all their shaders from the start, which is why only a loaded save showed it.
+
+`gl_deko.cpp` now remembers the program and sets the constants there.
+
+### What was tested without a console
+
+The emulator, handheld, with `WP_GENERIC_SHADER=1`, which draws everything with the general shader: a black scene in 0.5, the right picture
+in 0.6. A normal run of three minutes looks like 0.5 and is as fast. The emulator ignores wrong addresses, so only a console can show that
+the crash is gone.
+
 ## 0.5-prerelease: the deko3d crash
 
-`pokeparks1-0.5-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet**, so it is open whether the crash is gone.
+`pokeparks1-0.5-prerelease-deko3d.nro`, deko3d only. The console showed that it does not repair the crash, see 0.6.
 
 ### What 0.4 showed on the console
 
