@@ -74,6 +74,55 @@ int vote_result(std::vector<Vote> votes) {
     return std::max_element(votes.begin(), votes.end(), [&](const Vote& a, const Vote& b) { return count(a) < count(b); })->answer;
 }
 
+void NpcLeads::heard(uint32_t number, uint32_t player, uint16_t term, uint64_t step) {
+    Lead& lead = m_leads.try_emplace(number, Lead{0, 0, step, step}).first->second;
+    int newer = static_cast<int16_t>(static_cast<uint16_t>(term - lead.term));
+    if (lead.player != 0 && (newer < 0 || (newer == 0 && player > lead.player))) {
+        return;
+    }
+    if (lead.player != player) {
+        lead.since = step;
+    }
+    lead.player = player;
+    lead.term = term;
+    lead.heard = step;
+}
+
+bool NpcLeads::decide(uint32_t number, uint32_t own, bool nearest, float own_gap, float leader_gap, uint64_t wait, uint64_t step) {
+    constexpr uint64_t kQuiet = 90;
+    constexpr uint64_t kSteady = 30;
+    constexpr float kCloser = 1.25f;
+    constexpr float kCloserBy = 3.0f;
+    constexpr float kTouching = 3.0f;
+    constexpr float kTouchingBy = 0.5f;
+    Lead& lead = m_leads.try_emplace(number, Lead{0, 0, step, step}).first->second;
+    if (lead.player == own) {
+        lead.heard = step;
+        return true;
+    }
+    bool quiet = lead.player == 0 ? step - lead.since >= wait : step - lead.heard >= kQuiet + wait;
+    bool closer = lead.player != 0 && nearest && step - lead.since >= kSteady && (own_gap < kTouching ? own_gap + kTouchingBy : own_gap * kCloser + kCloserBy) < leader_gap;
+    if (!quiet && !closer) {
+        return false;
+    }
+    take(number, own, step);
+    return true;
+}
+
+void NpcLeads::take(uint32_t number, uint32_t own, uint64_t step) {
+    m_leads[number] = {own, static_cast<uint16_t>(term(number) + 1), step, step};
+}
+
+uint32_t NpcLeads::leader(uint32_t number) const {
+    auto lead = m_leads.find(number);
+    return lead == m_leads.end() ? 0 : lead->second.player;
+}
+
+uint16_t NpcLeads::term(uint32_t number) const {
+    auto lead = m_leads.find(number);
+    return lead == m_leads.end() ? 0 : lead->second.term;
+}
+
 size_t event_to_drop(const std::vector<presence::Event>& events) {
     for (size_t i = 0; i < events.size(); i++) {
         if (events[i].kind != kSharedHit && events[i].kind != kAttractionResult && events[i].kind != kSharedWin && events[i].kind != kSharedStep) {

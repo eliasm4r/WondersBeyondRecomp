@@ -271,6 +271,11 @@ void note_changes(const std::vector<presence::Peer>& before, const std::vector<p
     }
 }
 
+std::vector<presence::Npc> g_npcs_moving;
+std::vector<presence::Npc> g_npcs_still;
+std::map<uint32_t, uint32_t> g_npcs_sent;
+uint32_t g_npcs_turn = 0;
+
 void pump_loop(std::shared_ptr<Session> session) {
     const Clock::time_point started = Clock::now();
     Clock::time_point next_send = started;
@@ -288,6 +293,7 @@ void pump_loop(std::shared_ptr<Session> session) {
             current_chat(pose, Clock::now());
             if (Clock::now() >= next_send) {
                 next_progress_chunk(pose);
+                pose.npcs = presence::pick_npcs(g_npcs_moving, g_npcs_still, g_npcs_sent, ++g_npcs_turn);
                 pose.buttons = g_buttons_held | g_buttons_pressed.exchange(0);
             }
             pose.input_frame = g_input_frame;
@@ -872,14 +878,16 @@ void set_talk(uint32_t talk, uint32_t boxes_read, uint32_t answer) {
 }
 
 uint32_t g_story = 0;
-std::vector<presence::Npc> g_npcs;
 
-void set_npcs(uint32_t story, const std::vector<presence::Npc>& npcs) {
+void set_npcs(uint32_t story, const std::vector<presence::Npc>& moving, const std::vector<presence::Npc>& still) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_story = story;
-    g_npcs = npcs;
+    g_npcs_moving = moving;
+    g_npcs_still = still;
+    if (moving.empty() && still.empty()) {
+        g_npcs_sent.clear();
+    }
     g_pose.story = story;
-    g_pose.npcs = npcs;
 }
 
 void set_position(const std::array<float, 3>& position) {
@@ -909,7 +917,6 @@ void update(const std::array<float, 3>& position, uint32_t zone, const presence:
     g_pose.boxes_read = g_boxes_read;
     g_pose.answer = g_answer;
     g_pose.story = g_story;
-    g_pose.npcs = g_npcs;
     g_pose.color = own_color_index();
     if (g_pose.color != 0 && g_session) {
         for (const auto& player : given_colors(0)) {

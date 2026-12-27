@@ -61,7 +61,7 @@ void set_holds(bool holds);
 bool holds();
 void set_zone(uint32_t zone);
 void set_talk(uint32_t talk, uint32_t boxes_read, uint32_t answer = 0);
-void set_npcs(uint32_t story, const std::vector<presence::Npc>& npcs);
+void set_npcs(uint32_t story, const std::vector<presence::Npc>& moving, const std::vector<presence::Npc>& still);
 void set_position(const std::array<float, 3>& position);
 void set_lobby(bool ready, bool launch);
 void set_buttons(uint32_t held);

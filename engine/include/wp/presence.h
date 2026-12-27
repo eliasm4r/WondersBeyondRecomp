@@ -3,13 +3,15 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace wp::presence {
 
 constexpr size_t kMostEvents = 11;
-constexpr size_t kMostNpcs = 4;
+constexpr size_t kMostNpcs = 7;
+constexpr size_t kKeptNpcs = 64;
 constexpr size_t kChatCharacters = 100;
 constexpr size_t kChatBytes = 160;
 constexpr size_t kProgressChunk = 64;
@@ -43,7 +45,16 @@ struct Npc {
     uint32_t number = 0;
     std::array<float, 3> position{};
     float heading = 0.0f;
+    uint16_t term = 0;
+    uint16_t motion = 0;
+    uint8_t motion_serial = 0;
+    uint32_t sent_ms = 0;
+    uint32_t packet = 0;
 };
+
+bool npc_in_reach(const Npc& npc);
+
+std::vector<Npc> pick_npcs(const std::vector<Npc>& moving, const std::vector<Npc>& still, std::map<uint32_t, uint32_t>& sent, uint32_t turn);
 
 constexpr size_t kInputFrames = 16;
 

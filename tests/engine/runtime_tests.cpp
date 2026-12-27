@@ -366,6 +366,30 @@ void test_presence() {
         saw_waiting = saw_waiting || (peer.name == "First" && peer.pose.waiting == wp::presence::kWaitingAttraction);
     }
     CHECK(saw_waiting);
+    waiting.waiting = wp::presence::kAloneAtAttraction;
+    waiting.story = 3070;
+    waiting.sent_ms = 5000;
+    waiting.npcs = {{0x10150000, {82.375f, -9.5f, -2010.125f}, -90.0f, 7, 0xbeef, 9}};
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.21);
+    waiting.npcs = {{0x10160000, {1.0f, 2.0f, 3.0f}, 179.0f, 1}};
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.22);
+    bool saw_npcs = false;
+    for (const auto& peer : second.peers()) {
+        if (peer.name != "First" || peer.pose.npcs.size() != 2) {
+            continue;
+        }
+        const wp::presence::Npc& kept = peer.pose.npcs[1];
+        saw_npcs = peer.pose.waiting == wp::presence::kAloneAtAttraction && peer.pose.npcs[0].number == 0x10160000 && kept.number == 0x10150000 && kept.position[0] == 82.375f &&
+                   kept.position[2] == -2010.125f && std::fabs(kept.heading + 90.0f) < 0.1f && kept.term == 7 && kept.motion == 0xbeef && kept.motion_serial == 9 && kept.sent_ms == 5000;
+    }
+    CHECK(saw_npcs);
+    CHECK(!wp::presence::npc_in_reach({1, {5000.0f, 0.0f, 0.0f}, 0.0f}));
+    waiting.waiting = wp::presence::kWaitingAttraction;
+    waiting.npcs.clear();
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.23);
     bool host_saw_waiting = false;
     for (const auto& peer : host.peers()) {
         host_saw_waiting = host_saw_waiting || (peer.name == "First" && peer.pose.waiting == wp::presence::kWaitingAttraction);
@@ -735,6 +759,60 @@ void test_presence_session() {
     std::vector<uint8_t> message;
     int opcode = 0;
     CHECK(wp::relay::unframe(huge, message, opcode) && opcode == 8);
+}
+
+void test_npc_leads() {
+    wp::game::NpcLeads one;
+    wp::game::NpcLeads two;
+    CHECK(!one.decide(5, 1, true, 2.0f, 2.0f, 60, 100) && !two.decide(5, 2, false, 2.0f, 2.0f, 90, 100));
+    CHECK(one.decide(5, 1, true, 2.0f, 2.0f, 60, 160) && one.term(5) == 1);
+    two.heard(5, 1, one.term(5), 165);
+    CHECK(!two.decide(5, 2, false, 9.0f, 8.0f, 90, 200) && two.leader(5) == 1);
+    CHECK(!two.decide(5, 2, true, 8.0f, 9.0f, 90, 210));
+    two.heard(5, 1, one.term(5), 210);
+    CHECK(two.decide(5, 2, true, 2.0f, 30.0f, 90, 220) && two.term(5) == 2);
+    one.heard(5, 2, two.term(5), 221);
+    CHECK(!one.decide(5, 1, false, 30.0f, 2.0f, 60, 222) && one.leader(5) == 2);
+    two.heard(5, 1, 1, 223);
+    CHECK(two.leader(5) == 2);
+    CHECK(!one.decide(5, 1, false, 30.0f, 2.0f, 60, 370) && one.decide(5, 1, false, 30.0f, 2.0f, 60, 371) && one.term(5) == 3);
+    wp::game::NpcLeads three;
+    three.decide(5, 3, true, 0.0f, 0.0f, 0, 0);
+    three.heard(5, 1, 1, 1);
+    CHECK(three.leader(5) == 1);
+    three.heard(5, 2, 1, 2);
+    CHECK(three.leader(5) == 1);
+    three.take(5, 3, 3);
+    CHECK(three.leader(5) == 3 && three.term(5) == 2 && three.decide(5, 3, false, 50.0f, 1.0f, 60, 4));
+    one.heard(6, 2, 1, 400);
+    CHECK(!one.decide(6, 1, true, 2.0f, 2.3f, 60, 440) && one.decide(6, 1, true, 2.0f, 2.6f, 60, 440));
+    wp::game::NpcLeads wrapped;
+    wrapped.heard(5, 1, 0xffff, 1);
+    wrapped.heard(5, 2, 0, 2);
+    CHECK(wrapped.leader(5) == 2);
+    std::vector<wp::presence::Npc> moving;
+    std::vector<wp::presence::Npc> still;
+    for (uint32_t i = 0; i < 16; i++) {
+        moving.push_back({100 + i, {}, 0.0f});
+        still.push_back({200 + i, {}, 0.0f});
+    }
+    std::map<uint32_t, uint32_t> sent;
+    std::map<uint32_t, int> times;
+    for (uint32_t turn = 1; turn <= 32; turn++) {
+        std::vector<wp::presence::Npc> picked = wp::presence::pick_npcs(moving, still, sent, turn);
+        CHECK(picked.size() == wp::presence::kMostNpcs);
+        for (const wp::presence::Npc& npc : picked) {
+            times[npc.number]++;
+        }
+    }
+    CHECK(times.size() == 32);
+    for (const auto& [number, count] : times) {
+        CHECK(number < 200 ? count >= 8 && count <= 11 : count == 4);
+    }
+    sent.clear();
+    CHECK(wp::presence::pick_npcs({moving[0]}, still, sent, 1).size() == wp::presence::kMostNpcs);
+    CHECK(wp::presence::pick_npcs(moving, {}, sent, 2).size() == wp::presence::kMostNpcs);
+    CHECK(wp::presence::pick_npcs({}, {}, sent, 3).empty());
 }
 
 void test_coop_rules() {
@@ -3825,6 +3903,7 @@ int main() {
     test_disc_drive();
     test_save_backups();
     test_presence();
+    test_npc_leads();
     test_coop_rules();
     test_chat();
     test_text_entry();

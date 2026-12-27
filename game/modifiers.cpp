@@ -946,14 +946,18 @@ void motion_start(Cpu& c, HleFunction original) {
     if (c.r[8] == kWholeBody && puppets_blocks_motion(c.r[4])) {
         c.r[8] = 0;
     }
-    if (c.r[4] == g_controlled_accessor && c.r[6] && c.r[8] == kWholeBody) {
+    if (c.r[6] && c.r[8] == kWholeBody) {
         std::string name;
         for (uint32_t i = 0; i < kLongestMotion && rd8(c.r[6] + i); i++) {
             name.push_back(static_cast<char>(rd8(c.r[6] + i)));
         }
-        g_motion = name;
-        g_motion_flags = c.r[7];
-        g_motion_serial++;
+        if (c.r[4] == g_controlled_accessor) {
+            g_motion = name;
+            g_motion_flags = c.r[7];
+            g_motion_serial++;
+        } else if (pokemon_motion(c.r[4], name, c.r[7])) {
+            c.r[8] = 0;
+        }
     }
     original(c);
 }

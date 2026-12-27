@@ -28,7 +28,7 @@ namespace wp::presence {
 
 namespace {
 
-constexpr uint32_t kMagic = 0x57425236;
+constexpr uint32_t kMagic = 0x57425237;
 constexpr uint32_t kGoodbye = 0x57425258;
 constexpr size_t kGoodbyeBytes = 8;
 constexpr size_t kVersionAt = 28;
@@ -54,7 +54,10 @@ constexpr size_t kInputsAt = kInputFrameAt + 4;
 constexpr size_t kTalkAt = kInputsAt + 6 * kInputFrames;
 constexpr size_t kStoryAt = kTalkAt + 12;
 constexpr size_t kNpcsAt = kStoryAt + 4;
-constexpr size_t kNpcBytes = 20;
+constexpr size_t kNpcBytes = 17;
+constexpr float kNpcScale = 8.0f;
+constexpr float kNpcReach = 4000.0f;
+constexpr float kTurnScale = 65536.0f / 360.0f;
 constexpr size_t kPacketBytes = kNpcsAt + kMostNpcs * kNpcBytes;
 constexpr uint32_t kFlagHosting = 1;
 constexpr uint32_t kFlagWaiting = 2;
@@ -64,6 +67,7 @@ constexpr uint32_t kFlagSkip = 0x20;
 constexpr uint32_t kFlagReady = 0x40;
 constexpr uint32_t kFlagLaunch = 0x80;
 constexpr uint32_t kFlagHolds = 0x10000;
+constexpr uint32_t kFlagWaitingHigh = 0x20000;
 constexpr size_t kProgressBytes = 8 + kProgressChunk;
 constexpr uint32_t kColorShift = 8;
 constexpr int kLongestPing = 10000;
@@ -97,6 +101,15 @@ uint32_t get32(const uint8_t* in) {
         value |= static_cast<uint32_t>(in[i]) << (8 * i);
     }
     return value;
+}
+
+void put16(uint8_t* out, uint16_t value) {
+    out[0] = static_cast<uint8_t>(value);
+    out[1] = static_cast<uint8_t>(value >> 8);
+}
+
+uint16_t get16(const uint8_t* in) {
+    return static_cast<uint16_t>(in[0] | in[1] << 8);
 }
 
 std::string clean_name(const char* text, size_t size, size_t limit = kNameBytes) {
@@ -147,7 +160,7 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.pose.ready = (get32(data + kFlagsAt) & kFlagReady) != 0;
     peer.pose.launch = (get32(data + kFlagsAt) & kFlagLaunch) != 0;
     peer.pose.holds = (get32(data + kFlagsAt) & kFlagHolds) != 0;
-    peer.pose.waiting = (get32(data + kFlagsAt) & kFlagWaiting) != 0 ? static_cast<uint8_t>(1 + ((get32(data + kFlagsAt) >> kWaitingShift) & 3)) : kNotWaiting;
+    peer.pose.waiting = (get32(data + kFlagsAt) & kFlagWaiting) != 0 ? static_cast<uint8_t>(1 + ((get32(data + kFlagsAt) >> kWaitingShift) & 3) + ((get32(data + kFlagsAt) & kFlagWaitingHigh) != 0 ? 4 : 0)) : kNotWaiting;
     peer.clock = get32(data + kClockAt);
     peer.echo_id = get32(data + kEchoIdAt);
     peer.echo_time = get32(data + kEchoTimeAt);
@@ -161,15 +174,18 @@ bool decode(const uint8_t* data, size_t size, Peer& peer) {
     peer.pose.npcs.clear();
     for (size_t i = 0; i < std::min<size_t>(get32(data + kStoryAt) & 0xFFFF, kMostNpcs); i++) {
         const uint8_t* at = data + kNpcsAt + i * kNpcBytes;
-        std::array<float, 4> numbers;
-        for (size_t n = 0; n < numbers.size(); n++) {
-            uint32_t bits = get32(at + 4 + 4 * n);
-            std::memcpy(&numbers[n], &bits, sizeof bits);
-            if (!std::isfinite(numbers[n]) || std::fabs(numbers[n]) > kLargestCoordinate) {
-                return false;
-            }
+        Npc npc;
+        npc.number = get32(at);
+        for (size_t axis = 0; axis < npc.position.size(); axis++) {
+            npc.position[axis] = static_cast<float>(static_cast<int16_t>(get16(at + 4 + 2 * axis))) / kNpcScale;
         }
-        peer.pose.npcs.push_back({get32(at), {numbers[0], numbers[1], numbers[2]}, numbers[3]});
+        npc.heading = static_cast<float>(static_cast<int16_t>(get16(at + 10))) / kTurnScale;
+        npc.term = get16(at + 12);
+        npc.motion = get16(at + 14);
+        npc.motion_serial = at[16];
+        npc.sent_ms = peer.pose.sent_ms;
+        npc.packet = peer.sequence;
+        peer.pose.npcs.push_back(npc);
     }
     for (size_t i = 0; i < kInputFrames; i++) {
         const uint8_t* at = data + kInputsAt + 6 * i;
@@ -623,6 +639,27 @@ uint16_t Link::port() const {
     return ntohs(address.sin_port);
 }
 
+bool npc_in_reach(const Npc& npc) {
+    return std::isfinite(npc.heading) && std::all_of(npc.position.begin(), npc.position.end(), [](float axis) { return std::fabs(axis) <= kNpcReach; });
+}
+
+std::vector<Npc> pick_npcs(const std::vector<Npc>& moving, const std::vector<Npc>& still, std::map<uint32_t, uint32_t>& sent, uint32_t turn) {
+    constexpr size_t kStillPlaces = 2;
+    auto longest_first = [&](std::vector<Npc> npcs) {
+        std::stable_sort(npcs.begin(), npcs.end(), [&](const Npc& a, const Npc& b) { return sent[a.number] < sent[b.number]; });
+        return npcs;
+    };
+    std::vector<Npc> first = longest_first(moving);
+    std::vector<Npc> rest = longest_first(still);
+    size_t places = std::min(rest.size(), std::max(kStillPlaces, kMostNpcs - std::min(first.size(), kMostNpcs)));
+    first.resize(std::min(first.size(), kMostNpcs - places));
+    first.insert(first.end(), rest.begin(), rest.begin() + static_cast<std::ptrdiff_t>(places));
+    for (const Npc& npc : first) {
+        sent[npc.number] = turn;
+    }
+    return first;
+}
+
 std::string clean_chat(const std::string& text) {
     std::string out;
     size_t characters = 0;
@@ -771,7 +808,7 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
     put32(packet + kMotionSerialAt, pose.motion_serial);
     put32(packet + kSentAt, pose.sent_ms);
     std::memcpy(packet + kVersionAt, m_impl->version, kVersionBytes);
-    put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting != kNotWaiting ? kFlagWaiting | (static_cast<uint32_t>(pose.waiting - 1) & 3) << kWaitingShift : 0) | (progress ? kFlagProgress : 0) | (pose.skip ? kFlagSkip : 0) | (pose.ready ? kFlagReady : 0) | (pose.launch ? kFlagLaunch : 0) | (pose.holds ? kFlagHolds : 0) | ((pose.color & 0xFF) << kColorShift));
+    put32(packet + kFlagsAt, (m_impl->hosting ? kFlagHosting : 0) | (pose.waiting != kNotWaiting ? kFlagWaiting | (static_cast<uint32_t>(pose.waiting - 1) & 3) << kWaitingShift | (pose.waiting > 4 ? kFlagWaitingHigh : 0) : 0) | (progress ? kFlagProgress : 0) | (pose.skip ? kFlagSkip : 0) | (pose.ready ? kFlagReady : 0) | (pose.launch ? kFlagLaunch : 0) | (pose.holds ? kFlagHolds : 0) | ((pose.color & 0xFF) << kColorShift));
     put32(packet + kClockAt, static_cast<uint32_t>(m_impl->now * 1000.0));
     put32(packet + kButtonsAt, pose.buttons);
     put32(packet + kInputFrameAt, pose.input_frame);
@@ -784,12 +821,13 @@ void Link::send(const std::array<float, 3>& position, uint32_t zone, const Pose&
         uint8_t* at = packet + kNpcsAt + i * kNpcBytes;
         const Npc& npc = pose.npcs[i];
         put32(at, npc.number);
-        const std::array<float, 4> numbers = {npc.position[0], npc.position[1], npc.position[2], npc.heading};
-        for (size_t n = 0; n < numbers.size(); n++) {
-            uint32_t bits;
-            std::memcpy(&bits, &numbers[n], sizeof bits);
-            put32(at + 4 + 4 * n, bits);
+        for (size_t axis = 0; axis < npc.position.size(); axis++) {
+            put16(at + 4 + 2 * axis, static_cast<uint16_t>(static_cast<int16_t>(std::lround(npc.position[axis] * kNpcScale))));
         }
+        put16(at + 10, static_cast<uint16_t>(std::lround(std::fmod(npc.heading, 360.0f) * kTurnScale)));
+        put16(at + 12, npc.term);
+        put16(at + 14, npc.motion);
+        at[16] = npc.motion_serial;
     }
     for (size_t i = 0; i < kInputFrames; i++) {
         uint8_t* at = packet + kInputsAt + 6 * i;
@@ -960,6 +998,13 @@ void Link::accept(const uint8_t* data, size_t size, const void* source, bool rel
         int ping = static_cast<int>(static_cast<uint32_t>(now * 1000.0) - incoming.echo_time - incoming.echo_hold);
         if (ping >= 0 && ping < kLongestPing) {
             incoming.ping_ms = incoming.ping_ms < 0 ? ping : (incoming.ping_ms * 7 + ping) / 8;
+        }
+    }
+    if (peer != m_peers.end() && peer->zone == incoming.zone && peer->pose.story == incoming.pose.story) {
+        for (const Npc& old : peer->pose.npcs) {
+            if (incoming.pose.npcs.size() < kKeptNpcs && std::none_of(incoming.pose.npcs.begin(), incoming.pose.npcs.end(), [&](const Npc& npc) { return npc.number == old.number; })) {
+                incoming.pose.npcs.push_back(old);
+            }
         }
     }
     if (peer != m_peers.end()) {

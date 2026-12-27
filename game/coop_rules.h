@@ -2,6 +2,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,25 @@ struct Vote {
     int answer;
 };
 int vote_result(std::vector<Vote> votes);
+class NpcLeads {
+public:
+    void clear() { m_leads.clear(); }
+    void heard(uint32_t number, uint32_t player, uint16_t term, uint64_t step);
+    bool decide(uint32_t number, uint32_t own, bool nearest, float own_gap, float leader_gap, uint64_t wait, uint64_t step);
+    void take(uint32_t number, uint32_t own, uint64_t step);
+    uint32_t leader(uint32_t number) const;
+    uint16_t term(uint32_t number) const;
+
+private:
+    struct Lead {
+        uint32_t player = 0;
+        uint16_t term = 0;
+        uint64_t heard = 0;
+        uint64_t since = 0;
+    };
+    std::map<uint32_t, Lead> m_leads;
+};
+
 size_t event_to_drop(const std::vector<presence::Event>& events);
 uint16_t save_chapter(const uint8_t* save);
 bool plausible_save(const uint8_t* save);
