@@ -13,8 +13,8 @@ For the separate experimental Switch 2 build, see
 ## 0.8-prerelease: the drawing thread
 
 `pokeparks1-0.8-prerelease-deko3d.nro`, deko3d only. The aim is a steady 60 fps at the console's normal clocks, and no more short hitches. It ran
-on a console for 15 minutes without a crash, see [below](#measured-with-08-on-the-console), but with a faster processor. **At normal clocks
-it has not been tested yet.**
+on a console for 15 minutes without a crash, see [below](#measured-with-08-on-the-console), with a faster processor. According to the user it
+also runs at 60 fps at the console's normal clocks; there is no log of that run.
 
 ### What 0.7 showed on the console
 
@@ -71,7 +71,7 @@ last. The graphics chip ran at the 460.8 MHz the game asks for, the memory at 13
 * The graphics chip needs 12.1 ms for a picture (median), about 13.5 ms in Fd0601.
 * A menu in Fd0601 with about 470 batches, open for 8 s: 59.9 fps. The pause menu in Fd0101 was not opened.
 
-Not tested: normal clocks, and the pause menu in Fd0101.
+There is no log of normal clocks or of the pause menu in Fd0101.
 
 ### What was measured without a console
 

@@ -673,7 +673,7 @@ def main():
     parser = argparse.ArgumentParser(description="Builds PokePark Switch or PokePark Switch 2 from your own European disc image. Without options it asks.")
     parser.add_argument("--disc", help="the disc image (.iso, .rvz or .wbfs)")
     parser.add_argument("--console", type=int, choices=(1, 2), help="1 for Switch 1, 2 for Switch 2")
-    parser.add_argument("--renderer", choices=("opengl", "deko3d"), default="opengl", help="what draws the pictures on the Switch 1 (normally opengl)")
+    parser.add_argument("--renderer", choices=("opengl", "deko3d"), default="deko3d", help="what draws the pictures on the Switch 1 (normally deko3d, which is faster)")
     parser.add_argument("--output", help="folder for the finished program")
     parser.add_argument("--work", help="folder for the build itself (needs about 1 GB)")
     parser.add_argument("--jobs", type=int, help="how many files to compile at once")
