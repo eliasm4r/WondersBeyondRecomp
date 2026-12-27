@@ -1,4 +1,5 @@
 #include "matrix.h"
+#include "matrix_direct.h"
 
 #include <cstdint>
 #include <cstring>
@@ -27,10 +28,10 @@ constexpr uint32_t kGqr0 = 912;
 // anything else, such as device registers.
 inline uint8_t* place_of(uint32_t address, uint32_t size) {
     if (address - 0x80000000u < kPhysicalSize - size) {
-        return g_memory + (address & kAddressMask);
+        return WP_MEMORY + (address & kAddressMask);
     }
     if (address - kLockedCacheBase < kLockedCacheSize - size) {
-        return g_memory + kPhysicalSize + (address - kLockedCacheBase);
+        return WP_MEMORY + kPhysicalSize + (address - kLockedCacheBase);
     }
     return nullptr;
 }
@@ -119,9 +120,13 @@ inline float transform_row(Row row, Row xy, Row z1) {
 }
 
 bool matrix_copy(Cpu& c) {
-    const uint8_t* from = place_of(c.r[3], kMatrixSize);
-    uint8_t* to = place_of(c.r[4], kMatrixSize);
-    if (!usual(c) || !from || !to || (from != to && overlap(from, kMatrixSize, to, kMatrixSize))) {
+    return usual(c) && direct::matrix_copy_elsewhere(c.r[3], c.r[4]);
+}
+
+bool direct::matrix_copy_elsewhere(uint32_t from_address, uint32_t to_address) {
+    const uint8_t* from = place_of(from_address, kMatrixSize);
+    uint8_t* to = place_of(to_address, kMatrixSize);
+    if (!from || !to || (from != to && overlap(from, kMatrixSize, to, kMatrixSize))) {
         return false;
     }
     RowBytes rows[3];
@@ -131,14 +136,18 @@ bool matrix_copy(Cpu& c) {
 }
 
 bool matrix_concat(Cpu& c) {
-    const uint8_t* a = place_of(c.r[3], kMatrixSize);
-    const uint8_t* b = place_of(c.r[4], kMatrixSize);
-    uint8_t* to = place_of(c.r[5], kMatrixSize);
-    if (!usual(c) || !a || !b || !to) {
+    return usual(c) && direct::matrix_concat(c.r[3], c.r[4], c.r[5]);
+}
+
+bool direct::matrix_concat(uint32_t a_address, uint32_t b_address, uint32_t to_address) {
+    const uint8_t* a = place_of(a_address, kMatrixSize);
+    const uint8_t* b = place_of(b_address, kMatrixSize);
+    uint8_t* to = place_of(to_address, kMatrixSize);
+    if (!a || !b || !to) {
         return false;
     }
     // Everything is read before anything is written, as in the original.
-    const Row unit = load_unit(g_memory + (0x804b0768u & kAddressMask));
+    const Row unit = load_unit(WP_MEMORY + (0x804b0768u & kAddressMask));
     const Row a0 = load_row(a), a1 = load_row(a + 16), a2 = load_row(a + 32);
     const Row b0 = load_row(b), b1 = load_row(b + 16), b2 = load_row(b + 32);
     store_row(to, concat_row(a0, b0, b1, b2, all<3>(a0), unit));
@@ -190,11 +199,15 @@ bool matrix_identity(Cpu& c) {
 }
 
 bool matrix_transform_point(Cpu& c) {
-    const uint8_t* matrix = place_of(c.r[3], kMatrixSize);
-    const uint8_t* from = place_of(c.r[4], 12);
-    uint8_t* to = place_of(c.r[5], 12);
+    return usual(c) && direct::matrix_transform_point(c.r[3], c.r[4], c.r[5]);
+}
+
+bool direct::matrix_transform_point(uint32_t matrix_address, uint32_t from_address, uint32_t to_address) {
+    const uint8_t* matrix = place_of(matrix_address, kMatrixSize);
+    const uint8_t* from = place_of(from_address, 12);
+    uint8_t* to = place_of(to_address, 12);
     // The original writes the first results before it has read the last row.
-    if (!usual(c) || !matrix || !from || !to || overlap(matrix, kMatrixSize, to, 12)) {
+    if (!matrix || !from || !to || overlap(matrix, kMatrixSize, to, 12)) {
         return false;
     }
     const float x = load_float(from), y = load_float(from + 4), z = load_float(from + 8);
@@ -209,9 +222,13 @@ bool matrix_transform_point(Cpu& c) {
 
 // Three rows of four into three of three: the translation is left out.
 bool matrix_to_rotation(Cpu& c) {
-    uint8_t* to = place_of(c.r[3], 36);
-    const uint8_t* from = place_of(c.r[4], kMatrixSize);
-    if (!usual(c) || !to || !from) {
+    return usual(c) && direct::matrix_to_rotation_elsewhere(c.r[3], c.r[4]);
+}
+
+bool direct::matrix_to_rotation_elsewhere(uint32_t to_address, uint32_t from_address) {
+    uint8_t* to = place_of(to_address, 36);
+    const uint8_t* from = place_of(from_address, kMatrixSize);
+    if (!to || !from) {
         return false;
     }
     uint8_t rows[36];

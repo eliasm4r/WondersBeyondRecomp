@@ -405,9 +405,16 @@ void continue_at(Cpu& c, uint32_t address) {
             address = c.lr;
             continue;
         }
+#ifdef WP_LIFTED
+        // The translated functions keep their registers on the host's stack and nothing on the guest's (recompiler/lift.py).
+        log::write("threads", "a guest thread would have to go on at %08x from its guest stack", address);
+        print_history();
+        fatal_error("a guest thread lost its saved host stack, and this build cannot continue it from the guest's");
+#else
         g_resume_address = address;
         function(c);
         address = c.lr;
+#endif
     }
 }
 

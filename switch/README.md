@@ -5,10 +5,61 @@ The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
 loading. It has not run on a console. The current build is
-[0.6-prerelease](#06-prerelease-the-cause-of-the-deko3d-crash).
+[0.7-prerelease](#07-prerelease-the-games-own-code-translated-anew).
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
+
+## 0.7-prerelease: the game's own code, translated anew
+
+`pokeparks1-0.7-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet.** The aim is 45 fps everywhere. The repair of the
+crash from 0.6 is in it, and that has not been confirmed on a console either.
+
+### What is new
+
+The game thread is the limit in the open world, and most of its time is the game's own code, spread over hundreds of functions. So this
+version changes how all of them are translated (`recompiler/lift.py`, `-DWP_LIFT=OFF` for the old way).
+
+* **Real functions.** 17,781 of 18,352 functions take their arguments as parameters, return their result, and keep the Wii's registers in the
+  processor's registers. Saving and restoring them on the Wii's stack is gone. Functions with hooks, variable arguments or their own idea of
+  the calling rules stay as they were.
+* **Memory.** The address of the game's memory stays in one register (x28) for as long as the game's thread runs, and an object's address is
+  worked out once for all its fields. Fixed addresses need no check. `poll_interrupts` stops with a message if that register was changed.
+* **Floating point.** Values are turned from the Wii's byte order in the floating point registers, copies are not converted at all, and packed
+  small numbers (animations) have code of their own.
+* 2,017 of 6,936 looks for interrupts are gone: loops that end by themselves and call nothing do not need them.
+* The native matrix functions are called directly from 466 places.
+* The sound queue uses its memory again.
+* The counts for the arrangement of the code (`switch/training.bin`) are new.
+
+### What was measured without a console
+
+| Per picture | 0.6 | 0.7 |
+| --- | --- | --- |
+| Instructions of the game's own code, one recorded picture (Fd0101 is heavier) | 4.05 million | 1.93 million |
+| The same, time on a model of the console's processor | 3.7 ms | 1.6 ms |
+
+In the emulator the game thread works 7.2 ms per picture instead of 10.1 ms in 0.5, on a PC. Run in handheld mode for three minutes: 59.8 fps
+on average, 56.8 at the lowest.
+
+**Whether that makes 45 fps can only be seen on the console.** The estimate: the game always runs 60 steps a second, and only drawing grows with
+the frame rate. In Fd0101 the game thread of 0.4 (OpenGL) needed about 11.7 ms for a step and 9.3 ms for a picture. For 45 fps it has to become
+at least 11% faster, better 20%, and for 60 fps at least 21%, better 29%. In the emulator the whole thread needs 28% less than in 0.5.
+
+### What was tested without a console
+
+* The console's own code of 0.6 and 0.7 side by side in a processor emulator, with 28,031 recorded calls of 2,463 functions. 27,547 end with the
+  same memory, results and graphics commands, 472 stop at the same place in both because the check has no console around it. Twelve calls of one
+  function (`802f0110`) differ, only in registers the old code left on a second Wii stack.
+* 220,000 calls with made-up values, for nearly every function: 14 functions differ, none by a mistake of the translation. Eight pass on a "not a
+  number" with other bits. Three read something nobody set (`801ae3a0`, `802f34f0`, and `802f3780`, which calls it), two return what
+  their last call left in the register and set no result of their own (`802b54c0`, `8038c960`), and one belongs to the Wii's debugger
+  (`80411dfc`).
+* A build on the way to this one crashed after 15 seconds without a picture, because the thread that reports this does not have the register with
+  the memory's address. Only the translated code uses the register now, and the report appears in the emulator without a crash.
+* The picture in the emulator is the one of 0.6. Only the way from the start into the first cave was played.
+
+A thread that loses its host stack can no longer continue from the Wii's; it stops with a message instead. That was never seen in a log.
 
 ## 0.6-prerelease: the cause of the deko3d crash
 

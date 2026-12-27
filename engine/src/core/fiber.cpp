@@ -3,6 +3,7 @@
 #endif
 
 #include "wp/fiber.h"
+#include "wp/memory.h"
 #include "wp/switch_diagnostics.h"
 
 #if defined(__ANDROID__) && !defined(WP_ASM_FIBERS)
@@ -136,6 +137,9 @@ wp_fiber_begin:
 
 constexpr size_t kSavedBytes = 160;
 constexpr size_t kReturnSlot = 88;
+#ifdef WP_MEMORY_REGISTER
+constexpr size_t kMemorySlot = 72; // x28, see wp/memory.h
+#endif
 constexpr size_t kFiberSlot = 0;
 constexpr size_t kControlSlot = 0;
 constexpr bool kControlWords = false;
@@ -216,6 +220,9 @@ Handle create(size_t stack_size, Entry entry, void* parameter) {
     void* begin = reinterpret_cast<void*>(&wp_fiber_begin);
     std::memcpy(frame + kReturnSlot, &begin, sizeof begin);
     std::memcpy(frame + kFiberSlot, &fiber, sizeof fiber);
+#ifdef WP_MEMORY_REGISTER
+    std::memcpy(frame + kMemorySlot, &g_memory, sizeof g_memory);
+#endif
     if (kControlWords) {
         uint32_t mxcsr = 0x1F80;
         uint16_t fcw = 0x037F;

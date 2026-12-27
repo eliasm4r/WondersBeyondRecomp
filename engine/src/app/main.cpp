@@ -293,12 +293,20 @@ int run(int argc, char** argv) {
     int timeout_seconds = argc > 2 ? std::atoi(argv[2]) : 0;
 
     WP_SWITCH_MARK("allocating guest memory: %llu bytes", static_cast<unsigned long long>(wp::kMemorySize));
-    wp::g_memory = static_cast<uint8_t*>(std::calloc(wp::kMemorySize, 1));
+    // Room on both sides, see rd32_ram_at() in wp/memory.h.
+    constexpr size_t kRoom = 0x10000;
+    wp::g_memory = static_cast<uint8_t*>(std::calloc(wp::kMemorySize + 2 * kRoom, 1));
+    if (wp::g_memory) {
+        wp::g_memory += kRoom;
+    }
     if (!wp::g_memory) {
         WP_SWITCH_MARK("guest memory allocation FAILED");
         std::fputs("cannot allocate guest memory\n", stderr);
         return 1;
     }
+#ifdef WP_MEMORY_REGISTER
+    const wp::MemoryRegister memory_register;
+#endif
     WP_SWITCH_MARK("guest memory allocated at %p", static_cast<void*>(wp::g_memory));
     uint32_t entry = 0;
     WP_SWITCH_MARK("loading DOL from %s", extracted.c_str());
@@ -377,7 +385,7 @@ int run(int argc, char** argv) {
         wp::cloud::say_hello();
     }
 #endif
-    wp::Cpu cpu{};
+    wp::Cpu& cpu = wp::g_state;
     WP_SWITCH_MARK("initializing guest threads");
     wp::init_threads(cpu);
     WP_SWITCH_MARK("guest threads initialized; entering game code");

@@ -25,6 +25,10 @@ struct Cpu {
     uint32_t spr[1024];
 };
 
+// The registers of the game's processor. There is one of it, at a place known when the program is linked, for the translated
+// functions that keep their registers in locals (recompiler/lift.py).
+extern WP_GUEST_DIRECT Cpu g_state;
+
 constexpr uint32_t kSprXer = 1;
 constexpr uint32_t kSprLr = 8;
 constexpr uint32_t kSprCtr = 9;
@@ -469,6 +473,10 @@ inline void update_cr1(Cpu& c) {
 }
 
 #ifdef WP_FAST_GUEST
+// Constants of the game, written into the code instead of read from guest memory (recompiler/lift.py).
+WP_GUEST_INLINE float float_constant(uint32_t bits) { return __builtin_bit_cast(float, bits); }
+WP_GUEST_INLINE double double_constant(uint64_t bits) { return __builtin_bit_cast(double, bits); }
+
 // What the register save and restore helpers of the guest compiler do (recompiler/localize.py): registers first to 31 to or
 // from the end of the stack frame, whose address is in r11. Two at a time.
 WP_GUEST_INLINE uint64_t swap_words(uint64_t value) {
@@ -680,6 +688,81 @@ inline void quantize(uint32_t address, float value, uint32_t type, uint32_t scal
     }
     size = w ? 4 : 8;
 }
+
+#ifdef WP_FAST_GUEST
+// The plain case, floats, with a register and an offset (recompiler/lift.py). half: only one value, the other becomes 1.
+WP_GUEST_INLINE void load_pair_at(Cpu& c, uint32_t d, uint32_t base, int32_t offset) {
+    const FloatPair pair = rdf32_pair_at(base, offset);
+    c.f[d] = pair.first;
+    c.ps1[d] = pair.second;
+}
+WP_GUEST_INLINE void load_half_at(Cpu& c, uint32_t d, uint32_t base, int32_t offset) {
+    c.f[d] = rdf32_at(base, offset);
+    c.ps1[d] = 1.0;
+}
+WP_GUEST_INLINE void store_pair_at(Cpu& c, uint32_t s, uint32_t base, int32_t offset) {
+    wrf32_pair_at(base, offset, static_cast<float>(c.f[s]), static_cast<float>(c.ps1[s]));
+}
+WP_GUEST_INLINE void store_half_at(Cpu& c, uint32_t s, uint32_t base, int32_t offset) {
+    wrf32_at(base, offset, static_cast<float>(c.f[s]));
+}
+
+// Small whole numbers in memory as floats. The game sets the registers with their kind once, when it starts, to these values;
+// anything else goes to the general functions above.
+constexpr uint32_t kUsualQuantizers[8] = {0, 0, 0x00040004, 0x00050005, 0x00060006, 0x00070007, 0x05070507, 0x08070807};
+
+template <uint32_t type, bool stack>
+WP_GUEST_INLINE float packed_at(uint32_t base, int32_t offset) {
+    if constexpr (type % 2 == 0) {
+        const uint8_t value = stack ? rd8_ram_at(base, offset) : rd8_at(base, offset);
+        return type == 4 ? static_cast<float>(value) : static_cast<float>(static_cast<int8_t>(value));
+    } else {
+        const uint16_t value = stack ? rd16_ram_at(base, offset) : rd16_at(base, offset);
+        return type == 5 ? static_cast<float>(value) : static_cast<float>(static_cast<int16_t>(value));
+    }
+}
+
+// half: only one value. stack: the register is the stack pointer, so the address is in memory.
+template <uint32_t index, bool half, bool stack = false>
+WP_GUEST_INLINE void load_packed_at(Cpu& whole, Cpu& c, uint32_t d, uint32_t base, int32_t offset) {
+    constexpr uint32_t type = kUsualQuantizers[index] >> 16 & 7;
+    constexpr float factor = kQuantizerFactors.load[kUsualQuantizers[index] >> 24 & 0x3F];
+    if (__builtin_expect(whole.spr[kSprGqr0 + index] != kUsualQuantizers[index], 0)) {
+        uint32_t size;
+        load_dequantized(whole, d, base + offset, half, index, size);
+        c.f[d] = whole.f[d];
+        c.ps1[d] = whole.ps1[d];
+        return;
+    }
+    c.f[d] = packed_at<type, stack>(base, offset) * factor;
+    c.ps1[d] = half ? 1.0 : packed_at<type, stack>(base, offset + (type % 2 ? 2 : 1)) * factor;
+}
+
+template <uint32_t index, bool half, bool stack = false>
+WP_GUEST_INLINE void store_packed_at(Cpu& whole, Cpu& c, uint32_t s, uint32_t base, int32_t offset) {
+    constexpr uint32_t type = kUsualQuantizers[index] & 7;
+    constexpr float factor = kQuantizerFactors.store[kUsualQuantizers[index] >> 8 & 0x3F];
+    if (__builtin_expect(whole.spr[kSprGqr0 + index] != kUsualQuantizers[index], 0)) {
+        uint32_t size;
+        whole.f[s] = c.f[s];
+        whole.ps1[s] = c.ps1[s];
+        store_requantized(whole, s, base + offset, half, index, size);
+        return;
+    }
+    const auto store = [&](double value, int32_t at) {
+        const uint32_t packed = clamp_quantized(static_cast<float>(value) * factor, type);
+        if constexpr (type % 2) {
+            stack ? wr16_ram_at(base, at, static_cast<uint16_t>(packed)) : wr16_at(base, at, static_cast<uint16_t>(packed));
+        } else {
+            stack ? wr8_ram_at(base, at, static_cast<uint8_t>(packed)) : wr8_at(base, at, static_cast<uint8_t>(packed));
+        }
+    };
+    store(c.f[s], offset);
+    if constexpr (!half) {
+        store(c.ps1[s], offset + (type % 2 ? 2 : 1));
+    }
+}
+#endif
 
 [[gnu::always_inline]] inline void load_quantized(Cpu& c, uint32_t d, uint32_t address, uint32_t w, uint32_t index, uint32_t& size) {
     load_quantized(c, c, c.spr[kSprGqr0 + index], d, address, w, index, size);

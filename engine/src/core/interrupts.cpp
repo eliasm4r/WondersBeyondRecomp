@@ -245,6 +245,11 @@ void run_interrupt_callback(Cpu& c, uint32_t function) {
 }
 
 void poll_interrupts(Cpu& c) {
+#ifdef WP_MEMORY_REGISTER
+    if (g_memory_register != g_memory) [[unlikely]] {
+        fatal_error("the register with the address of the game's memory was overwritten");
+    }
+#endif
     static const uint32_t interval = [] {
         const char* setting = std::getenv("WP_POLL_INTERVAL");
         uint32_t value = setting ? static_cast<uint32_t>(std::strtoul(setting, nullptr, 10)) : 0;

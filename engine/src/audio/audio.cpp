@@ -64,8 +64,43 @@ struct Frame {
     float right;
 };
 
+// Frames in the order they came. The memory is used again, where a std::deque asks for more every 64 frames.
+class FrameQueue {
+public:
+    size_t size() const { return size_; }
+    bool empty() const { return size_ == 0; }
+    const Frame& front() const { return room_[first_]; }
+
+    void push_back(Frame frame) {
+        if (size_ == room_.size()) {
+            grow();
+        }
+        room_[(first_ + size_) & (room_.size() - 1)] = frame;
+        size_++;
+    }
+
+    void pop_front(size_t count = 1) {
+        first_ = (first_ + count) & (room_.size() - 1);
+        size_ -= count;
+    }
+
+private:
+    void grow() {
+        std::vector<Frame> larger(room_.size() * 2);
+        for (size_t i = 0; i < size_; i++) {
+            larger[i] = room_[(first_ + i) & (room_.size() - 1)];
+        }
+        room_ = std::move(larger);
+        first_ = 0;
+    }
+
+    std::vector<Frame> room_ = std::vector<Frame>(4096); // always a power of two
+    size_t first_ = 0;
+    size_t size_ = 0;
+};
+
 std::mutex g_queue_mutex;
-std::deque<Frame> g_queue;
+FrameQueue g_queue;
 constexpr uint32_t kSpeakerChannels = 4;
 struct SpeakerChannel {
     std::deque<float> queue;
@@ -173,7 +208,7 @@ public:
             lowest_ = std::min(lowest_, g_queue.size());
             highest_ = std::max(highest_, g_queue.size());
             if (g_queue.size() > limit) {
-                g_queue.erase(g_queue.begin(), g_queue.begin() + static_cast<std::ptrdiff_t>(g_queue.size() - target));
+                g_queue.pop_front(g_queue.size() - target);
                 gain_ = 0.0f;
                 trims_++;
             }
@@ -415,7 +450,7 @@ void discard_output() {
             take = std::max(take, g_queue.size() - limit);
         }
         take = std::min(take, g_queue.size());
-        g_queue.erase(g_queue.begin(), g_queue.begin() + static_cast<std::ptrdiff_t>(take));
+        g_queue.pop_front(take);
     }
 }
 

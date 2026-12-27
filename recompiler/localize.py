@@ -101,6 +101,17 @@ def known_places(body, helper=False):
     return PIPE.sub(r"\1\2\3_fifo(ea,", body)
 
 
+PLACE = re.compile(r"( *ea = c\.r\[(\d+)\] \+ (0x[0-9a-f]+)u;\n(?! *for \()[^\n]*\bwp::)((?:rd|rdf|wr|wrf)(?:8|16|32|64)(?:_ram)?)\(ea\b")
+
+
+def at_offsets(body):
+    """Gives the accesses their register and offset instead of the sum, see ram_at() in wp/memory.h."""
+    def split(match):
+        offset = int(match[3], 16)
+        return f"{match[1]}{match[4]}_at(c.r[{match[2]}], {offset - (offset >> 31 << 32)}"
+    return PLACE.sub(split, body)
+
+
 SOURCE = r"c\.(?:f|ps1)\[\d+\]"
 ASSIGNED = re.compile(r"(c\.(?:f|ps1)\[\d+\]) = (.*);")
 PASSED_ON = re.compile(rf"-?(?:std::fabs\()?({SOURCE})\)?")
@@ -115,8 +126,13 @@ def halves(arguments):
     return {f"c.{half}[{number}]" for number in re.findall(r", (\d+)(?=,|$)", arguments) for half in ("f", "ps1")}
 
 
-def after(line, single):
+KEPT_FLOATS = frozenset(f"c.{half}[{number}]" for number in range(14, 32) for half in ("f", "ps1"))
+
+
+def after(line, single, kept):
     """The registers known to be single precision after a line, given those before it."""
+    if kept and (CALLED.search(line) or line.startswith("WP_POLL")):
+        return single & KEPT_FLOATS if CALLED.search(line) else single
     if re.search(r"\bf_\w+\(|\bsetjmp", line) or {re.sub("_(?:ram|fifo)$", "", name) for name in re.findall(r"\bwp::(\w+)\(", line)} - KNOWN:
         return frozenset() # Another function may leave anything in the registers.
     assigned = ASSIGNED.fullmatch(line)
@@ -135,8 +151,12 @@ def after(line, single):
     return single
 
 
-def in_single_precision(body):
-    """Finds which registers hold single precision values at every line, then leaves out conversions that change nothing."""
+CALLED = re.compile(r"\bf_\w+\(c\)|\bwp::call\(c, ")
+
+
+def in_single_precision(body, kept=False):
+    """Finds which registers hold single precision values at every line, then leaves out conversions that change nothing.
+    kept: the registers are locals (recompiler/lift.py), so a call changes none of those the callee has to keep."""
     lines = [line.strip() for line in body.splitlines()]
     arriving = {}
     changed = True
@@ -149,7 +169,7 @@ def in_single_precision(body):
             if label:
                 single = single & arriving.get(label[1], single)
             states.append(single)
-            single = after(line, single)
+            single = after(line, single, kept)
             for target in re.findall(r"goto (\w+);", line):
                 merged = arriving.get(target, single) & single
                 if merged != arriving.get(target):
@@ -340,7 +360,7 @@ class Localizer:
         return f'#line 1 "{match[1]}"\n' + self.marked(match)
 
     def marked(self, match):
-        text = self.direct_calls(self.converted(match))
+        text = at_offsets(self.direct_calls(self.converted(match)))
         if match[1] in self.hot:
             self.counts["hot"] += 1
             text = f"[[gnu::hot]] void {match[1]}(wp::Cpu&);\n{text}"
@@ -406,6 +426,8 @@ def main():
     parser.add_argument("--native", type=Path)
     parser.add_argument("--hot", type=Path)
     parser.add_argument("--calls", type=Path)
+    parser.add_argument("--dol", type=Path)
+    parser.add_argument("--host", type=Path, nargs="*", default=[])
     parser.add_argument("output", type=Path)
     parser.add_argument("sources", type=Path, nargs="+")
     options = parser.parse_args()
@@ -423,15 +445,36 @@ def main():
         calls = {site: target for site, target in calls.items() if target in known}
     localizer = Localizer(texts.values(), native, hot, calls)
     options.output.mkdir(parents=True, exist_ok=True)
+    writer = None
+    if options.dol:
+        import dol
+        import lift
+        host = {int(value, 16) for folder in options.host for path in sorted(folder.rglob("*")) if path.suffix in (".cpp", ".h") and "extracted" not in path.parts
+                for value in re.findall(r"0x(80[0-9a-fA-F]{6})\b", path.read_text(errors="replace"))}
+        program = lift.Program(texts, localizer, dol.load(options.dol), host)
+        writer = lift.Writer(program)
+
+    def convert(match):
+        function = writer.program.functions.get(match[1]) if writer else None
+        if function and function.lifted:
+            return writer.write(function)
+        return localizer.convert(match) if FUNCTION.fullmatch(match[0]) else match[0]
+
     for path, text in texts.items():
-        body = FUNCTION.sub(localizer.convert, text)
+        body = (lift.FUNCTION if writer else FUNCTION).sub(convert, text)
         targets = sorted(set(DIRECT.findall(body)))
         declared = "namespace wp { struct Cpu; }\n" + "".join(f"void {target}(wp::Cpu&);\n" for target in targets) if targets else ""
+        if writer and FUNCTION.search(text):
+            # After the headers: the declarations use their types.
+            place = body.index("\nvoid ") + 1
+            body = body[:place] + writer.declarations(path) + body[place:]
         result = PRELUDE + declared + body
         target = options.output / path.name
         if not target.exists() or target.read_text() != result:
             target.write_text(result)
     print("guest registers in locals:", ", ".join(f"{count} {what}" for what, count in localizer.counts.items()))
+    if writer:
+        print("functions with parameters:", ", ".join(f"{count} {what}" for what, count in writer.counts.items()))
 
 
 if __name__ == "__main__":

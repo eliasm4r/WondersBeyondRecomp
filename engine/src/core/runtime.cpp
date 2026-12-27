@@ -39,6 +39,7 @@
 namespace wp {
 
 uint8_t* g_memory = nullptr;
+Cpu g_state{};
 
 namespace {
 
