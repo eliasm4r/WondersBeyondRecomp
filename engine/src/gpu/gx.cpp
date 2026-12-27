@@ -34,6 +34,8 @@
 #include <vector>
 
 #include "gx_render_common.h"
+#include "vertex_columns.h"
+#include "vertex_format.h"
 #include "wp/ghosts.h"
 #include "wp/gx_lighting.h"
 #include "wp/gx_render.h"
@@ -180,11 +182,7 @@ constexpr uint32_t kSmallDraw = 4;
 constexpr uint32_t kMeasuredVertices = 64;
 constexpr float kDepthRange = 16777215.0f;
 constexpr int kMaxLoggedCopies = 60;
-constexpr uint32_t kTexCoordCount = 8;
-constexpr size_t kArrayReadMargin = 256;
 constexpr double kSlowFrameMs = 40.0;
-
-enum Attribute : uint32_t { kNone = 0, kDirect = 1, kIndex8 = 2, kIndex16 = 3 };
 
 struct Statistics {
     uint32_t draws = 0;
@@ -194,24 +192,6 @@ struct Statistics {
     uint32_t xf_words = 0;
     uint32_t lists = 0;
     uint32_t unknown = 0;
-};
-
-struct Element {
-    uint32_t mode = kNone;
-    uint32_t components = 0;
-    uint32_t format = 0;
-    uint32_t shift = 0;
-    uint32_t direct_size = 0;
-};
-
-struct Layout {
-    bool position_matrix = false;
-    uint32_t texture_matrices = 0;
-    Element position;
-    Element normal;
-    Element color[2];
-    Element texture[kTexCoordCount];
-    uint32_t size = 0;
 };
 
 struct Vertex {
@@ -266,54 +246,8 @@ uint32_t g_captured_konst[8] = {};
 uint32_t g_captured_xf[kXfSize] = {};
 char g_capture_name[64] = {};
 
-uint32_t be32(const uint8_t* data) {
-    return (static_cast<uint32_t>(data[0]) << 24) | (static_cast<uint32_t>(data[1]) << 16) |
-           (static_cast<uint32_t>(data[2]) << 8) | data[3];
-}
-
-uint32_t be16(const uint8_t* data) {
-    return (static_cast<uint32_t>(data[0]) << 8) | data[1];
-}
-
-float bits_to_float(uint32_t bits) {
-    float value;
-    std::memcpy(&value, &bits, sizeof value);
-    return value;
-}
-
 float xf_float(uint32_t index) {
     return bits_to_float(g_xf[index]);
-}
-
-uint32_t component_size(uint32_t format) {
-    switch (format) {
-    case 0:
-    case 1:
-        return 1;
-    case 2:
-    case 3:
-        return 2;
-    default:
-        return 4;
-    }
-}
-
-uint32_t color_size(uint32_t format) {
-    static const uint32_t kSizes[] = {2, 3, 4, 2, 3, 4, 4, 4};
-    return kSizes[format & 7];
-}
-
-uint32_t element_size(const Element& element) {
-    switch (element.mode) {
-    case kDirect:
-        return element.direct_size;
-    case kIndex8:
-        return 1;
-    case kIndex16:
-        return 2;
-    default:
-        return 0;
-    }
 }
 
 Layout build_layout(uint32_t vat) {
@@ -364,15 +298,10 @@ Layout build_layout(uint32_t vat) {
     return layout;
 }
 
-const std::array<float, 32> kShiftScale = [] {
-    std::array<float, 32> scale{};
-    for (int i = 0; i < 32; i++) {
-        scale[i] = std::ldexp(1.0f, -i);
-    }
-    return scale;
-}();
+uint64_t g_format_serial = 1; // Changes with every register that describes vertices.
 
 struct CachedLayout {
+    uint64_t serial = 0;
     uint32_t key[5] = {};
     bool valid = false;
     Layout layout;
@@ -381,6 +310,10 @@ struct CachedLayout {
 const Layout& make_layout(uint32_t vat) {
     static CachedLayout cache[8];
     CachedLayout& entry = cache[vat];
+    if (entry.serial == g_format_serial) {
+        return entry.layout;
+    }
+    entry.serial = g_format_serial;
     uint32_t key[5] = {g_vat[0][vat], g_vat[1][vat], g_vat[2][vat], g_vcd_low, g_vcd_high};
     if (!entry.valid || std::memcmp(entry.key, key, sizeof key) != 0) {
         std::memcpy(entry.key, key, sizeof key);
@@ -390,55 +323,6 @@ const Layout& make_layout(uint32_t vat) {
     return entry.layout;
 }
 
-float read_number(const uint8_t* p, uint32_t format, uint32_t shift) {
-    float value;
-    switch (format) {
-    case 0:
-        value = static_cast<float>(p[0]);
-        break;
-    case 1:
-        value = static_cast<float>(static_cast<int8_t>(p[0]));
-        break;
-    case 2:
-        value = static_cast<float>(be16(p));
-        break;
-    case 3:
-        value = static_cast<float>(static_cast<int16_t>(be16(p)));
-        break;
-    default:
-        return bits_to_float(be32(p));
-    }
-    return value * kShiftScale[shift];
-}
-
-float read_normal_component(const uint8_t* p, uint32_t format) {
-    switch (format) {
-    case 0:
-        return static_cast<float>(p[0]) * kShiftScale[7];
-    case 1:
-        return static_cast<float>(static_cast<int8_t>(p[0])) * kShiftScale[6];
-    case 2:
-        return static_cast<float>(be16(p)) * kShiftScale[15];
-    case 3:
-        return static_cast<float>(static_cast<int16_t>(be16(p))) * kShiftScale[14];
-    default:
-        return bits_to_float(be32(p));
-    }
-}
-
-uint8_t color_byte(float value) {
-    return static_cast<uint8_t>(std::clamp(value, 0.0f, 1.0f) * 255.0f + 0.5f);
-}
-
-template <int Bits>
-const std::array<uint8_t, 1 << Bits> kExpand = [] {
-    std::array<uint8_t, 1 << Bits> table{};
-    for (int i = 0; i < (1 << Bits); i++) {
-        table[i] = color_byte(i / static_cast<float>((1 << Bits) - 1));
-    }
-    return table;
-}();
-
 const std::array<float, 256> kUnit = [] {
     std::array<float, 256> table{};
     for (int i = 0; i < 256; i++) {
@@ -447,52 +331,7 @@ const std::array<float, 256> kUnit = [] {
     return table;
 }();
 
-void read_color(const uint8_t* p, uint32_t format, uint8_t* out) {
-    switch (format) {
-    case 0: {
-        uint32_t v = be16(p);
-        out[0] = kExpand<5>[(v >> 11) & 31];
-        out[1] = kExpand<6>[(v >> 5) & 63];
-        out[2] = kExpand<5>[v & 31];
-        out[3] = 255;
-        break;
-    }
-    case 1:
-    case 2:
-        out[0] = p[0];
-        out[1] = p[1];
-        out[2] = p[2];
-        out[3] = 255;
-        break;
-    case 3: {
-        uint32_t v = be16(p);
-        out[0] = kExpand<4>[(v >> 12) & 15];
-        out[1] = kExpand<4>[(v >> 8) & 15];
-        out[2] = kExpand<4>[(v >> 4) & 15];
-        out[3] = kExpand<4>[v & 15];
-        break;
-    }
-    case 4: {
-        uint32_t v = (static_cast<uint32_t>(p[0]) << 16) | (static_cast<uint32_t>(p[1]) << 8) | p[2];
-        out[0] = kExpand<6>[(v >> 18) & 63];
-        out[1] = kExpand<6>[(v >> 12) & 63];
-        out[2] = kExpand<6>[(v >> 6) & 63];
-        out[3] = kExpand<6>[v & 63];
-        break;
-    }
-    default:
-        std::memcpy(out, p, 4);
-        break;
-    }
-}
-
-struct ArrayState {
-    uint32_t address;
-    size_t stride;
-    const uint8_t* base;
-};
-
-ArrayState g_arrays[kArrayCount];
+VertexArray g_arrays[kArrayCount];
 uint32_t g_default_texture_matrix[kTexCoordCount];
 
 void begin_vertex_arrays() {
@@ -518,7 +357,7 @@ const uint8_t* array_element_live(uint32_t array, uint32_t index) {
 }
 
 const uint8_t* array_element(uint32_t array, uint32_t index) {
-    const ArrayState& state = g_arrays[array];
+    const VertexArray& state = g_arrays[array];
     size_t offset = static_cast<size_t>(index) * state.stride;
     if (static_cast<size_t>((state.address + offset) & kAddressMask) + kArrayReadMargin > kPhysicalSize) {
         static const uint8_t zeros[kArrayReadMargin] = {};
@@ -1296,6 +1135,9 @@ uint16_t* g_run_indices = nullptr;
 float g_run_rows[render::kRunMaxRows][4];
 uint64_t g_palette_serial = 1;
 bool g_pool_packs = false;
+uint32_t g_channels_read = 3;
+VertexPlan g_plans[8]; // One for each vertex format of the run,
+bool g_planned[8];     // if it can be unpacked that way.
 
 uint32_t index_count(const DrawJob& job) {
     switch ((job.command >> 3) & 7) {
@@ -1309,30 +1151,72 @@ uint32_t index_count(const DrawJob& job) {
     }
 }
 
-void pack_draw(uint32_t at) {
-    const DrawJob& job = g_run[at];
+/// The color channels that a pixel can show. The game leaves values of other models in the registers of the others.
+uint32_t channels_read() {
+    const uint32_t stages = ((g_bp[0x00] >> 10) & 15) + 1;
+    uint32_t read = 0;
+    for (uint32_t i = 0; i < stages; i++) {
+        const uint32_t channel = (g_bp[0x28 + i / 2] >> (i % 2 != 0 ? 19 : 7)) & 7;
+        read |= channel < 2 ? 1u << channel : 0;
+    }
+    return read;
+}
+
+/// Decides how the draws from `first` to `end` of g_run are unpacked.
+void plan_run(uint32_t first, uint32_t end) {
+    VertexWants wants;
+    wants.stride = g_format.stride;
+    wants.inputs = g_format.inputs;
+    wants.normal = g_format.normal;
+    wants.indices = g_format.indices;
+    for (uint32_t k = 0; k < 2; k++) {
+        if (g_channels_read & (1u << k)) {
+            // The shader wants the colors as they are and does the rest itself if there are lights.
+            const uint8_t color = g_format.lit || g_colors.from_vertex[k][0] ? 0xFF : 0;
+            const uint8_t alpha = g_format.lit || g_colors.from_vertex[k][1] ? 0xFF : 0;
+            const uint8_t mask[4] = {color, color, color, alpha};
+            std::memcpy(&wants.from_vertex[k], mask, sizeof mask);
+            std::memcpy(wants.material[k], g_colors.material[k], sizeof wants.material[k]);
+        }
+    }
+    wants.position_matrix = g_xf[0x1018] & 0x3F;
+    std::memcpy(wants.texture_matrix, g_default_texture_matrix, sizeof wants.texture_matrix);
+    uint32_t done = 0;
+    for (uint32_t i = first; i < end; i++) {
+        const uint32_t format = g_run[i].command & 7;
+        if (!(done & (1u << format))) {
+            done |= 1u << format;
+            g_planned[format] = (!g_colors.lit || g_format.lit) && plan_vertices(g_plans[format], *g_run[i].layout, g_arrays, wants);
+        }
+    }
+}
+
+/// One vertex after the other, for whatever plan_run has no plan for.
+void pack_vertices(const DrawJob& job, uint8_t* out) {
     const Layout& layout = *job.layout;
     const RunFormat format = g_format;
-    const uint32_t count = job.count;
-    const uint32_t first = g_places[at].vertex;
-    uint8_t* out = g_run_vertices + static_cast<size_t>(first) * format.stride;
     const uint8_t* stream = job.data;
     Vertex vertex;
     begin_vertex(vertex);
-    for (uint32_t i = 0; i < count; i++, out += format.stride) {
+    for (uint32_t i = 0; i < job.count; i++, out += format.stride) {
         decode_vertex(layout, stream, vertex);
         std::memcpy(out, vertex.position, 12);
+        uint8_t colors[2][4];
         if (format.lit) {
-            std::memcpy(out + 12, vertex.color, 8);
+            std::memcpy(colors, vertex.color, sizeof colors);
         } else {
-            uint8_t colors[2][4];
             float eye[3] = {};
             if (g_colors.lit) {
                 transform_position(vertex, eye);
             }
             color_bytes(vertex, eye, colors);
-            std::memcpy(out + 12, colors, 8);
         }
+        for (uint32_t k = 0; k < 2; k++) {
+            if (!(g_channels_read & (1u << k))) {
+                std::memset(colors[k], 0, sizeof colors[k]);
+            }
+        }
+        std::memcpy(out + 12, colors, 8);
         uint8_t* p = out + 20;
         if (format.normal) {
             std::memcpy(p, vertex.normal, 12);
@@ -1347,6 +1231,18 @@ void pack_draw(uint32_t at) {
             p += 12;
         }
         std::memcpy(p, vertex.texture, format.inputs * sizeof(float[2]));
+    }
+}
+
+void pack_draw(uint32_t at) {
+    const DrawJob& job = g_run[at];
+    const uint32_t count = job.count;
+    const uint32_t first = g_places[at].vertex;
+    uint8_t* out = g_run_vertices + static_cast<size_t>(first) * g_format.stride;
+    if (g_planned[job.command & 7]) {
+        unpack_vertices(g_plans[job.command & 7], job.data, out, count);
+    } else {
+        pack_vertices(job, out);
     }
     uint16_t* index = g_run_indices + g_places[at].index;
     auto triangle = [&index, first](uint32_t a, uint32_t b, uint32_t c) {
@@ -1489,6 +1385,7 @@ uint32_t begin_packed_run() {
     format.stride = 20 + (format.normal ? 12 : 0) + (format.indices ? 12 : 0) + format.inputs * 8;
     g_format = format;
     uint32_t rows = render::kRunHeaderRows + render::kRunUnitRows * texgen.count;
+    g_channels_read = channels_read();
     std::memset(g_run_rows, 0, sizeof(float[4]) * rows);
     float header[4][4] = {{p.a, p.b, p.c, p.d},
                           {p.e, p.f, p.orthographic ? 1.0f : 0.0f, format.indices ? 0.0f : 4.0f},
@@ -1550,6 +1447,8 @@ constexpr uint64_t kKeptSleepFrames = 64;
 constexpr size_t kKeptLimit = 1u << 15;
 constexpr uint32_t kKeptArrays = 12;
 constexpr uint32_t kUnannounced = 2;
+constexpr uint32_t kKeptVersions = 4;
+constexpr uint64_t kKeptIdleFrames = 8; // The graphics chip is never that many pictures behind.
 
 struct KeptRange {
     uint32_t first;
@@ -1557,28 +1456,43 @@ struct KeptRange {
     uint32_t size;
 };
 
-struct KeptList {
-    uint64_t spans = 0;
-    uint64_t memory = 0;  // Hash of everything the list reads from memory,
-    uint64_t written = 0; // and the state of that memory at the time.
-    bool compared = false;
-    uint32_t unannounced = 0; // How often something had written to it without a word.
+/// A list as it was unpacked once. The game goes back and forth between a few looks of a model, hence several for each list.
+struct KeptVersion {
     uint64_t content = 0;
-    uint64_t wake = 0;
-    uint64_t drawn = ~0ull;
-    uint32_t changes = 0;
-    uint32_t arrays = 0;
-    bool scanned = false;
-    bool seen = false;
-    bool placed = false;
+    uint64_t drawn = 0;
     bool stored = false;
-    bool lacks_color[2] = {};
-    KeptRange ranges[kKeptArrays] = {};
+    bool placed = false;
     render::KeptRun kept;
-    std::vector<uint8_t> copy;
 };
 
+struct KeptList {
+    uint64_t wake = 0;
+    uint64_t memory = 0;  // Hash of everything the list reads from memory,
+    uint64_t written = 0; // and the state of that memory at the time.
+    uint32_t unannounced = 0; // How often something had written to it without a word.
+    uint32_t arrays = 0;
+    uint32_t latest = 0; // Of the versions.
+    bool compared = false;
+    bool scanned = false;
+    bool lacks_color[2] = {};
+    KeptVersion versions[kKeptVersions];
+    KeptRange ranges[kKeptArrays] = {};
+    uint64_t spans = 0;
+    uint64_t seen[kKeptVersions] = {}; // What it was the last times it had to be unpacked.
+    uint32_t next_seen = 0;
+    uint32_t changes = 0;
+    uint64_t unpacked_memory = 0;
+};
+
+/// Why a run had to be unpacked, for the log.
+enum Unpacked : uint32_t { kFewVertices, kNotInList, kAsleep, kFarApart, kNewList, kNewMemory, kNewLook, kSecondTime, kUnpackedReasons };
+constexpr const char* kUnpackedNames[kUnpackedReasons] = {"few vertices", "not in a list", "asleep", "far apart", "new", "other memory", "other look", "second time"};
+uint32_t g_unpacked_runs[kUnpackedReasons] = {};
+uint32_t g_unpacked_vertices[kUnpackedReasons] = {};
+
 std::unordered_map<uint64_t, KeptList> g_kept;
+uint32_t g_kept_generation = 1; // Another one whenever g_kept has been emptied.
+std::unordered_map<const KeptVersion*, std::vector<uint8_t>> g_kept_copies; // Only for WP_CHECK_KEPT.
 uint64_t g_kept_frame = 0;
 uint32_t g_kept_drawn = 0;
 uint32_t g_kept_decoded = 0;
@@ -1594,20 +1508,75 @@ uint64_t mix(uint64_t hash, uint64_t value) {
     return hash ^ (hash >> 29);
 }
 
+KeptVersion* stored_version(KeptList& list, uint64_t content) {
+    for (uint32_t i = 0; i < kKeptVersions; i++) {
+        const uint32_t at = (list.latest + i) % kKeptVersions;
+        if (list.versions[at].stored && list.versions[at].content == content) {
+            list.latest = at;
+            return &list.versions[at];
+        }
+    }
+    return nullptr;
+}
+
+/// A free place for another version, or that of the one that has not been drawn for the longest time.
+KeptVersion& oldest_version(KeptList& list) {
+    uint32_t oldest = 0;
+    for (uint32_t i = 0; i < kKeptVersions; i++) {
+        if (!list.versions[i].stored) {
+            oldest = i;
+            break;
+        }
+        if (list.versions[i].drawn < list.versions[oldest].drawn) {
+            oldest = i;
+        }
+    }
+    list.latest = oldest;
+    return list.versions[oldest];
+}
+
+/// What a kept list is made for besides its draws: the layout of its vertices and that of the finished ones.
+struct KeptFormat {
+    uint64_t formats;
+    uint64_t descriptions;
+    uint32_t finished;
+
+    bool operator==(const KeptFormat&) const = default;
+};
+
+KeptFormat kept_format() {
+    static uint64_t formats = 0;
+    static uint64_t serial = 0;
+    if (serial != g_format_serial) {
+        serial = g_format_serial;
+        formats = render::hash_bytes(reinterpret_cast<const uint8_t*>(g_vat), sizeof g_vat);
+    }
+    return {formats, g_vcd_low | (static_cast<uint64_t>(g_vcd_high) << 32),
+            g_format.stride | (g_format.inputs << 8) | (g_format.normal ? 1u << 16 : 0) | (g_format.indices ? 1u << 17 : 0) | (g_format.lit ? 1u << 18 : 0)};
+}
+
+bool worth_keeping(uint32_t vertices) {
+    return vertices >= kKeptMinVertices && (!g_colors.lit || g_format.lit);
+}
+
+/// Stays where it is until forget_kept().
+KeptList& kept_list(const KeptFormat& format, const uint8_t* first, const uint8_t* last, uint32_t draws, uint32_t vertices, uint32_t indices) {
+    const uint64_t words[8] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(first)),
+                               static_cast<uint64_t>(reinterpret_cast<uintptr_t>(last)),
+                               draws,
+                               vertices,
+                               indices,
+                               format.finished,
+                               format.descriptions,
+                               format.formats};
+    return g_kept[render::hash_bytes(reinterpret_cast<const uint8_t*>(words), sizeof words)];
+}
+
 KeptList* kept_for(const uint8_t* first, const uint8_t* last, uint32_t draws, uint32_t vertices, uint32_t indices) {
-    if (vertices < kKeptMinVertices || (g_colors.lit && !g_format.lit)) {
+    if (!worth_keeping(vertices)) {
         return nullptr;
     }
-    uint64_t words[8] = {static_cast<uint64_t>(reinterpret_cast<uintptr_t>(first)),
-                         static_cast<uint64_t>(reinterpret_cast<uintptr_t>(last)),
-                         draws,
-                         vertices,
-                         indices,
-                         g_format.stride | (g_format.inputs << 8) | (g_format.normal ? 1u << 16 : 0) | (g_format.indices ? 1u << 17 : 0) | (g_format.lit ? 1u << 18 : 0),
-                         g_vcd_low,
-                         g_vcd_high};
-    uint64_t key = mix(render::hash_bytes(reinterpret_cast<const uint8_t*>(words), sizeof words), render::hash_bytes(reinterpret_cast<const uint8_t*>(g_vat), sizeof g_vat));
-    KeptList& list = g_kept[key];
+    KeptList& list = kept_list(kept_format(), first, last, draws, vertices, indices);
     return g_kept_frame < list.wake ? nullptr : &list;
 }
 
@@ -1703,7 +1672,7 @@ bool visit_arrays(const KeptList& list, uint32_t vertices, Visit visit) {
         if (!(list.arrays & (1u << a)) || range.first > range.last) {
             continue;
         }
-        const ArrayState& state = g_arrays[a];
+        const VertexArray& state = g_arrays[a];
         size_t offset = static_cast<size_t>(range.first) * state.stride;
         size_t bytes = static_cast<size_t>(range.last - range.first) * state.stride + range.size;
         if (bytes > budget || static_cast<size_t>(state.address & kAddressMask) + offset + bytes + kArrayReadMargin > kPhysicalSize) {
@@ -1723,6 +1692,10 @@ bool kept_written(const KeptList& list, uint32_t vertices, uint64_t& state) {
 /// What a kept list depends on besides memory.
 uint64_t kept_registers(const KeptList& list, uint64_t hash) {
     for (uint32_t k = 0; k < 2; k++) {
+        if (!(g_channels_read & (1u << k))) {
+            hash = mix(hash, 8);
+            continue;
+        }
         uint32_t controls = g_xf[0x100E + k] | g_xf[0x1010 + k];
         uint32_t sources = (g_colors.from_vertex[k][0] ? 1u : 0u) | (g_colors.from_vertex[k][1] ? 2u : 0u);
         bool material = g_format.lit ? list.lacks_color[k] && (controls & 0x41) != 0 : list.lacks_color[k] || sources != 3;
@@ -1782,6 +1755,8 @@ bool kept_content(KeptList& list, uint32_t first, uint32_t end, uint32_t vertice
 
 void forget_kept() {
     g_kept.clear();
+    g_kept_copies.clear();
+    g_kept_generation++;
     g_kept_held = 0;
     render::reset_kept();
 }
@@ -1837,20 +1812,23 @@ bool pack_part(uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices
     }
     KeptList* list = keeping ? find_kept(first, end, vertices, indices) : nullptr;
     uint64_t content = 0;
+    Unpacked reason = vertices < kKeptMinVertices ? kFewVertices : g_run[first].in_list && g_run[end - 1].in_list ? kAsleep : kNotInList;
     if (list && !kept_content(*list, first, end, vertices, content, whole, whole_size)) {
         list->wake = g_kept_frame + kKeptSleepFrames;
         list = nullptr;
+        reason = kFarApart;
     }
     const bool verify = verifies_kept();
-    const bool held = list && list->stored && list->content == content;
-    if (held && !verify && render::draw_kept(run, list->kept)) {
+    KeptVersion* const held = list ? stored_version(*list, content) : nullptr;
+    if (held && !verify && render::draw_kept(run, held->kept)) {
         g_kept_drawn++;
-        list->drawn = g_kept_frame;
+        held->drawn = g_kept_frame;
         return true;
     }
     if (!render::begin_run(run, &g_run_vertices, &g_run_indices)) {
         return false;
     }
+    plan_run(first, end);
     uint32_t jobs = end - first;
     if (jobs >= kParallelRun && run_helpers() != 0) {
         g_pool_packs = true;
@@ -1865,42 +1843,57 @@ bool pack_part(uint32_t first, uint32_t end, uint32_t vertices, uint32_t indices
     const size_t vertex_bytes = static_cast<size_t>(vertices) * g_format.stride;
     const size_t index_bytes = static_cast<size_t>(indices) * sizeof(uint16_t);
     if (held && !verify) {
-        list->stored = false;
+        held->stored = false;
     } else if (held) {
         g_kept_verified++;
-        if (list->copy.size() != vertex_bytes + index_bytes || std::memcmp(list->copy.data(), g_run_vertices, vertex_bytes) != 0 ||
-            std::memcmp(list->copy.data() + vertex_bytes, g_run_indices, index_bytes) != 0) {
+        const std::vector<uint8_t>& copy = g_kept_copies[held];
+        if (copy.size() != vertex_bytes + index_bytes || std::memcmp(copy.data(), g_run_vertices, vertex_bytes) != 0 ||
+            std::memcmp(copy.data() + vertex_bytes, g_run_indices, index_bytes) != 0) {
             g_kept_different++;
         }
     } else if (list) {
         g_kept_decoded++;
+        reason = list->unpacked_memory == 0 ? kNewList : list->unpacked_memory != list->memory ? kNewMemory : kNewLook;
+        list->unpacked_memory = list->memory;
         uint64_t after = 0;
-        if (list->drawn != g_kept_frame && list->seen && list->content == content && kept_content(*list, first, end, vertices, after, whole, whole_size) && after == content) {
+        uint64_t* const seen = std::find(list->seen, list->seen + kKeptVersions, content);
+        if (seen != list->seen + kKeptVersions && kept_content(*list, first, end, vertices, after, whole, whole_size) && after == content) {
+            reason = kSecondTime;
+            *seen = 0;
             list->changes = 0;
-            list->stored = render::keep_run(run, g_run_vertices, g_run_indices, list->kept, list->placed);
-            list->placed = list->stored;
-            if (list->stored) {
+            KeptVersion& version = oldest_version(*list);
+            // What the graphics chip may still read is not written over: then the version gets a new place.
+            const bool idle = version.drawn + kKeptIdleFrames < g_kept_frame;
+            version.stored = render::keep_run(run, g_run_vertices, g_run_indices, version.kept, version.placed && idle);
+            version.placed = version.stored;
+            version.content = content;
+            version.drawn = g_kept_frame;
+            if (version.stored) {
                 g_kept_stored++;
                 g_kept_held++;
                 if (verify) {
-                    list->copy.assign(g_run_vertices, g_run_vertices + vertex_bytes);
-                    list->copy.insert(list->copy.end(), reinterpret_cast<const uint8_t*>(g_run_indices), reinterpret_cast<const uint8_t*>(g_run_indices) + index_bytes);
+                    std::vector<uint8_t>& copy = g_kept_copies[&version];
+                    copy.assign(g_run_vertices, g_run_vertices + vertex_bytes);
+                    copy.insert(copy.end(), reinterpret_cast<const uint8_t*>(g_run_indices), reinterpret_cast<const uint8_t*>(g_run_indices) + index_bytes);
                 }
             } else {
                 g_kept_refused = g_kept_held == 0;
             }
-            if (!list->stored || g_kept.size() > kKeptLimit) {
+            if (!version.stored || g_kept.size() > kKeptLimit) {
                 forget_kept();
             }
         } else {
-            if (list->seen && ++list->changes >= kKeptChanges) {
-                list->changes = kKeptChanges - 1;
+            if (++list->changes > kKeptChanges) {
+                list->changes = kKeptChanges;
                 list->wake = g_kept_frame + kKeptSleepFrames;
             }
-            list->content = content;
-            list->seen = true;
-            list->stored = false;
+            list->seen[list->next_seen] = content;
+            list->next_seen = (list->next_seen + 1) % kKeptVersions;
         }
+    }
+    if (!held || !verify) {
+        g_unpacked_runs[reason]++;
+        g_unpacked_vertices[reason] += vertices;
     }
     return true;
 }
@@ -2161,6 +2154,9 @@ struct ListShape {
     const uint8_t* last = nullptr;
     uint8_t format = 0;
     bool plain = false;
+    uint32_t kept_generation = 0;
+    KeptFormat kept_format = {}; // For which it was looked up.
+    KeptList* kept = nullptr;
 };
 
 constexpr uint32_t kShapes = 4096;
@@ -2173,6 +2169,19 @@ void current_formats(uint32_t format, uint32_t (&formats)[5]) {
     formats[2] = g_vat[2][format];
     formats[3] = g_vcd_low;
     formats[4] = g_vcd_high;
+}
+
+KeptList* kept_for(ListShape& shape) {
+    if (!worth_keeping(shape.vertices)) {
+        return nullptr;
+    }
+    const KeptFormat format = kept_format();
+    if (shape.kept_generation != g_kept_generation || !(shape.kept_format == format)) {
+        shape.kept = &kept_list(format, shape.first, shape.last, shape.draws, shape.vertices, shape.indices);
+        shape.kept_format = format;
+        shape.kept_generation = g_kept_generation;
+    }
+    return g_kept_frame < shape.kept->wake ? nullptr : shape.kept;
 }
 
 /// Counts what a list draws, and puts its draws into g_run if asked to. False if there is anything else in the list.
@@ -2241,6 +2250,7 @@ bool draw_shape(uint32_t address, uint32_t length) {
         }
         shape.written = state;
         shape.plain = read_shape(shape, data, length, false);
+        shape.kept_generation = 0;
         current_formats(shape.format, shape.formats);
     }
     if (!shape.plain) {
@@ -2255,13 +2265,15 @@ bool draw_shape(uint32_t address, uint32_t length) {
     if (cull != 3) {
         begin_run_state(shape.draws);
         const uint32_t rows = begin_packed_run();
-        KeptList* list = keeps_models() && !verifies_kept() ? kept_for(shape.first, shape.last, shape.draws, shape.vertices, shape.indices) : nullptr;
+        KeptList* list = keeps_models() && !verifies_kept() ? kept_for(shape) : nullptr;
         uint64_t now = state;
-        if (list && list->stored && list->compared && list->unannounced < kUnannounced && kept_written(*list, shape.vertices, now) && now == list->written &&
-            !written::recheck(g_kept_frame, reinterpret_cast<uintptr_t>(shape.first) >> 5) && kept_registers(*list, list->memory) == list->content &&
-            render::draw_kept(describe_run(shape.vertices, shape.indices, rows, cull), list->kept)) {
+        KeptVersion* const held = list && list->compared && list->unannounced < kUnannounced && kept_written(*list, shape.vertices, now) && now == list->written &&
+                                          !written::recheck(g_kept_frame, reinterpret_cast<uintptr_t>(shape.first) >> 5)
+                                      ? stored_version(*list, kept_registers(*list, list->memory))
+                                      : nullptr;
+        if (held && render::draw_kept(describe_run(shape.vertices, shape.indices, rows, cull), held->kept)) {
             g_kept_drawn++;
-            list->drawn = g_kept_frame;
+            held->drawn = g_kept_frame;
         } else {
             const ListShape before = shape;
             const bool same = read_shape(shape, data, length, true) && shape.draws == before.draws && shape.vertices == before.vertices && shape.indices == before.indices;
@@ -2458,7 +2470,16 @@ void execute_copy(uint32_t value) {
                 if (g_kept_drawn + g_kept_decoded + g_kept_verified != 0) {
                     log::write("models", "%u runs drawn from video memory, %u decoded, %u stored, %u KB compared, %zu lists known, %u verified, %u differ", g_kept_drawn, g_kept_decoded,
                                g_kept_stored, static_cast<unsigned>(g_kept_checked >> 10), g_kept.size(), g_kept_verified, g_kept_different);
+                    std::string reasons;
+                    for (uint32_t i = 0; i < kUnpackedReasons; i++) {
+                        if (g_unpacked_runs[i] != 0) {
+                            reasons += std::string(reasons.empty() ? "" : ", ") + kUnpackedNames[i] + " " + std::to_string(g_unpacked_runs[i]) + " (" + std::to_string(g_unpacked_vertices[i]) + ")";
+                        }
+                    }
+                    log::write("models", "runs (vertices) unpacked: %s", reasons.c_str());
                 }
+                std::memset(g_unpacked_runs, 0, sizeof g_unpacked_runs);
+                std::memset(g_unpacked_vertices, 0, sizeof g_unpacked_vertices);
                 g_kept_verified = 0;
                 g_kept_drawn = 0;
                 g_kept_decoded = 0;
@@ -2626,12 +2647,18 @@ void load_cp(uint8_t reg, uint32_t value) {
     }
     g_stats.cp_writes++;
     note_register(1, reg, value);
+    auto describe = [value](uint32_t& held) {
+        if (held != value) {
+            held = value;
+            g_format_serial++;
+        }
+    };
     if (reg == 0x50) {
-        g_vcd_low = value;
+        describe(g_vcd_low);
     } else if (reg == 0x60) {
-        g_vcd_high = value;
+        describe(g_vcd_high);
     } else if (reg >= 0x70 && reg < 0x98) {
-        g_vat[(reg >> 4) - 7][reg & 7] = value;
+        describe(g_vat[(reg >> 4) - 7][reg & 7]);
     } else if (reg >= 0xA0 && reg < 0xB0) {
         g_array_base[reg - 0xA0] = value;
     } else if (reg >= 0xB0 && reg < 0xC0) {
@@ -2669,18 +2696,21 @@ void write_xf_words(uint32_t address, const uint8_t* data, uint32_t count) {
         return;
     }
     flush_run();
-    uint32_t words[kMost];
-    std::memcpy(words, data, count * sizeof words[0]);
+    uint32_t* const held = &g_xf[address];
+    uint32_t changed = 0;
     for (uint32_t i = 0; i < count; i++) {
-        words[i] = __builtin_bswap32(words[i]);
+        uint32_t word;
+        std::memcpy(&word, data + 4 * i, sizeof word);
+        word = __builtin_bswap32(word);
+        changed |= held[i] ^ word;
+        held[i] = word;
     }
-    if (std::memcmp(&g_xf[address], words, count * sizeof words[0]) == 0) {
+    if (changed == 0) {
         return;
     }
     if (address < render::kPaletteRows * 4 || (address + count > render::kNormalWords && address < render::kNormalWords + render::kNormalRows * 4)) {
         g_palette_serial++;
     }
-    std::memcpy(&g_xf[address], words, count * sizeof words[0]);
 }
 
 void indexed_xf_load(uint8_t command, uint32_t word) {

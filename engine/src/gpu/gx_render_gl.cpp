@@ -3004,10 +3004,21 @@ GLint gl_wrap(uint32_t wrap) {
     return wrap == 1 ? GL_REPEAT : wrap == 2 ? GL_MIRRORED_REPEAT : GL_CLAMP_TO_EDGE;
 }
 
+struct RecentSampler {
+    uint64_t key = 0;
+    GLuint sampler = 0;
+};
+RecentSampler g_recent_samplers[kTextureMaps]; // The one each map used last, nearly always the one it uses again.
+
 GLuint sampler_for(uint32_t map) {
     SamplerParams params = sampler_params(map, (g_custom_maps >> map) & 1);
+    RecentSampler& recent = g_recent_samplers[map];
+    if (recent.sampler != 0 && recent.key == params.key) {
+        return recent.sampler;
+    }
     auto found = g_device.samplers.find(params.key);
     if (found != g_device.samplers.end()) {
+        recent = {params.key, found->second};
         return found->second;
     }
     GLint min_filter = params.mip_mode == 2 ? (params.min_linear ? GL_LINEAR_MIPMAP_LINEAR : GL_NEAREST_MIPMAP_LINEAR)
@@ -3076,16 +3087,20 @@ GLenum gl_operation(BlendOperation operation) {
 
 void apply_blend(uint32_t word, bool two_outputs) {
     static std::unordered_map<uint32_t, BlendState> cache;
-    auto found = cache.find(word);
-    if (found == cache.end()) {
+    static const std::pair<const uint32_t, BlendState>* last = nullptr; // The batch before mostly had the same.
+    if (!last || last->first != word) {
+        auto found = cache.find(word);
+        last = found != cache.end() ? &*found : nullptr;
+    }
+    if (!last) {
         BlendState state = blend_state_for(word);
         if (state.logic_op && g_log_gx) {
             std::fprintf(stderr, "GX logic op %s (%u), %s, blend mode %06x\n", logic_op_name(state.logic_mode), state.logic_mode,
                          logic_op_exact(state.logic_mode) ? "exact" : "approximated with blending", word);
         }
-        found = cache.emplace(word, state).first;
+        last = &*cache.emplace(word, state).first;
     }
-    const BlendState& blend = found->second;
+    const BlendState& blend = last->second;
     if (blend.enable) {
         gl.Enable(GL_BLEND);
         gl.BlendFuncSeparate(gl_factor(blend.source, two_outputs), gl_factor(blend.destination, two_outputs), gl_factor(blend.source_alpha, two_outputs),
@@ -3453,8 +3468,20 @@ bool may_build_fast() {
 
 /// Zero when the driver refuses the pair.
 GLuint fast_pipeline(const FastStage& pixel, const FastStage& vertex) {
-    auto [found, fresh] = g_fast.pipelines.try_emplace(static_cast<uint64_t>(pixel.id) << 32 | vertex.id, 0);
+    struct Recent {
+        uint64_t pair = 0;
+        GLuint pipeline = 0;
+    };
+    constexpr uint32_t kRecent = 256;
+    static Recent recent[kRecent];
+    const uint64_t pair = static_cast<uint64_t>(pixel.id) << 32 | vertex.id;
+    Recent& last = recent[(pixel.id * 31 + vertex.id) % kRecent];
+    if (last.pair == pair) {
+        return last.pipeline;
+    }
+    auto [found, fresh] = g_fast.pipelines.try_emplace(pair, 0);
     if (!fresh) {
+        last = {pair, found->second};
         return found->second;
     }
     GLuint pipeline = 0;
@@ -3577,10 +3604,15 @@ VertexRun run_of(const RunDraw& draw) {
 }
 
 void set_fast_rows(FastStage& stage, const float* rows, size_t count) {
-    if (stage.rows < 0 || (stage.values.size() == count * 4 && std::memcmp(stage.values.data(), rows, count * sizeof(float[4])) == 0)) {
+    if (stage.rows < 0) {
+        return;
+    }
+#ifndef WP_DEKO3D // Compares them itself.
+    if (stage.values.size() == count * 4 && std::memcmp(stage.values.data(), rows, count * sizeof(float[4])) == 0) {
         return;
     }
     stage.values.assign(rows, rows + count * 4);
+#endif
     g_stages.ProgramUniform4fv(stage.id, stage.rows, static_cast<GLsizei>(count), rows);
 }
 
@@ -4155,11 +4187,8 @@ bool keep_run(const VertexRun& run, const uint8_t* vertices, const uint16_t* ind
     }
     uint32_t bytes = run.vertices * run.stride;
     const bool mapped = g_mapped_kept_vertices.memory && g_mapped_kept_indices.memory;
-    if (mapped) {
-        placed = false;
-    }
     if (placed && kept.generation == g_kept_generation) {
-        if (g_run_kept != 0) {
+        if (!mapped && g_run_kept != 0) {
             flush_pending();
         }
     } else {
@@ -4726,6 +4755,7 @@ void apply_anisotropy() {
         gl.DeleteSamplers(1, &entry.second);
     }
     g_device.samplers.clear();
+    std::fill(std::begin(g_recent_samplers), std::end(g_recent_samplers), RecentSampler());
     g_anisotropy = level;
 }
 

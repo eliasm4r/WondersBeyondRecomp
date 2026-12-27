@@ -10,13 +10,21 @@ WP_TRAINING=use: the compiler wants a file for each source file, with # for ever
 any other version than its own. Between two versions of the same number (16.1 and 16.2) only that mark differs. Whether the
 counts fit is decided function by function in any case."""
 import argparse
+import hashlib
 import struct
 import zlib
 from pathlib import Path
 
 FILE_NAME = 0x6763666E  # "gcfn"
 DATA = 0x67636461  # "gcda"
+SUMMARY = 0xA1000000
 MARK = b"WPTRAIN1"
+# What the console does not write: how many runs were counted, and the highest count. Without them the compiler does not use
+# the counts at all and does not say so. With them it takes for busy whatever ran at least a ten thousandth of the highest
+# count. The real one comes from a loop that waits and would make nearly everything idle. This one asks for a hundred times in
+# five minutes: the counts are from one area, and what is rare there may be busy in another.
+RUNS = 1
+HIGHEST = 1_000_000
 
 
 def word(data, at):
@@ -75,6 +83,7 @@ def unpack(options):
     options.output.mkdir(parents=True, exist_ok=True)
     at = 0
     names = set()
+    everything = hashlib.sha256()
     while at < len(data):
         name_size, size = struct.unpack_from("<II", data, at)
         at += 8
@@ -83,14 +92,19 @@ def unpack(options):
         at += name_size + size
         if counts[6:8] != version[2:]:
             raise SystemExit(f"the counts come from version {counts[4:8][::-1].decode()} of the compiler, not {options.version}")
-        counts = counts[:4] + version + counts[8:]
+        summary = b"" if word(counts, 16) == SUMMARY else struct.pack("<IiII", SUMMARY, 8, RUNS, HIGHEST)
+        counts = counts[:4] + version + counts[8:16] + summary + counts[16:]
         target = options.output / name
         names.add(name)
+        everything.update(name.encode() + counts)
         if not target.exists() or target.read_bytes() != counts:
             target.write_bytes(counts)
     for old in options.output.glob("*.gcda"):
         if old.name not in names:
             old.unlink()
+    stamp = options.output / "stamp"  # Everything compiled with the counts depends on it.
+    if not stamp.exists() or stamp.read_text() != everything.hexdigest():
+        stamp.write_text(everything.hexdigest())
 
 
 def main():

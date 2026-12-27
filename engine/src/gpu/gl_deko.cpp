@@ -77,7 +77,10 @@ constexpr uint32_t kWindowWidth = 1280;
 constexpr uint32_t kWindowHeight = 720;
 constexpr uint32_t kWindowImages = 3;
 constexpr uint32_t kSubmissions = 64;
-constexpr uint32_t kDrawsPerSubmission = 48;
+// Handing over a submission costs the processor as much as recording a dozen draws. Only the first of a picture is a small
+// one: it gives the graphics chip something to do right away, and that keeps it busy until the next arrives.
+constexpr uint32_t kFirstDraws = 48;
+constexpr uint32_t kDrawsPerSubmission = 192;
 constexpr uint32_t kCommandRegion = 64u << 10;
 constexpr uint32_t kTransientChunk = 4u << 20;
 constexpr uint32_t kImageBlock = 16u << 20;
@@ -295,6 +298,7 @@ struct Context {
     uint64_t open = 1;
     uint64_t done = 0;
     uint32_t draws = 0;
+    bool first_of_picture = true;
     bool recorded = false;
     bool broken = false;
     std::vector<Chunk> command_regions;
@@ -588,6 +592,7 @@ void submit() {
     check_queue();
     g_counts.submissions++;
     g_counts.draws += g.draws;
+    g.first_of_picture = false;
     g.open++;
     while (g.done + 1 < g.open && finished(g.done + 1, 0)) {
     }
@@ -1045,22 +1050,38 @@ void set_values(Stage& stage, const Uniform& uniform, const void* values, uint32
     uint32_t* have = stage.values.data() + (stage.offsets[block] + uniform.offset) / 4;
     const DkGpuAddr address = stage.constants + stage.offsets[block];
     const uint32_t size = round_up(stage.code->source.blocks[block].size, DK_UNIFORM_BUF_ALIGNMENT);
+    auto send = [&](uint32_t from, uint32_t to) {
+        std::memcpy(have + from, wanted + from, (to - from) * 4);
+        dkCmdBufPushConstants(g.commands, address, size, uniform.offset + from * 4, (to - from) * 4, wanted + from);
+        g.recorded = true;
+    };
+    // Nearly everything comes in rows of four values.
+    constexpr uint32_t kRow = 4;
+    auto same_row = [&](uint32_t at) {
+        uint64_t old[2];
+        uint64_t next[2];
+        std::memcpy(old, have + at, sizeof old);
+        std::memcpy(next, wanted + at, sizeof next);
+        return ((old[0] ^ next[0]) | (old[1] ^ next[1])) == 0;
+    };
+    const uint32_t rows = count / kRow * kRow;
     uint32_t i = 0;
-    while (i < count) {
-        if (have[i] == wanted[i]) {
-            i++;
+    while (i < rows) {
+        if (same_row(i)) {
+            i += kRow;
             continue;
         }
-        uint32_t last = i;
-        for (uint32_t k = i + 1; k < count && k <= last + kGap; k++) {
-            if (have[k] != wanted[k]) {
-                last = k;
+        uint32_t end = i + kRow;
+        for (uint32_t k = end; k < rows && k <= end + kGap; k += kRow) {
+            if (!same_row(k)) {
+                end = k + kRow;
             }
         }
-        std::memcpy(have + i, wanted + i, (last - i + 1) * 4);
-        dkCmdBufPushConstants(g.commands, address, size, uniform.offset + i * 4, (last - i + 1) * 4, wanted + i);
-        g.recorded = true;
-        i = last + 1;
+        send(i, end);
+        i = end;
+    }
+    if (rows < count && std::memcmp(have + rows, wanted + rows, (count - rows) * 4) != 0) {
+        send(rows, count);
     }
 }
 
@@ -1413,7 +1434,7 @@ bool prepare_draw() {
 
 void finish_draw() {
     note_written();
-    if (++g.draws >= kDrawsPerSubmission) {
+    if (++g.draws >= (g.first_of_picture ? kFirstDraws : kDrawsPerSubmission)) {
         submit();
     }
 }
@@ -2432,6 +2453,7 @@ bool Window::swap() {
     submit();
     dkQueuePresentImage(g.queue, g.swapchain, g.window_slot);
     g.window_slot = -1;
+    g.first_of_picture = true;
     g.dirty |= kDirtyTarget;
     check_queue();
     return !g.broken;

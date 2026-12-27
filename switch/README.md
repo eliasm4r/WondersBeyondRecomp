@@ -5,15 +5,75 @@ The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
 loading. It has not run on a console. The current build is
-[0.7-prerelease](#07-prerelease-the-games-own-code-translated-anew).
+[0.8-prerelease](#08-prerelease-the-drawing-thread).
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).
 
+## 0.8-prerelease: the drawing thread
+
+`pokeparks1-0.8-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet.** The aim is a steady 60 fps at the console's normal
+clocks, and no more short hitches.
+
+### What 0.7 showed on the console
+
+Five minutes in handheld mode with a save loaded, no crash. The general shader, which stopped the graphics chip before 0.6, drew over 500
+batches. After a minute something outside the game raised the processor from 1020 to 1581 MHz and, 14 seconds later, the graphics chip from 460.8
+to 768 MHz.
+
+| Fd0102 | Lowest | Average |
+| --- | --- | --- |
+| 0.4 (OpenGL), normal clocks | 12.0 | 33.1 |
+| 0.7, normal clocks, 25 s | 49.9 | 56.5 |
+| 0.7, faster processor, 14 s | 58.9 | 59.8 |
+| 0.7, both faster, 195 s | 18.4 | 59.4 |
+
+* At normal clocks the drawing thread was the limit, with 14 to 16 ms per picture. The game thread was busy for 75% of the time.
+* About ten times, two pictures in a row took 40 to 70 ms. The drawing thread then unpacked up to 220 known model parts again.
+* One stretch of 1.4 seconds ran at 15 fps with both threads mostly idle. That is the order in which two of the game's alarms arrive, see "Frame
+  pacing" in `docs/NOTES.md`. It is left as it is for now, on both consoles.
+
+### What is new
+
+* **No unpacking for a color nobody sees.** A model part is kept in video memory as long as nothing it is made from changes. The registers of the
+  second color channel counted as such, although hardly any model shows that channel: when another model left a new color there, nearly
+  everything in the picture was unpacked again. Now only the channels count that the pixels read. That was the reason for all repeated unpacking
+  seen in the emulator; that it was also the one on the console is likely, not proven. The `models` lines of the log now give the reasons.
+* **Up to four versions of a part.** When the game goes back to an earlier look, that version is still there.
+* **Unpacking in columns** (`vertex_columns.h`). Where a value comes from and how it is stored is decided once for a draw and no longer for every
+  vertex. 68 to 168 instructions per vertex instead of 533 to 549.
+* **Fewer submissions.** Handing one over costs the processor about 0.04 ms, and 0.7 made 17 for a picture in Fd0102. After the first small one,
+  192 draws go together instead of 48.
+* Display lists remember which kept part they belong to, constants are compared four at a time, and matrices are copied once.
+* **The counts of how often code runs are used for the first time.** The files the console writes lack two numbers, and without them the
+  compiler ignores all counts and does not say so. So `switch/training.bin` did nothing in 0.4 to 0.7; what helped there were other
+  optimizations that the same option switches on. `tools/training.py` now adds the numbers, new counts cause a new build of what uses them, and
+  the drawing thread's code is counted too.
+
+### What was measured without a console
+
+| | 0.7 | 0.8 |
+| --- | --- | --- |
+| Drawing thread in the emulator, share of the time | 24.9% | 19.2% |
+| Game thread in the emulator, share of the time | 69% | 65% |
+| Submissions for a picture in the emulator (first cave) | 6 | 3 |
+| The game's own code, one recorded picture, on a model of the console's processor | 1.57 ms | 1.45 ms |
+
+The emulator stops at 60 fps: 59.8 on average, 57.2 at the lowest.
+
+### What was tested without a console
+
+* 200,000 random vertex formats unpacked in columns and value by value, on a PC and with the code for the console: no difference
+  (`tests/vertex_columns_test.cpp`).
+* `WP_CHECK_KEPT=1`: 237,322 times a kept part was unpacked again and compared, no difference.
+* The game's code against 0.6, as for 0.7: the same 27,547 of 28,031 recorded calls end the same, and in 220,000 made-up calls the same nine
+  functions differ with the same values as when built like 0.7.
+* The Switch 2 program compiles with the shared changes. It has not been handed out.
+
 ## 0.7-prerelease: the game's own code, translated anew
 
-`pokeparks1-0.7-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet.** The aim is 45 fps everywhere. The repair of the
-crash from 0.6 is in it, and that has not been confirmed on a console either.
+`pokeparks1-0.7-prerelease-deko3d.nro`, deko3d only. The aim was 45 fps everywhere. What it did on the console is under
+[0.8](#what-07-showed-on-the-console).
 
 ### What is new
 
@@ -63,7 +123,7 @@ A thread that loses its host stack can no longer continue from the Wii's; it sto
 
 ## 0.6-prerelease: the cause of the deko3d crash
 
-`pokeparks1-0.6-prerelease-deko3d.nro`, deko3d only. **It has not run on a console yet.**
+`pokeparks1-0.6-prerelease-deko3d.nro`, deko3d only. The repair was confirmed on a console with 0.7.
 
 ### What 0.5 showed on the console
 
@@ -134,7 +194,7 @@ Both ran for almost ten minutes without a crash, handheld, 1020 MHz, mostly in t
 
 ### What is new
 
-* **The game's code is arranged by use** (`WP_TRAINING`, `tools/training.py`, `switch/training.bin`). A build that counts every branch ran
+* **The game's code is arranged by use**, which had no effect before 0.8 (`WP_TRAINING`, `tools/training.py`, `switch/training.bin`). A build that counts every branch ran
   for five minutes in the emulator, through the intro into the first cave, and the compiler puts together what runs and moves away what does
   not. The functions it saw take 90% of the time the game's own code needs in the slow stretches of the open world (recordings of 0.3). A
   function that has changed since is compiled without the counts, and `-DWP_TRAINING=OFF` leaves them out altogether.

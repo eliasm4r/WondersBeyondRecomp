@@ -303,6 +303,15 @@ if(NOT WIN32 OR WP_OPENGL)
     endif()
 endif()
 
+if(NOT WP_TRAINING STREQUAL "OFF")
+    # What the drawing thread spends its time in.
+    set(WP_DRAWING src/gpu/gx.cpp src/gpu/gx_lighting.cpp src/gpu/gx_render_common.cpp src/gpu/gx_render_gl.cpp src/gpu/fast_source.cpp src/core/written.cpp)
+    if(WP_SWITCH_RENDERER STREQUAL "deko3d")
+        list(APPEND WP_DRAWING src/gpu/gl_deko.cpp)
+    endif()
+    wp_training(wp_engine ${WP_DRAWING})
+endif()
+
 add_library(wp_app INTERFACE)
 target_sources(wp_app INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/src/app/main.cpp")
 if(WP_SWITCH_PERF_DIAGNOSTICS)
