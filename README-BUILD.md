@@ -12,7 +12,7 @@ knowledge: start the script for your system and answer its questions.
 
 **Contents:** [What you need](#what-you-need) · [Windows](#windows) · [macOS](#macos) · [Linux](#linux) ·
 [Linux with a read-only system](#linux-with-a-read-only-system) · [What the script asks](#what-the-script-asks) ·
-[SD card](#putting-it-on-the-sd-card) · [New version](#building-a-new-version) · [Options](#options) ·
+[SD card](#putting-it-on-the-sd-card) · [Playing](#playing) · [New version](#building-a-new-version) · [Options](#options) ·
 [Problems](#if-something-goes-wrong) · [What gets installed](#what-gets-installed-and-how-to-remove-it) · [What has been tested](#what-has-been-tested)
 
 ## What you need
@@ -128,6 +128,37 @@ Start the Homebrew Menu **with full memory**: hold R while you start any game. T
 From the album the program does not get enough memory.
 
 The program and the game data contain parts of your copy of the game. They are for you only; please do not share them.
+
+## Playing
+
+| Button | What it does |
+| --- | --- |
+| A | jump, talk, confirm |
+| B or Y | dash, Thunderbolt, back |
+| ZL | shake (Iron Tail) |
+| X or R | A of the Wii Remote |
+| ZR | B of the Wii Remote |
+| L and - together | the game's HOME menu |
+| + and - together | options: picture, sound, buttons, frame rate counter |
+
+This is a prerelease. Version 0.8 ran on both consoles without a crash, mostly at 60 frames a second:
+
+| | Switch 1 | Switch 2 |
+| --- | --- | --- |
+| Handheld | tested, picture of 640x456 | tested, picture of 1280x912 |
+| Docked | 0.8 not tested | 0.8 not tested; earlier versions ran, the pause menu at about 48 frames a second |
+
+Known problems:
+
+- Now and then the game runs at 15 frames a second for a second or two.
+- The first visit to an area can stutter for some seconds, because the console prepares new shaders. It keeps them for the next time.
+
+Your saves are in `switch/WBrecomp`. The program copies them to `game/backups` there at every start, but keep a copy of your own.
+
+**Something is wrong?** Please report it in the project where you got this source, and not to WondersBeyondRecomp, the PC version it is based
+on. Say which console it is, handheld or docked, where in the game you were, and whether the console is overclocked. Add the file
+`switch/WBrecomp/logs/pokepark2.log` from the SD card before you start the game again; the next start renames it to
+`pokepark2.previous.log`, and the one after that replaces it.
 
 ## Building a new version
 
