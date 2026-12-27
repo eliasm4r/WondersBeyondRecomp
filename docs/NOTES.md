@@ -316,6 +316,13 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
   bigger slice of the wave and shakes were lost. Measured with 40 ms of extra work per frame at 30 fps (shake held,
   sign changes of the newest acceleration per 100 reads, empty reads counted): before 18.3 without lag and 10.6 with
   it; now 20.0 and 19.8, the exact 6 Hz rate.
+- Friendship portals: the score is the team's power times the number of shakes, both computed by the zone's script
+  (`evFdXXXX.fsb`), not by the executable. The time is 900 game steps (15 s) whatever the frame rate. A shake is four
+  hits in order of the gesture scripts `PdPtC` (y above 0.1 g), `PdPtD` (y below -1.1 g) twice, then `PdPtC`
+  (`scPark.fsb`, run by `PadPatternRecog`, commands at `0x80034EA0`): one per period of our wave. A player with every
+  friend was stuck at 47,700 at the beach, which fits a team power of 530 times the 90 shakes a 6 Hz wave gives, so the
+  50,000 of the "Portal Pros" trophy were out of reach. The wave is now 7.5 Hz: counted with the game's own recogniser over 900
+  steps, 89 to 92 shakes before, 112 and 113 after, the same at 30 and 60 fps.
 - F1 opens the options menu (see "Options menu, play time and performance overlay"). F10 no longer does anything.
 - The title screen and cutscenes are pre-rendered 30 fps movies, so they stay at 30 fps (see "60 fps").
 - Discord shows the game when `system.discord` is on and `discord_application` in the game description holds an
