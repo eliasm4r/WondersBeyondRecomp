@@ -1,6 +1,6 @@
 """Builds PokePark 2 Switch or PokePark Switch 2 from your own disc image, European or American.
 
-Started by build-linux.sh, build-macos.command and build-windows.bat. Those install Python and devkitPro's package manager;
+Started by switch/build-linux.sh, switch/build-macos.command and, on Windows, the Nintendo Switch tab of the setup (installer/switch.py). Those install Python and devkitPro's package manager;
 everything after that is here and is the same on all three: install what is missing, check it, read the disc, build, explain.
 """
 import argparse
@@ -768,7 +768,7 @@ def main():
     parser.add_argument("--check", action="store_true", help="only check what is installed")
     options = parser.parse_args()
     if not (WINDOWS or MAC or LINUX):
-        raise Problem("On Windows, start build-windows.bat.")
+        raise Problem("On Windows, use the Nintendo Switch tab of the setup.")
     check_folder()
     note(f"\n===== {platform.platform()}, Python {platform.python_version()}, {' '.join(sys.argv[1:])}")
     if options.check:

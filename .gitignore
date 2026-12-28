@@ -70,7 +70,6 @@ __pycache__/
 /analysis/
 /settings.local.json
 /*.bat
-!/build-windows.bat
 /*.whl
 /perso/
 /logs/

@@ -1,10 +1,10 @@
 #!/bin/bash
 # Builds PokePark 2 Switch or PokePark Switch 2 on Linux, from your own disc image, European or American.
-# Start it in a terminal:  bash build-linux.sh        (bash build-linux.sh --help shows the options)
+# Start it in a terminal:  bash switch/build-linux.sh        (bash switch/build-linux.sh --help shows the options)
 #
 # This part installs Python (only if the system has none that fits) and devkitPro's package manager.
 # tools/switch_build.py does the rest: the other tools, the check, the disc image and the build.
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/.." || exit 1
 
 PYTHON_RELEASE="https://github.com/astral-sh/python-build-standalone/releases/download/20260804/cpython-3.12.13%2B20260804"
 case "$(uname -m)" in
@@ -78,7 +78,7 @@ set_up_on_fedora() {
 
 if [ -z "$ONLY_LOOKING" ]; then
     read_only_system && stop "This Linux keeps its system read-only, so nothing can be installed the usual way. Start the script made for that:
-  bash build-immutable.sh"
+  bash switch/build-immutable.sh"
 
     echo "PokePark 2 for the Switch: first what this computer needs."
 

@@ -1,11 +1,11 @@
 #!/bin/bash
 # Builds PokePark 2 Switch or PokePark Switch 2 on a Mac, from your own disc image, European or American.
-# Double-click it, or start it in Terminal:  bash build-macos.command        (--help shows the options)
+# Double-click it, or start it in Terminal:  bash switch/build-macos.command        (--help shows the options)
 #
 # This part installs Apple's Command Line Tools, devkitPro's package manager and Python.
 # tools/switch_build.py does the rest: the other tools, the check, the disc image and the build.
 # It has to run with the bash 3.2 that macOS comes with.
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/.." || exit 1
 
 PYTHON_RELEASE="https://github.com/astral-sh/python-build-standalone/releases/download/20260804/cpython-3.12.13%2B20260804"
 case "$(uname -m)" in

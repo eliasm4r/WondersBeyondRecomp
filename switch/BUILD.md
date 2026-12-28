@@ -5,10 +5,10 @@ knowledge: start the script for your system and answer its questions.
 
 | System | Script |
 | --- | --- |
-| Windows | `build-windows.bat` |
-| macOS | `build-macos.command` |
-| Linux | `build-linux.sh` |
-| Linux with a read-only system: NixOS, Silverblue, Bazzite, SteamOS and others | `build-immutable.sh` |
+| Windows | the **Nintendo Switch** tab of the setup |
+| macOS | `switch/build-macos.command` |
+| Linux | `switch/build-linux.sh` |
+| Linux with a read-only system: NixOS, Silverblue, Bazzite, SteamOS and others | `switch/build-immutable.sh` |
 
 **Contents:** [What you need](#what-you-need) · [Windows](#windows) · [macOS](#macos) · [Linux](#linux) ·
 [Linux with a read-only system](#linux-with-a-read-only-system) · [What the script asks](#what-the-script-asks) ·
@@ -29,14 +29,10 @@ folder. Spaces are fine; characters like `'`, `&`, `$` or `[` are not, and the s
 
 ## Windows
 
-1. Unpack the whole ZIP first. The script cannot run from inside it.
-2. Double-click `build-windows.bat`. If Windows warns about an unknown program, choose **More info**, then **Run anyway**.
-3. The first time, the installer of devkitPro opens. devkitPro makes the compiler for the Switch. In the installer:
-   - keep **Download and install** on the first page;
-   - in the list of parts, leave **Switch Development** ticked and untick the other consoles. **Minimal System** always stays ticked;
-   - keep the folder `C:\devkitPro`;
-   - let it run to the end and close it.
-4. Go back to the black window and answer [the questions](#what-the-script-asks).
+1. Download `WondersBeyondRecomp-Setup-Windows.zip` from the latest release, unzip it and start `Setup.exe`.
+2. Open the **Nintendo Switch** tab and choose **Switch** or **Switch 2**.
+3. Pick your disc image and a folder, then press **Create**. The setup keeps every tool in that folder and needs no administrator rights.
+4. Press **Open the folder** and copy the `switch` folder in it to the root of the SD card.
 
 ## macOS
 
@@ -44,7 +40,7 @@ folder. Spaces are fine; characters like `'`, `&`, `$` or `[` are not, and the s
 2. Start the script:
 
    ```sh
-   bash build-macos.command
+   bash switch/build-macos.command
    ```
 
    Double-clicking the file can work too, but macOS often blocks downloaded scripts that way.
@@ -59,7 +55,7 @@ It is made for Macs with Apple or Intel processors.
 1. Open a terminal in the project's folder and start the script:
 
    ```sh
-   bash build-linux.sh
+   bash switch/build-linux.sh
    ```
 
 2. Enter your password when asked; it installs devkitPro, the compiler for the Switch.
@@ -74,7 +70,7 @@ script switches those off, because their packages do not belong on Fedora. The o
 ## Linux with a read-only system
 
 On some Linux systems programs cannot be installed the usual way. They are often called immutable or atomic: NixOS (also Ryoku on
-NixOS), Fedora Silverblue and Kinoite, Bazzite, SteamOS, openSUSE Aeon and others. For these there is `build-immutable.sh`.
+NixOS), Fedora Silverblue and Kinoite, Bazzite, SteamOS, openSUSE Aeon and others. For these there is `switch/build-immutable.sh`.
 
 It changes nothing on your system. Everything the build needs goes into a **container**, a small Fedora Linux that runs beside your
 system, and the normal Linux script runs in there. It only writes in your home folder.
@@ -83,7 +79,7 @@ system, and the normal Linux script runs in there. It only writes in your home f
 2. Open a terminal in the project's folder and start the script:
 
    ```sh
-   bash build-immutable.sh
+   bash switch/build-immutable.sh
    ```
 
 3. Press Enter when it asks whether to make the container. After that it installs everything without asking again.
@@ -183,18 +179,12 @@ If you use Git, `git pull` replaces steps 1 and 2.
 Without options the script asks for everything. With options it can run without questions, for example:
 
 ```sh
-bash build-linux.sh --disc "/path/to/game.rvz" --console 2 --output ~/switch --yes
+bash switch/build-linux.sh --disc "/path/to/game.rvz" --console 2 --output ~/switch --yes
 ```
 
-On Windows, open a command prompt in the project's folder:
+`switch/build-immutable.sh` takes the same options.
 
-```bat
-build-windows.bat --disc "C:\Games\game.rvz" --console 2 --output C:\switch --yes
-```
-
-`build-immutable.sh` takes the same options.
-
-The first run can still need you, even with `--yes`: for devkitPro's installer on Windows, and for your password on macOS and Linux.
+The first run can still need you, even with `--yes`: for your password on macOS and Linux.
 
 | Option | Meaning |
 | --- | --- |
@@ -208,7 +198,7 @@ The first run can still need you, even with `--yes`: for devkitPro's installer o
 | `--jobs NUMBER` | how many files are compiled at once. Less needs less memory |
 | `--work FOLDER` | puts the build files (about 1 GB) somewhere else |
 | `--help` | lists the options |
-| `--remove` | only for `build-immutable.sh`: deletes the container with everything installed in it |
+| `--remove` | only for `switch/build-immutable.sh`: deletes the container with everything installed in it |
 
 ## If something goes wrong
 
@@ -227,8 +217,8 @@ The last lines on the screen say what happened. Starting the script again is saf
 | `…it will be SLOWER than it should be` | The program works. Look for a newer version of this project, or report it with `logs/switch-build.log` |
 | `Killed` or `out of memory` | Start again with `--jobs 1` |
 | `The ready-made shaders do not belong to this version…` | Files of two versions are mixed. Unpack the project into a new, empty folder |
-| `This Linux keeps its system read-only…` | Use [`build-immutable.sh`](#linux-with-a-read-only-system) |
-| `The container could not be made` or `does not start` | Start `bash build-immutable.sh --remove`, then try again |
+| `This Linux keeps its system read-only…` | Use [`switch/build-immutable.sh`](#linux-with-a-read-only-system) |
+| `The container could not be made` or `does not start` | Start `bash switch/build-immutable.sh --remove`, then try again |
 | `This program is for the … version of the game` on the console | The game data on the SD card is from the other version. Copy the right one, see [SD card](#putting-it-on-the-sd-card) |
 | The game does not start on the console | Compare the SD card with [the picture above](#putting-it-on-the-sd-card), and start with full memory (hold R) |
 
@@ -239,7 +229,7 @@ often include your user name. If the file does not exist yet, send a photo of th
 
 | What | Where | Size |
 | --- | --- | --- |
-| devkitPro: compiler and Switch libraries, with `libounce` and `ouncevk` from ouncebrew for the Switch 2 | `/opt/devkitpro`, on Windows `C:\devkitPro` | about 1 GB |
+| devkitPro: compiler and Switch libraries, with `libounce` and `ouncevk` from ouncebrew for the Switch 2 | `/opt/devkitpro`, on Windows `toolchain\msys2` in the install folder | about 1 GB |
 | Disc reader (nodtool), CMake, Ninja, and Python if yours is older than 3.11 | `toolchain` in the project | about 0.6 GB |
 | Extracted game data | `game/extracted` in the project, `game/extracted-usa` for the American version | about 1.5 GB, or 0.9 GB for the American version |
 | Build files | `build` in the project | about 0.6 GB for each console and version |
@@ -248,7 +238,7 @@ On Windows, Python, CMake and Ninja go into devkitPro's folder instead of `toolc
 `wget`, `tar`, `gzip` and `ca-certificates` from your system. If the project is on a shared folder or a memory card, the build files go to
 `wonders-beyond-SW-build` in your home folder.
 
-With `build-immutable.sh`, devkitPro is in the container `pokepark-switch-build` instead, which takes about 2 GB. It stays there for
+With `switch/build-immutable.sh`, devkitPro is in the container `pokepark-switch-build` instead, which takes about 2 GB. It stays there for
 the next build.
 
 To remove everything, delete the project's folder. Remove devkitPro only if you do not build other homebrew with it:
@@ -258,7 +248,7 @@ To remove everything, delete the project's folder. Remove devkitPro only if you 
 - **Ubuntu and Debian:** `sudo apt remove devkitpro-pacman`, then delete `/opt/devkitpro`.
 - **Fedora:** `sudo pacman -Rns $(pacman -Qq)`, then `sudo dnf remove pacman`. The first command removes everything that was installed with
   `pacman`; on Fedora that is normally only devkitPro.
-- **Linux with a read-only system:** `bash build-immutable.sh --remove`, before you delete the project's folder.
+- **Linux with a read-only system:** `bash switch/build-immutable.sh --remove`, before you delete the project's folder.
 
 ## What has been tested
 
@@ -266,7 +256,7 @@ To remove everything, delete the project's folder. Remove devkitPro only if you 
 | --- | --- |
 | Ubuntu | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished programs for both consoles and both versions of the game |
 | Fedora | Complete, on a fresh Fedora 45 (Intel/AMD), from installing to the finished Switch 2 program |
-| Linux with a read-only system | `build-immutable.sh` complete with Podman, from installing to the finished programs for both consoles, but on Ubuntu. **Not run completely on a read-only system yet**; on NixOS with Docker it ran until the first installation in the container, and the problem that stopped it there is fixed |
+| Linux with a read-only system | `switch/build-immutable.sh` complete with Podman, from installing to the finished programs for both consoles, but on Ubuntu. **Not run completely on a read-only system yet**; on NixOS with Docker it ran until the first installation in the container, and the problem that stopped it there is fixed |
 | macOS | **Not run on a real Mac yet.** The start script ran under macOS's old bash with stand-ins for Apple's programs; the downloads were checked |
 | Windows | **Not run on a real Windows PC yet.** The start script ran in PowerShell 7 with a stand-in for devkitPro's environment. devkitPro's compiler for Windows ran under Wine and made the same code as the one for Linux from one of the game's files |
 
@@ -274,4 +264,4 @@ To remove everything, delete the project's folder. Remove devkitPro only if you 
 - devkitPro always installs its newest compiler, 16.2.0 in the Linux tests. The versions that ran on a console so far were built with
   16.1.0. With the same compiler the script's Switch 2 program is byte for byte the one built by hand.
 
-For building by hand and for changes to the shaders, see [switch/README-Switch2.md](switch/README-Switch2.md#build).
+For building by hand and for changes to the shaders, see [README-Switch2.md](README-Switch2.md#build).

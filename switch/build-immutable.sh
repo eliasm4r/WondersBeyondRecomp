@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # Builds PokePark 2 Switch or PokePark Switch 2 on a Linux whose system is read-only: NixOS, Fedora Silverblue, Bazzite,
-# SteamOS and others. Start it in a terminal:  bash build-immutable.sh        (--help shows the options)
+# SteamOS and others. Start it in a terminal:  bash switch/build-immutable.sh        (--help shows the options)
 #
 # Nothing is installed on the system itself. Podman or Docker, which most of these systems bring along, run a container:
 # a small Fedora Linux of its own. build-linux.sh runs in there as it does on a normal Fedora. The container is kept for
 # the next build; --remove deletes it.
-cd "$(dirname "$0")" || exit 1
+cd "$(dirname "$0")/.." || exit 1
 
 IMAGE="registry.fedoraproject.org/fedora:45"
 NAME="pokepark-switch-build"
@@ -64,7 +64,7 @@ Then run \"sudo nixos-rebuild switch\" and start this script again."
 
 if [ "$TASK" = help ]; then
     cat <<'EOF'
-usage: bash build-immutable.sh [options]
+usage: bash switch/build-immutable.sh [options]
 
 Builds PokePark 2 Switch or PokePark Switch 2 from your own disc image, European or American, on a Linux whose system is
 read-only.
@@ -119,7 +119,7 @@ if ! have_container; then
     echo "Your system stays as it is. Everything the build needs goes into a container: a small Fedora Linux that runs beside"
     echo "your system with ${ENGINE^}. The compiler for the Switch from devkitPro and the Switch 2 packages from the ouncebrew"
     echo "project are installed in there. It takes about 2 GB. The build only writes in your home folder."
-    echo "To delete it later:  bash build-immutable.sh --remove"
+    echo "To delete it later:  bash switch/build-immutable.sh --remove"
     agree "Make the container and install everything in it now?" || stop "Nothing was installed. The build needs the container."
     # Home is in its usual place, so that every path is the same inside and outside. Everything else is there for reading, for
     # a disc image on another drive. Without label=disable SELinux forbids the container to touch the home folder.
@@ -134,7 +134,7 @@ else
     # Also ends a build that was left behind, for example when its window was closed.
     engine stop -t 1 "$NAME" >/dev/null 2>&1
     engine start "$NAME" >/dev/null || stop "The container does not start. The lines above say why.
-You can delete it with  bash build-immutable.sh --remove  and start again."
+You can delete it with  bash switch/build-immutable.sh --remove  and start again."
 fi
 
 # Finished files must belong to the person, not to the administrator. Podman and Docker without administrator rights take
@@ -155,7 +155,7 @@ elif [ "$owner" = "$(id -u)" ]; then
         prepare "$(id -u)" "$(id -g)" "$home" || stop "The container could not be prepared. The lines above say why."
 else
     engine stop -t 1 "$NAME" >/dev/null 2>&1
-    stop "The container cannot use your home folder. Delete it with  bash build-immutable.sh --remove  and start again."
+    stop "The container cannot use your home folder. Delete it with  bash switch/build-immutable.sh --remove  and start again."
 fi
 
 terminal=(-i)
@@ -172,4 +172,4 @@ terminal=(-i)
     "$engine" stop -t 1 "$name" >/dev/null 2>&1
     exit $code' sh "$ENGINE" "$NAME" \
     "${terminal[@]}" "${person[@]}" --workdir "$project" -e HOME="$HOME" -e TERM="${TERM:-dumb}" -e LANG=C.UTF-8 -e WP_CONTAINER_FOLDERS="$home:$HOME" \
-    "$NAME" bash -c 'umask 022; ulimit -n 65536 2>/dev/null; exec bash build-linux.sh "$@"' build-linux.sh "$@"
+    "$NAME" bash -c 'umask 022; ulimit -n 65536 2>/dev/null; exec bash switch/build-linux.sh "$@"' build-linux.sh "$@"

@@ -134,7 +134,7 @@ The kernel ends the program without a crash log on an invalid memory access, so 
 
 ## Build
 
-The usual way is the build script, see [README-BUILD.md](../README-BUILD.md). It uses the ready-made shaders in
+The usual way is the build script, see [BUILD.md](BUILD.md). It uses the ready-made shaders in
 `engine/src/gpu/vk_shaders/ready.tar.xz`. After a change to the shaders, build by hand as below, then pack them again:
 `python3 tools/ready_shaders.py <build folder>/engine/vk_shaders`. The script refuses shaders that do not match the source.
 
@@ -161,7 +161,7 @@ in `build/dist` is made by hand.
 The titles, file names and the version of both consoles are set in the main `CMakeLists.txt` (`WP_SWITCH_TITLE`, `WP_SWITCH_FILE`,
 `WP_SWITCH_VERSION`);
 the titles have plain letters only, because devkitPro's tool gets them as an argument and others get lost on the way on Windows;
-the icon is `switch/icon.jpg`, made from `newicon.png` (256x256, baseline JPEG).
+the icon is `switch/icon.jpg`, made from `switch/icon.png` (256x256, baseline JPEG).
 
 - Every build that is handed out gets the next number: 0.1-prerelease, 0.2-prerelease, ... 0.8-prerelease, then 1.0 (27 December 2026, the
   first release) and 1.1 (both versions of the game).
