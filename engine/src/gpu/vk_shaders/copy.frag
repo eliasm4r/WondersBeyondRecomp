@@ -11,6 +11,10 @@ layout(push_constant) uniform CopyConstants {
     vec4 extent;
 };
 
+// 0: everything below. 1 and more: a copy that changes nothing or only picks a channel, which is most of what the game
+// copies, reads one pixel and writes it. See plain_copy() in gx_render_vk.cpp.
+layout(constant_id = 0) const uint kPlain = 0u;
+
 layout(location = 0) in vec2 uv;
 layout(location = 0) out vec4 out_color;
 
@@ -66,6 +70,11 @@ uvec4 sample_efb(vec2 position, float offset) {
 
 void main() {
     vec2 source = region.xy + uv * region.zw;
+    if (kPlain != 0u) {
+        vec4 pixel = textureLod(color_source, vec2(source.x, clamp(source.y, rows.y, rows.z)) / extent.xy, 0.0);
+        out_color = kPlain == 1u ? vec4(pixel.rgb, 1.0) : (kPlain == 2u ? pixel : (kPlain == 3u ? pixel.rrrr : pixel.gggg));
+        return;
+    }
     uvec4 current = sample_efb(source, 0.0);
     uvec3 combined = current.rgb * filter_taps.y;
     if (filter_taps.x != 0u || filter_taps.z != 0u) {

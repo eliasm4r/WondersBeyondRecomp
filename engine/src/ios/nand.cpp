@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -13,12 +14,14 @@
 #include <cwctype>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <vector>
 
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/save_backup.h"
 #include "wp/cloud_sync.h"
+#include "wp/guest_file.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
 
@@ -46,15 +49,55 @@ constexpr uint32_t kGameIdAddress = 0x80000000;
 constexpr int kDefaultBackups = 5;
 constexpr auto kBackupInterval = std::chrono::minutes(1);
 
+// The host's file. The game opens the same file for writing up to nine times at once, which the Switch refuses, so
+// there all its handles use one host file. The stream stands at the position of `user`, the handle that used it last.
+struct HostFile {
+    std::FILE* file = nullptr;
+    int32_t user = 0;
+
+    explicit HostFile(std::FILE* opened) : file(opened) {}
+    HostFile(const HostFile&) = delete;
+    HostFile& operator=(const HostFile&) = delete;
+    ~HostFile() { std::fclose(file); }
+};
+
 struct OpenFile {
-    std::FILE* file;
+    std::shared_ptr<HostFile> host;
     fs::path path;
     bool written;
+    long position = 0;
 };
 
 fs::path g_root;
 std::map<int32_t, OpenFile> g_files;
 int32_t g_next_handle = 1;
+
+std::shared_ptr<HostFile> already_open(const fs::path& path) {
+#ifdef __SWITCH__
+    for (const auto& [handle, file] : g_files) {
+        if (file.path == path) {
+            return file.host;
+        }
+    }
+#else
+    (void)path;
+#endif
+    return nullptr;
+}
+
+// The stream of a handle, standing at that handle's position.
+std::FILE* stream(int32_t handle, OpenFile& file) {
+    HostFile& host = *file.host;
+    if (host.user != handle) {
+        auto previous = g_files.find(host.user);
+        if (previous != g_files.end()) {
+            previous->second.position = std::ftell(host.file);
+        }
+        std::fseek(host.file, file.position, SEEK_SET);
+        host.user = handle;
+    }
+    return host.file;
+}
 fs::path g_save;
 fs::path g_backups;
 bool g_backup_pending = false;
@@ -127,6 +170,12 @@ bool inside_save(const fs::path& path) {
 }
 
 void save_changed() {
+#ifdef __SWITCH__
+    // With photos a save is 15 MB, which takes seconds to copy on an SD card, and the game would stand still. Another
+    // thread cannot do it either: the game could not open a file for writing while it is being read. The next start
+    // makes the backup, before the game runs.
+    return;
+#endif
     if (backups_to_keep() == 0) {
         return;
     }
@@ -201,7 +250,7 @@ Area console_area() {
     }
 }
 
-uint8_t console_language() {
+uint8_t wanted_language() {
     struct Name {
         const char* code;
         uint8_t language;
@@ -238,6 +287,13 @@ uint8_t console_language() {
     }
     return kLanguageEnglish;
 #endif
+}
+
+uint8_t console_language() {
+    uint8_t language = wanted_language();
+    // An American console offers three languages, and the game expects no other.
+    bool american = rd8(kGameIdAddress + 3) == 'E';
+    return american && language != kLanguageFrench && language != kLanguageSpanish ? static_cast<uint8_t>(kLanguageEnglish) : language;
 }
 
 std::vector<uint8_t> default_sysconf() {
@@ -443,22 +499,34 @@ bool widescreen() {
 
 bool exists(const std::string& path) {
     std::error_code error;
-    return fs::exists(host_path(path), error);
+    // The Switch cannot even look at a file that is open for writing.
+    return already_open(host_path(path)) || fs::exists(host_path(path), error);
 }
 
 int32_t open(const std::string& path, uint32_t mode) {
     fs::path target = host_path(path);
-    std::error_code error;
-    if (!fs::is_regular_file(target, error)) {
-        return kNotFound;
-    }
-    const char* flags = (mode & kModeWrite) ? "r+b" : "rb";
-    std::FILE* file = std::fopen(target.string().c_str(), flags);
-    if (!file) {
-        return kNotFound;
+    std::shared_ptr<HostFile> host = already_open(target);
+    if (!host) {
+        std::error_code error;
+        if (!fs::is_regular_file(target, error)) {
+            return kNotFound;
+        }
+#ifdef __SWITCH__
+        // A later handle may want to write through the same host file.
+        const char* flags = "r+b";
+        (void)mode;
+#else
+        const char* flags = (mode & kModeWrite) ? "r+b" : "rb";
+#endif
+        std::FILE* file = std::fopen(target.string().c_str(), flags);
+        if (!file) {
+            log::write("nand", "cannot open %s, error %d", path.c_str(), errno);
+            return kNotFound;
+        }
+        host = std::make_shared<HostFile>(file);
     }
     int32_t handle = g_next_handle++;
-    g_files[handle] = OpenFile{file, target, false};
+    g_files[handle] = OpenFile{host, target, false};
     return handle;
 }
 
@@ -467,7 +535,7 @@ int32_t read(int32_t handle, uint32_t destination, uint32_t length) {
     if (it == g_files.end()) {
         return kInvalid;
     }
-    return static_cast<int32_t>(std::fread(host(destination), 1, length, it->second.file));
+    return static_cast<int32_t>(guest_file::read(stream(handle, it->second), host(destination), length));
 }
 
 static bool changes(std::FILE* file, const uint8_t* data, uint32_t length) {
@@ -483,11 +551,12 @@ int32_t write(int32_t handle, uint32_t source, uint32_t length) {
     if (it == g_files.end()) {
         return kInvalid;
     }
-    if (it->second.path.filename().string().rfind("Pic", 0) == 0 && screenshot::photo_pending() && changes(it->second.file, host(source), length)) {
+    std::FILE* file = stream(handle, it->second);
+    if (it->second.path.filename().string().rfind("Pic", 0) == 0 && screenshot::photo_pending() && changes(file, host(source), length)) {
         screenshot::photo_stored();
     }
-    int32_t written = static_cast<int32_t>(std::fwrite(host(source), 1, length, it->second.file));
-    std::fflush(it->second.file);
+    int32_t written = static_cast<int32_t>(guest_file::write(file, host(source), length));
+    std::fflush(file);
     it->second.written = true;
     return written;
 }
@@ -498,10 +567,14 @@ int32_t seek(int32_t handle, int32_t offset, int32_t whence) {
         return kInvalid;
     }
     static const int kOrigins[] = {SEEK_SET, SEEK_CUR, SEEK_END};
-    if (whence < 0 || whence > 2 || std::fseek(it->second.file, offset, kOrigins[whence]) != 0) {
+    if (whence < 0 || whence > 2) {
         return kInvalid;
     }
-    return static_cast<int32_t>(std::ftell(it->second.file));
+    std::FILE* file = stream(handle, it->second);
+    if (std::fseek(file, offset, kOrigins[whence]) != 0) {
+        return kInvalid;
+    }
+    return static_cast<int32_t>(std::ftell(file));
 }
 
 void close(int32_t handle) {
@@ -509,7 +582,6 @@ void close(int32_t handle) {
     if (it == g_files.end()) {
         return;
     }
-    std::fclose(it->second.file);
     bool saved = it->second.written && inside_save(it->second.path);
     g_files.erase(it);
     if (saved || g_backup_pending) {
@@ -523,7 +595,7 @@ void close(int32_t handle) {
 int32_t create_file(const std::string& path) {
     fs::path target = host_path(path);
     std::error_code error;
-    if (fs::exists(target, error)) {
+    if (exists(path)) {
         return kExists;
     }
     fs::create_directories(target.parent_path(), error);

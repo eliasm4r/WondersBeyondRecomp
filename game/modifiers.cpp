@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "modifiers.h"
 
 #include "puppets.h"
@@ -22,14 +23,13 @@ namespace wp::game {
 
 namespace {
 
-constexpr uint32_t kGlobalManagerGet = 0x80074c10;
+using namespace address;
 constexpr uint32_t kSaveData = 0x48;
 constexpr uint32_t kSaveBerries = 0x1474;
 constexpr int32_t kMaxBerries = 99999;
 constexpr uint32_t kTopSpeed = 0x30;
 constexpr std::array<uint32_t, 5> kSpeedFields = {0x28, 0x2c, 0x30, 0x38, 0x3c};
 constexpr int kChasedFrames = 4;
-constexpr uint32_t kPlayerTable = 0x8044bb9c;
 constexpr uint32_t kPlayerBody = 0x9c;
 constexpr uint32_t kBodyPosition = 0x8;
 constexpr uint32_t kPlayerAccessor = 0xc;
@@ -50,7 +50,6 @@ constexpr float kMarkerHeight = 5.0f;
 uint32_t g_player = 0;
 uint32_t g_field_camera = 0;
 uint32_t g_render_camera = 0;
-constexpr uint32_t kCameraManager = 0x80074cf0;
 constexpr uint32_t kCameraList = 0x1c;
 constexpr uint32_t kCameraListRoom = 0x20;
 constexpr uint32_t kCameraListFirst = 0x24;
@@ -100,7 +99,6 @@ struct RecentEvent {
 std::vector<RecentEvent> g_recent;
 std::vector<uint32_t> g_playing;
 uint32_t g_own_beam = 0xffffffffu;
-constexpr uint32_t kSoundIsPlaying = 0x800be650;
 constexpr uint32_t kSoundFade = 10;
 constexpr size_t kMostPlaying = 24;
 

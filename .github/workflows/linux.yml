@@ -22,7 +22,7 @@ jobs:
       - name: Configure
         run: cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release -DWP_REQUIRE_SDL3=ON
       - name: Build
-        run: cmake --build build/out --target runtime_tests translator_tests
+        run: cmake --build build/out --target runtime_tests vertex_columns_test translator_tests
       - name: Test
         working-directory: build/out
         run: ctest --output-on-failure
@@ -42,7 +42,7 @@ jobs:
       - name: Configure with the assembly fiber switch
         run: cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release -DWP_REQUIRE_SDL3=ON -DWP_ASM_FIBERS=ON
       - name: Build
-        run: cmake --build build/out --target runtime_tests translator_tests
+        run: cmake --build build/out --target runtime_tests vertex_columns_test translator_tests
       - name: Test
         working-directory: build/out
         run: ctest --output-on-failure

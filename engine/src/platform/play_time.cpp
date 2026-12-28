@@ -66,8 +66,8 @@ bool write_file(const std::string& path, uint64_t seconds) {
     return true;
 }
 
-std::string stats_path(const std::string& settings_file) {
-    std::filesystem::path directory = std::filesystem::path(settings_file).parent_path();
+std::string stats_path(const std::string& neighbour) {
+    std::filesystem::path directory = std::filesystem::path(neighbour).parent_path();
     return (directory / "stats.ini").string();
 }
 

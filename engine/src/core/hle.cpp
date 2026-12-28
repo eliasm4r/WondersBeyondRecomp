@@ -38,6 +38,8 @@ void return_zero(Cpu& c) {
 void os_panic(Cpu& c) {
     std::string message = "PANIC in " + read_guest_string(c.r[3]) + " on line " + std::to_string(c.r[4]) + ": " +
                           format_guest(c, c.r[5], 6);
+    print_guest_threads();
+    keep_guest_memory();
     fatal_error(message.c_str());
 }
 

@@ -1,6 +1,7 @@
 /game/disc/
-/game/extracted/
+/game/extracted*/
 /game/nand/
+/game/usa/nand/
 /game/backups/
 /game/settings.ini
 /game/stats.ini
@@ -20,6 +21,11 @@
 *.arc
 *.bin
 !/third_party/dolphin/Data/Sys/GC/*.bin
+!/android/pipelines_seed_vk.bin
+!/switch/shader_keys.bin
+!/switch/deko_shaders.bin
+!/switch/training.bin
+!/switch/training-usa.bin
 
 /tools/ghidra/projects/
 /tools/ghidra/install/
@@ -35,6 +41,13 @@
 *.a
 *.lib
 
+# Switch builds
+*.nro
+*.nso
+*.nacp
+*.elf
+/switch/build/
+
 /captures/
 /screenshots/
 /log.txt
@@ -47,6 +60,8 @@ __pycache__/
 /.venv/
 /.cache/
 /.claude/
+/.vs/
+/out/
 /CLAUDE.md
 /AGENTS.md
 /.mcp.json
@@ -55,6 +70,7 @@ __pycache__/
 /analysis/
 /settings.local.json
 /*.bat
+!/build-windows.bat
 /*.whl
 /perso/
 /logs/

@@ -2,9 +2,9 @@ TEXTS = {
     "window": "PokePark 2: Wonders Beyond - Setup",
     "title": "PokePark 2: Wonders Beyond",
     "intro": "This setup builds the PC version of the game on this computer from your own disc image, the ROM file of the game. "
-             "Only the European version of the game (S2LP01) works. "
+             "The European (S2LP01) and American (S2LE01) versions of the game work. "
              "It needs an internet connection, about {size} GB of free space and about 5 minutes.",
-    "disc": "Disc image, the ROM file of the game (European version S2LP01 only, .iso, .rvz or .wbfs)",
+    "disc": "Disc image, the ROM file of the game (European S2LP01 or American S2LE01, .iso, .rvz or .wbfs)",
     "folder": "Install folder",
     "browse": "Browse...",
     "shortcut": "Create a desktop shortcut",
@@ -31,7 +31,7 @@ TEXTS = {
     "already": "The game is already installed in this folder. It will be updated without the disc image, and your saves and settings are kept.",
     "done_update": "The game is updated. Your saves and settings were kept. This setup is no longer needed.",
     "disc_damaged": "This disc image is damaged. Make a new copy of your disc.",
-    "disc_other": "This is not the European version of PokePark 2: Wonders Beyond (disc {found}, expected {wanted}).",
+    "disc_other": "This is not the European or American version of PokePark 2: Wonders Beyond (disc {found}, expected S2LP01 or S2LE01).",
     "checksum": "{name} did not download correctly. Check the connection and try again.",
     "download_failed": "{name} could not be downloaded: {reason}",
     "step_sources": "Copying the sources",

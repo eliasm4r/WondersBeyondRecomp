@@ -1,0 +1,14 @@
+name = "PokePark 2: Wonders Beyond (USA)"
+id = "S2LE01"
+executable = "pokepark2"
+disc = "disc/pokepark2-usa.rvz"
+
+[sdk]
+os_save_context = 0x8028e9c0
+
+[recompiler]
+# The functions that save and restore registers for others, first and behind the last.
+save_restore = [0x803ff360, 0x803ff5e0]
+# The only ones that may change the first quantization setting: one sets up the floating point registers, the other restarts a program under
+# a debugger, which the game never does.
+quantizer_writers = [0x8028cd00, 0x8040ee20]

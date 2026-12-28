@@ -30,6 +30,7 @@
 #include "wp/dsp_translated.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/written.h"
 
 namespace wp::dsp {
 
@@ -627,6 +628,9 @@ void do_aram_dma() {
         } else {
             *aram_byte = *main_byte;
         }
+    }
+    if (to_main) {
+        written::mark(main, count);
     }
     g_aram_dma.main += count;
     g_aram_dma.aram += count;

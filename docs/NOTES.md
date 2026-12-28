@@ -502,7 +502,8 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
   `Setup (if blocked).exe`. It is the one program in the zip without a signature, so Smart App Control may refuse it
   on a PC that has it on; the signed program beside it is the way in there.
 - Install steps (`installer/steps.py`): unpack the sources, download the tools that are missing (nodtool, CMake, Ninja,
-  MinGW, each checked against a SHA-256), verify and extract the disc, check that it is `S2LP01`,
+  MinGW, each checked against a SHA-256), verify and extract the disc, check that it is `S2LP01` or `S2LE01`
+  (which sets `WP_GAME_VERSION` for the recompiler and CMake),
   `tools/fetch_sdl.py`, `recompiler/recomp.py`, `recompiler/dsp/recomp_dsp.py`, configure, build, copy the game and its
   DLLs to the install folder, add the shortcuts. Any other disc is refused after extraction and its files removed. The
   bundled Python runs the scripts, so none is downloaded.
@@ -1199,6 +1200,10 @@ the pause menu and the crash in the texture-object init `f_80070fc0`.
   times; 32 times (retrace 8) took 19 s for the intro instead of 5.5, 64 times hung. Running the audio DMA and the DSP
   4 times faster did not help (the script does not wait on sounds). A real skip would need the event script
   interpreter (vtable 0x80439628) to finish its waits at once.
+- Switch builds with controllers (`gamepad_switch.cpp`) read libnx's pad API on the caller's thread, at most every
+  4 ms. Their defaults differ (`kSwitchDefaults`): one = south, west; two = east; home = back+left_shoulder, as a
+  program cannot read HOME. `input.bindings_version` 3 marks a settings file whose PC defaults were replaced.
+  `current_mapping` is kept until `settings::revision` changes, since the prompts ask for it several times a frame.
 
 ## Lost graphics device (Direct3D 11)
 
@@ -1916,3 +1921,32 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 - Two identical models close together (two players on the same hero) made the in-between images swap single parts between them: each part took the nearest copy of the last frame, and a tail or a foot can be nearer to the other model's. When a part has the same number of copies (2 to 4) in both frames, `pair_runs` now pairs all copies at once with the assignment of smallest total distance. In a test with a twin running around the player, frames where only some parts crossed went from about 90 a minute to 2; whole-model swaps, which are real changes of draw order, are kept. Position over the network was measured smooth at 60/60, 60/240 and 240/60 fps, so the flicker with different settings came from these images only.
 - Tepig's charge goes through `EffectOn` and Pikachu's Thunderbolt through the beam events. In a test with a hero forced at load, no damage was logged on either side when the replayed shots flew.
 - Sound replay scales f1, which goes to parameter 0 of the CRI player. That parameter is volume in the usual CRI numbering, but the binary has no names to prove it.
+
+## Movie pictures on Switch 1
+
+- After decoding, the movie player smooths each picture and rearranges it into texture tiles, eight rows at a time.
+  `game/movie_filter.cpp` does this natively for three guest functions (`game/analysis/native_functions.csv`); each
+  returns false for unusual arguments and the translated function runs instead. Only with `WP_FAST_GUEST`.
+- The main loop decodes one picture per loop and leaves out the drawing after more than two logic steps ("Frame
+  pacing: 15 fps phases"), so a loop slightly over 33 ms halves the pictures shown. Forcing the drawing would slow the
+  movie down instead.
+- On hardware the title movie went from 23.8 to 30 fps; the numbers are in `switch/README.md`.
+
+## Reverb on Switch 1
+
+- `game/reverb.cpp` does the game's reverb natively, 96 samples of three channels per call, under the same rules as the
+  movie functions. It keeps the order of every addition, since float results depend on it.
+- It must return false while `g_resume_address` is set: the translated function is then being continued in the middle.
+
+## Switch: file buffers and guest memory
+
+- Never hand guest memory to `fread` or `fwrite` on the Switch: the kernel unmaps the pages of a buffer the file
+  system fills, and write-protects those it reads, until the call returns. Any other thread that touches them ends the
+  program. `wp/guest_file.h` copies through a private buffer; the story is in `switch/README.md`.
+
+## Windows: jumping back to a saved context
+
+- `wp/threads.h` redefines `setjmp` on Windows x64 so that the jump buffer has no frame. `longjmp` then restores the
+  registers directly, as on the other systems, instead of unwinding the stack through the exception tables.
+- Unwinding never ended when GCC kept a vector register across the call in `deliver_decrementer`: the game stopped in
+  `longjmp` after about 0.6 s without a crash. Whether GCC does that depends on small changes in the function.

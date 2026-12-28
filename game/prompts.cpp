@@ -768,6 +768,20 @@ void update_prompts() {
     static const settings::LiveFlag icons("game.button_icons", "WP_BUTTON_ICONS");
     bool original = real_wiimote::present(0) || !icons() || touch::in_use();
     bool pad = input::gamepad_in_use();
+    // This runs every step. A controller's prompts only change with its kind or the settings.
+    struct Shown {
+        bool original;
+        bool pad;
+        padmap::Family family;
+        uint32_t settings;
+        bool operator==(const Shown&) const = default;
+    };
+    static Shown last{};
+    const Shown now{original, pad, gamepad::shown_family(), settings::revision()};
+    if (pad && now == last && !g_drawn.empty()) {
+        return;
+    }
+    last = now;
     std::string key = original ? "wii" : pad ? "pad" : "keys";
     for (int i = 0; i < kButtons && !original; i++) {
         prompts[i] = pad ? pad_prompt(i) : key_prompt(i);

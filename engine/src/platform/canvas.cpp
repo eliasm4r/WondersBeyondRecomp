@@ -30,7 +30,7 @@ struct Font {
 };
 
 std::string matched_font(const char* pattern) {
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__SWITCH__)
     (void)pattern;
     return "";
 #else
@@ -127,18 +127,20 @@ const Font& font(FontId id) {
     static const Font body = load_embedded("nunito_extrabold");
     static const Font heavy = load_embedded("nunito_black");
     static const Font mono = load_mono();
-    const Font& bold = system_bold.ok ? system_bold : system;
+    // The consoles have no fonts of their own that a program can open: the game's take the place of all others.
+    const Font& plain = system.ok ? system : body;
+    const Font& bold = system_bold.ok ? system_bold : system.ok ? system : heavy;
     switch (id) {
     case FontId::Body:
         return body.ok ? body : bold;
     case FontId::Heavy:
         return heavy.ok ? heavy : bold;
     case FontId::Mono:
-        return mono.ok ? mono : system;
+        return mono.ok ? mono : plain;
     case FontId::SystemBold:
         return bold;
     default:
-        return system;
+        return plain;
     }
 }
 

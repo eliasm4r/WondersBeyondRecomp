@@ -1,6 +1,8 @@
 #include "wp/achievements.h"
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -11,10 +13,11 @@
 #include <mutex>
 #include <sstream>
 #include <string>
+#include <thread>
 
 #ifdef _WIN32
 #include <windows.h>
-#else
+#elif !defined(__SWITCH__)
 #include <sys/socket.h>
 #include <sys/un.h>
 #include <unistd.h>
@@ -52,29 +55,82 @@ std::atomic<bool> g_locked{false};
 std::atomic<bool> g_playing{false};
 constexpr const char* kCheated = "@cheated";
 
-void write_dates() {
-    if (g_dates_path.empty()) {
-        return;
-    }
-    std::string temporary = g_dates_path + ".tmp";
+void save_dates(const std::string& path, const std::string& text) {
+    std::string temporary = path + ".tmp";
     {
         std::ofstream file(temporary, std::ios::binary | std::ios::trunc);
-        for (const auto& [name, unlock] : g_dates) {
-            file << name << ' ' << unlock.when << ' ' << (unlock.fresh ? 1 : 0) << ' ' << (unlock.earned ? 1 : 0) << ' ' << unlock.progress << ' ' << unlock.goal << '\n';
-        }
-        for (const auto& [save, earned] : g_cheated) {
-            file << kCheated << ' ' << save;
-            for (const std::string& name : earned) {
-                file << ' ' << name;
-            }
-            file << '\n';
-        }
+        file.write(text.data(), static_cast<std::streamsize>(text.size()));
         if (!file.flush()) {
             return;
         }
     }
     std::error_code error;
-    std::filesystem::rename(temporary, g_dates_path, error);
+    std::filesystem::rename(temporary, path, error);
+}
+
+#ifdef __SWITCH__
+// The card needs 50 to 120 ms for this file. The game writes it whenever progress is made, so waiting for it there stopped
+// the picture and the sound.
+struct Writer {
+    std::mutex lock;
+    std::condition_variable wake;
+    std::string path;
+    std::string text;
+    bool waiting = false;
+    bool writing = false;
+    bool started = false;
+};
+Writer g_writer;
+
+void write_in_background() {
+    while (true) {
+        std::unique_lock<std::mutex> hold(g_writer.lock);
+        g_writer.wake.wait(hold, [] { return g_writer.waiting; });
+        g_writer.waiting = false;
+        g_writer.writing = true;
+        std::string path = g_writer.path;
+        std::string text = std::move(g_writer.text);
+        hold.unlock();
+        save_dates(path, text);
+        hold.lock();
+        g_writer.writing = false;
+        g_writer.wake.notify_all();
+    }
+}
+
+void hand_over(const std::string& path, std::string text) {
+    std::lock_guard<std::mutex> hold(g_writer.lock);
+    g_writer.path = path;
+    g_writer.text = std::move(text); // Always the whole file, so a newer one replaces one still waiting.
+    g_writer.waiting = true;
+    if (!g_writer.started) {
+        g_writer.started = true;
+        std::thread(write_in_background).detach();
+    }
+    g_writer.wake.notify_all();
+}
+#else
+void hand_over(const std::string& path, std::string text) {
+    save_dates(path, text);
+}
+#endif
+
+void write_dates() {
+    if (g_dates_path.empty()) {
+        return;
+    }
+    std::ostringstream file;
+    for (const auto& [name, unlock] : g_dates) {
+        file << name << ' ' << unlock.when << ' ' << (unlock.fresh ? 1 : 0) << ' ' << (unlock.earned ? 1 : 0) << ' ' << unlock.progress << ' ' << unlock.goal << '\n';
+    }
+    for (const auto& [save, earned] : g_cheated) {
+        file << kCheated << ' ' << save;
+        for (const std::string& name : earned) {
+            file << ' ' << name;
+        }
+        file << '\n';
+    }
+    hand_over(g_dates_path, file.str());
 }
 
 void take(const char* data, size_t size) {
@@ -126,6 +182,12 @@ bool write(const std::string& line) {
     DWORD written = 0;
     return WriteFile(g_pipe, line.data(), static_cast<DWORD>(line.size()), &written, nullptr) && written == line.size();
 }
+#elif defined(__SWITCH__)
+bool connect(const char*) { return false; }
+void disconnect() {}
+bool connected() { return false; }
+void drain() {}
+bool write(const std::string&) { return false; }
 #else
 int g_socket = -1;
 
@@ -240,6 +302,13 @@ void keep_dates(const std::string& path) {
             g_dates[name] = unlock;
         }
     }
+}
+
+void finish_writing() {
+#ifdef __SWITCH__
+    std::unique_lock<std::mutex> hold(g_writer.lock);
+    g_writer.wake.wait_for(hold, std::chrono::seconds(2), [] { return !g_writer.waiting && !g_writer.writing; });
+#endif
 }
 
 void unlocked(const std::string& name) {

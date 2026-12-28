@@ -252,6 +252,11 @@ bool fetch(const char* host, const char* method, const std::string& address, con
     env->DeleteLocalRef(activity);
     return ok;
 }
+#elif defined(__SWITCH__)
+bool fetch(const char*, const char*, const std::string&, const Bytes*, uint64_t, Reply&) {
+    // Cloud networking is not enabled in the initial Switch boot build.
+    return false;
+}
 #else
 std::string shell_quoted(const std::string& text) {
     std::string out = "'";
@@ -325,9 +330,13 @@ bool read_stable(const fs::path& folder, Snapshot& snapshot) {
     return read_save(folder, second) && progress_hash(snapshot) == progress_hash(second);
 }
 
+Keys own_keys(const std::string& code) {
+    return derive_keys(std::strcmp(WP_GAME_VERSION, "eur") == 0 ? code : code + WP_GAME_VERSION);
+}
+
 const Keys& keys_for(const std::string& code) {
     if (g.keys_code != code) {
-        g.keys = derive_keys(code);
+        g.keys = own_keys(code);
         g.keys_code = code;
     }
     return g.keys;
@@ -483,7 +492,7 @@ void run(bool at_start) {
 
 void run_link(const std::string& code) {
     set_status(Status::Working);
-    Keys keys = derive_keys(code);
+    Keys keys = own_keys(code);
     Reply got;
     if (!request("GET", keys.id, nullptr, 0, got) || (got.status != 200 && got.status != 404)) {
         set_status(Status::Offline);
