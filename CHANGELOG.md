@@ -15,6 +15,9 @@ Every change to WondersBeyondRecomp, newest first.
 ### Added
 - **American version** (`S2LE01`) on Windows, Linux and macOS, by [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch). The setup takes the disc image of either version and recognizes it by itself. European and American players can meet online, and each version keeps its own saves.
 
+### Improved
+- **Lighter on the processor** on Windows: the game's own code now needs about 40% less processor time, thanks to the code translator [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch) wrote for the Switch port.
+
 <br>
 
 ## v0.8.4-alpha · 2026-12-28
