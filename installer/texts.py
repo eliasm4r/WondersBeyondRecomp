@@ -45,6 +45,20 @@ TEXTS = {
     "step_configure": "Preparing the build",
     "step_build": "Building the game",
     "step_finish": "Finishing",
+    "step_switch_tools": "Getting the Switch tools",
+    "step_card": "Making the SD card folder",
+    "tab_pc": "PC",
+    "tab_switch": "Nintendo Switch",
+    "switch_intro": "This makes the version for a Nintendo Switch or Switch 2 that can run homebrew, on this computer and from your own disc image. "
+                    "The result is a folder to copy onto the SD card. It needs an internet connection, about {size} GB of free space and about 15 minutes. "
+                    "Port by InoriAizawa.",
+    "switch_1": "Switch",
+    "switch_2": "Switch 2",
+    "switch_make": "Create",
+    "switch_open": "Open the folder",
+    "switch_extracted": "The disc was already read in this folder, so the disc image is not needed again.",
+    "switch_done": "The folder is ready. Copy the \"switch\" folder in it to the root of the SD card, then start the Homebrew Menu with full memory "
+                   "(hold R while starting a game). Please do not share these files: they hold parts of your copy of the game.",
     "rebuild_window": "PokePark 2: Wonders Beyond - Update",
     "rebuild_intro": "A new version was installed. The game is being built again from it, once, with the disc files already on "
                      "this computer. It takes a few minutes. Your saves and settings are kept.",

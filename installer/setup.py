@@ -11,6 +11,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 import steps
+import switch
 from texts import TEXTS
 
 HERE = Path(__file__).resolve().parent
@@ -52,8 +53,11 @@ class Window:
         frame = ttk.Frame(self.root, padding=16)
         frame.grid(sticky="nsew")
         ttk.Label(frame, text=t["title"], font=("Segoe UI", 13, "bold")).grid(row=0, column=0, columnspan=3, sticky="w")
-        ttk.Label(frame, text=t["intro"].format(size=steps.NEEDED_GIGABYTES), wraplength=520, justify="left").grid(
-            row=1, column=0, columnspan=3, sticky="w", pady=(6, 14))
+        self.tabs = ttk.Notebook(frame)
+        self.tabs.grid(row=1, column=0, columnspan=3, sticky="we", pady=(10, 14))
+        pc = ttk.Frame(self.tabs, padding=10)
+        self.tabs.add(pc, text=t["tab_pc"])
+        ttk.Label(pc, text=t["intro"].format(size=steps.NEEDED_GIGABYTES), wraplength=520, justify="left").grid(row=0, column=0, sticky="w", pady=(0, 8))
         self.disc = tkinter.StringVar()
         self.folder = tkinter.StringVar(value=steps.default_folder())
         self.shortcut = tkinter.BooleanVar(value=True)
@@ -68,8 +72,20 @@ class Window:
         self.folder_entry.grid(row=5, column=0, columnspan=2, sticky="we", pady=(2, 10))
         self.folder_button = ttk.Button(frame, text=t["browse"], command=self.choose_folder)
         self.folder_button.grid(row=5, column=2, sticky="e", padx=(8, 0), pady=(2, 10))
-        self.shortcut_box = ttk.Checkbutton(frame, text=t["shortcut"], variable=self.shortcut)
-        self.shortcut_box.grid(row=6, column=0, columnspan=3, sticky="w")
+        self.shortcut_box = ttk.Checkbutton(pc, text=t["shortcut"], variable=self.shortcut)
+        self.shortcut_box.grid(row=1, column=0, sticky="w")
+        self.console = tkinter.IntVar(value=1)
+        self.console_buttons = []
+        if switch.AVAILABLE:
+            console = ttk.Frame(self.tabs, padding=10)
+            self.tabs.add(console, text=t["tab_switch"])
+            ttk.Label(console, text=t["switch_intro"].format(size=switch.NEEDED_GIGABYTES), wraplength=520, justify="left").grid(
+                row=0, column=0, columnspan=2, sticky="w", pady=(0, 8))
+            for number in (1, 2):
+                button = ttk.Radiobutton(console, text=t[f"switch_{number}"], variable=self.console, value=number)
+                button.grid(row=1, column=number - 1, sticky="w", padx=(0, 16))
+                self.console_buttons.append(button)
+            console.columnconfigure(1, weight=1)
         self.bar = ttk.Progressbar(frame, maximum=1000)
         self.bar.grid(row=7, column=0, columnspan=3, sticky="we", pady=(16, 4))
         ttk.Label(frame, textvariable=self.status, wraplength=520, justify="left").grid(row=8, column=0, columnspan=3, sticky="w")
@@ -81,20 +97,35 @@ class Window:
         self.close_button.grid(row=0, column=1)
         frame.columnconfigure(0, weight=1)
         self.folder.trace_add("write", lambda *change: self.refresh())
+        self.console.trace_add("write", lambda *change: self.refresh())
+        self.tabs.bind("<<NotebookTabChanged>>", lambda event: self.refresh())
         self.refresh()
         self.root.after(100, self.poll)
 
     def inputs(self, state):
-        for widget in (self.disc_entry, self.disc_button, self.folder_entry, self.folder_button, self.shortcut_box):
+        for widget in (self.disc_entry, self.disc_button, self.folder_entry, self.folder_button, self.shortcut_box, *self.console_buttons):
             widget.configure(state=state)
+        for tab in self.tabs.tabs():
+            if tab != self.tabs.select():
+                self.tabs.tab(tab, state=state)
+
+    def for_switch(self):
+        return self.tabs.index("current") == 1
 
     def refresh(self):
+        if self.install:
+            return
         t = self.texts
         self.update = steps.game_extracted(self.folder.get().strip().strip('"'))
         for widget in (self.disc_entry, self.disc_button):
             widget.configure(state="disabled" if self.update else "normal")
-        self.main_button.configure(text=t["update" if self.update else "install"])
-        self.status.set(t["already"] if self.update else "")
+        self.bar.configure(value=0)
+        if self.for_switch():
+            self.main_button.configure(text=t["switch_make"], command=self.start)
+            self.status.set(t["switch_extracted"] if self.update else "")
+        else:
+            self.main_button.configure(text=t["update" if self.update else "install"], command=self.start)
+            self.status.set(t["already"] if self.update else "")
 
     def choose_disc(self):
         t = self.texts
@@ -128,13 +159,20 @@ class Window:
             if not Path(disc).is_file():
                 return self.refuse(t["missing_disc"].format(path=disc))
         free = steps.free_gigabytes(folder)
-        if free < steps.NEEDED_GIGABYTES and not (Path(folder) / steps.EXECUTABLE).is_file():
-            return self.refuse(t["low_space"].format(free=int(free), size=steps.NEEDED_GIGABYTES))
+        for_switch = self.for_switch()
+        needed = switch.NEEDED_GIGABYTES if for_switch else steps.NEEDED_GIGABYTES
+        ready = switch.card_folder(folder, self.console.get()).is_dir() if for_switch else (Path(folder) / steps.EXECUTABLE).is_file()
+        if free < needed and not ready:
+            return self.refuse(t["low_space"].format(free=int(free), size=needed))
         self.inputs("disabled")
         self.main_button.configure(state="disabled")
         self.close_button.configure(text=t["cancel"])
         self.bar.configure(value=0)
-        self.install = steps.Install(folder, disc, HERE.parent, self.shortcut.get(), t, lambda kind, value: self.events.put((kind, value)))
+        report = lambda kind, value: self.events.put((kind, value))
+        if for_switch:
+            self.install = switch.SwitchBuild(folder, disc, HERE.parent, self.console.get(), t, report)
+        else:
+            self.install = steps.Install(folder, disc, HERE.parent, self.shortcut.get(), t, report)
         threading.Thread(target=self.install.execute, daemon=True).start()
 
     def poll(self):
@@ -149,8 +187,15 @@ class Window:
                 elif kind == "done":
                     self.executable = value
                     self.install = None
-                    self.status.set(t["done_update" if self.update else "done_shortcut" if self.shortcut.get() else "done"])
-                    self.main_button.configure(text=t["play"], command=self.play, state="normal")
+                    if self.for_switch():
+                        self.inputs("normal")
+                        self.refresh()
+                        self.bar.configure(value=1000)
+                        self.status.set(t["switch_done"])
+                        self.main_button.configure(text=t["switch_open"], command=lambda: os.startfile(self.executable), state="normal")
+                    else:
+                        self.status.set(t["done_update" if self.update else "done_shortcut" if self.shortcut.get() else "done"])
+                        self.main_button.configure(text=t["play"], command=self.play, state="normal")
                     self.close_button.configure(text=t["close"])
                 else:
                     log = Path(self.install.root) / "logs" / "install.log"
