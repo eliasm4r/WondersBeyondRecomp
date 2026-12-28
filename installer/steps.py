@@ -539,7 +539,7 @@ class Install:
             self.note("build/out was configured in another folder, configuring again")
             shutil.rmtree(self.root / "build" / "out", ignore_errors=True)
         command = [self.program("cmake"), "-S", ".", "-B", "build/out", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
-                   "-DWP_GAME_VERSION=" + self.environment["WP_GAME_VERSION"]]
+                   "-DWP_GAME_VERSION=" + self.environment.get("WP_GAME_VERSION", "eur")]
         if LINUX:
             command += self.linux_options()
         self.run(command)
