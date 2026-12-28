@@ -2,7 +2,7 @@
 // translated functions do. matrix_translated.inc holds those functions, taken from the generated code. Which "not a number"
 // comes out of a calculation may differ on a PC.
 //   python3 tests/switch_matrix_functions.py build/pokepark2/generated/dol > OUT/matrix_translated.inc
-//   g++ -std=c++20 -O2 -mfma -ffp-contract=off -DWP_FAST_GUEST -Iengine/include -Igame -IOUT tests/switch_matrix_test.cpp game/matrix.cpp
+//   g++ -std=c++20 -O2 -mfma -ffp-contract=off -DWP_FAST_GUEST -Iengine/include -Igame -Igame/eur -IOUT tests/switch_matrix_test.cpp game/matrix.cpp
 #include <cmath>
 #include <cstdio>
 #include <cstring>

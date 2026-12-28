@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "attractions.h"
 #include "achievements.h"
 #include "modifiers.h"
@@ -28,11 +29,7 @@ namespace wp::game {
 
 namespace {
 
-constexpr uint32_t kSceneManagerGet = 0x80074a90;
-constexpr uint32_t kEndScene = 0x802076a0;
-constexpr uint32_t kAddSceneParameter = 0x80207730;
-constexpr uint32_t kAttractionIdName = 0x8045394c;
-constexpr uint32_t kMovieName = 0x804b0360;
+using namespace address;
 constexpr uint32_t kNextSceneParameters = 0xac;
 
 enum Scene : int {
@@ -125,7 +122,6 @@ bool hud_away() {
 }
 
 void layout_draw(Cpu& c, HleFunction original) {
-    constexpr uint32_t kHudLayoutReturn = 0x80143248;
     constexpr uint32_t kLayoutName = 0x0C;
     constexpr uint32_t kLayoutShown = 0x2C;
     bool hud = c.lr == kHudLayoutReturn;

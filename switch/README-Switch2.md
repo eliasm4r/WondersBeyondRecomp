@@ -1,6 +1,8 @@
 # Switch 2 build
 
-The current build is **1.0**, the first release. It is 0.8-prerelease with a new number, see [below](#08-prerelease). It has the same number as the Switch 1 build with the same shared
+The current build is **1.1**: the source now builds the European and the American version of the game
+([`docs/AMERICAN-VERSION.md`](../docs/AMERICAN-VERSION.md)). The European one draws and plays as 1.0, which is 0.8-prerelease with a new
+number, see [below](#08-prerelease). It has the same number as the Switch 1 build with the same shared
 code; there is no 0.3 to 0.7 for the Switch 2.
 
 **0.2-prerelease** (27 December 2026, `build/dist/pokeparks2-0.2-prerelease.nro`) has the shared changes of the Switch 1 versions 0.2 to 0.5: graphics
@@ -150,23 +152,26 @@ cmake -S . -B /home/opencode/wonders-beyond-SW-switch2-build -G Ninja \
 cmake --build /home/opencode/wonders-beyond-SW-switch2-build --target pokepark2_nro --parallel 5
 ```
 
-Set `TMPDIR` to a folder on the main disk if `/tmp` is small. The output is `pokeparks2-<version>.nro` in the build folder; the copy
+Set `TMPDIR` to a folder on the main disk if `/tmp` is small. `-DWP_GAME_VERSION=usa` builds the American version.
+The output is `pokeparks2-<version>-<eur or usa>.nro` in the build folder; the copy
 in `build/dist` is made by hand.
 
 ## Versions
 
 The titles, file names and the version of both consoles are set in the main `CMakeLists.txt` (`WP_SWITCH_TITLE`, `WP_SWITCH_FILE`,
 `WP_SWITCH_VERSION`);
+the titles have plain letters only, because devkitPro's tool gets them as an argument and others get lost on the way on Windows;
 the icon is `switch/icon.jpg`, made from `newicon.png` (256x256, baseline JPEG).
 
 - Every build that is handed out gets the next number: 0.1-prerelease, 0.2-prerelease, ... 0.8-prerelease, then 1.0 (27 December 2026, the
-  first release).
+  first release) and 1.1 (both versions of the game).
+- The European and the American program of a version have the same number and the same title; `eur` or `usa` is in the file name.
 - From 0.8 on both consoles have the same number. If only one of them gets a build, the other one skips that number. Before that each
   console counted for itself, so 0.2 is not the same on both.
 - Each one is tagged in Git: `switch-2-v0.1-prerelease`, `switch-1-v0.1-prerelease`. From 1.0 on one tag, `v1.0`, stands for both consoles.
 - The first line of `pokepark2.log` names the version. The options menu shows it too (Advanced).
 - Based on WondersBeyondRecomp 0.8.1-alpha. Builds up to `play10` carried that number.
-- The folder on the SD card is still `switch/WBrecomp`.
+- The folder on the SD card is still `switch/WBrecomp`, for both versions of the game.
 
 ## Port notes
 

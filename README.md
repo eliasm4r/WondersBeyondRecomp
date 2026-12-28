@@ -1,6 +1,6 @@
 > [!TIP]
-> **New here?** Start with [What you need](#what-you-need). From there this page leads you from your own European disc image to the game on
-> your SD card, on Windows, macOS or Linux. All options and help with problems are in **[README-BUILD.md](README-BUILD.md)**.
+> **New here?** Start with [What you need](#what-you-need). From there this page leads you from your own European or American disc image
+> to the game on your SD card, on Windows, macOS or Linux. All options and help with problems are in **[README-BUILD.md](README-BUILD.md)**.
 >
 > This is a fork of [WondersBeyondRecomp](https://github.com/eliasm4r/WondersBeyondRecomp), the PC version. Its downloads are not for the
 > Switch, and its authors do not look after this port: please report problems with the Switch versions here and not there.
@@ -28,10 +28,10 @@ No emulator, running at 60 fps natively on Switch 1 and 2, with achievements, up
 > [!IMPORTANT]
 > **No game files are included.** You need your own copy of PokéPark 2: Wonders Beyond. The setup reads your disc image and builds the game on your PC.
 >
-> **Only the European version works** (`S2LP01`). The American and Japanese versions are refused by the setup.
+> **Both the European and the American version work** (`S2LP01` and `S2LE01`). The Japanese version is refused by the setup.
 
 > [!NOTE]
-> **First Release** The whole game boots, plays and saves, and has been tested for two hours of gameplay on both Switch 1 and Switch 2 handheld. If you experience any issues, please report them in the r/switch2hacks Discord thread under #hack-support. 
+> **1.1 Release** The whole game boots, plays and saves, and has been tested for two hours of gameplay on both Switch 1 and Switch 2 handheld. If you experience any issues, please report them in the r/switch2hacks Discord thread under #hack-support. 
 
 <br>
 
@@ -47,7 +47,8 @@ No emulator, running at 60 fps natively on Switch 1 and 2, with achievements, up
 
 ## What you need
 
-- A disc image of the **European** version, `S2LP01`, as `.iso`, `.rvz` or `.wbfs`. The American and Japanese versions do not work.
+- A disc image of the **European** version, `S2LP01`, or the **American** version, `S2LE01`, as `.iso`, `.rvz` or `.wbfs`. The Japanese
+  version does not work.
 - A Switch or Switch 2 that already runs homebrew, with about 2 GB free on its SD card.
 - A 64-bit computer with about 6 GB of free space, and an internet connection for the first run.
 - Some patience. The first run took 38 minutes on our test computer (six processor cores, with another build running beside it).
@@ -129,8 +130,10 @@ It works in six steps and asks before it installs anything. Where it shows `[Y/n
 1. **Installing what is missing.** It lists what it wants to install and asks. For the Switch 2 it also asks to add a second source,
    the [ouncebrew](https://github.com/ouncebrew) project. Say no only if you want to build for the Switch 1.
 2. **Checking.** It prints a list with `ok` or `MISSING` for every part. There is nothing to answer.
-3. **The game data.** Type the path of your disc image, or drop the file into the window, and press Enter. The script checks that it
-   is the European version and not damaged, then extracts it. On later runs it offers to use the data that is already there.
+3. **The game data.** Type the path of your disc image, or drop the file into the window, and press Enter. You can put in either the
+   European or the American version. The script checks which one it is and that it is not damaged, then extracts it. On later runs it
+   offers to use the data that is already there. To build the other version, say no and put in the other disc image; once you have
+   both, it asks which one to build.
 4. **Translating the game.** There is nothing to answer. The translated code stays on your computer.
 5. **What to build.** Type `1` for the Switch 1 or `2` for the Switch 2. Then type the folder for the finished program, or press Enter
    for `build/finished` in the project.
@@ -141,20 +144,23 @@ You can stop with Ctrl+C at any time. Start the script again to go on; what is f
 ## Putting it on the SD card
 
 1. Make the folder `switch/WBrecomp/game` on the SD card.
-2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-<version>.nro` for the Switch 2 and
-   `pokeparks1-<version>-deko3d.nro` for the Switch 1.
-3. Copy the whole folder `extracted` (about 1.5 GB) from the project's `game` folder into `switch/WBrecomp/game`.
+2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-1.1-eur.nro` for the Switch 2 and
+   `pokeparks1-1.1-eur-deko3d.nro` for the Switch 1. The American version has `usa` in its name instead of `eur`.
+3. Copy the game data from the project's `game` folder into `switch/WBrecomp/game`: the whole folder `extracted` (about 1.5 GB), or
+   `extracted-usa` (about 0.9 GB) for the American version.
 
 The card should then look like this:
 
 ```text
 switch/WBrecomp/
-  pokeparks2-<version>.nro
+  pokeparks2-1.1-eur.nro
   game/extracted/sys/...
   game/extracted/files/...
 ```
 
-Start the Homebrew Menu **with full memory**: hold R while you start any game. Then choose PokéPark Switch 2 or PokéPark Switch.
+Both versions can be on the same card. Each finds its own game data and has its own saves; the settings are shared.
+
+Start the Homebrew Menu **with full memory**: hold R while you start any game. Then choose PokePark Switch 2 or PokePark 2 Switch.
 From the album the program does not get enough memory.
 
 The program and the game data contain parts of your copy of the game. They are for you only; please do not share them.
@@ -171,7 +177,7 @@ The program and the game data contain parts of your copy of the game. They are f
 | L and - together | the game's HOME menu |
 | + and - together | options: picture, sound, buttons, frame rate counter |
 
-This is the first full release. Version 1.0, which is identical to 0.8 apart from the version number, ran on both consoles without a crash, mostly at 60 frames a second:
+Version 1.1 adds the American version of the game. It ran on both consoles without a crash, mostly at 60 frames a second:
 
 | | Switch 1 | Switch 2 |
 | --- | --- | --- |
@@ -183,7 +189,8 @@ Known problems:
 - Now and then the game runs at 15 frames a second for a second or two.
 - The first visit to an area can stutter for some seconds, because the console prepares new shaders. It keeps them for the next time.
 
-Your saves are in `switch/WBrecomp`. The program copies them to `game/backups` there at every start, but keep a copy of your own.
+Your saves are in `switch/WBrecomp`. The program copies them to `game/backups` there at every start (`game/usa/backups` for the American
+version), but keep a copy of your own.
 
 **Something is wrong?** Please report it in the project where you got this source, and not to WondersBeyondRecomp, the PC version it is based
 on. Say which console it is, handheld or docked, where in the game you were, and whether the console is overclocked. Add the file
@@ -212,14 +219,14 @@ The finished program is made from the game's code, which belongs to its owners a
 <summary><b>Which version of the game works?</b></summary>
 <br>
 
-The European version (`S2LP01`), the one sold in Europe and Australia. The setup checks the disc image and says so if it is another one. Trimmed `.wbfs` copies are fine.
+The European version (`S2LP01`), the one sold in Europe and Australia, and the American version (`S2LE01`). You can put either one into the script. The setup checks the disc image and says so if it is another one. Trimmed `.wbfs` copies are fine.
 </details>
 
 <details>
 <summary><b>Where are my saves and settings?</b></summary>
 <br>
 
-On the SD card, in `switch/WBrecomp/game`: `settings.ini` for the settings, `stats.ini` for the play time and `nand` for the saves. Backups of the saves are made automatically, in `backups`.
+On the SD card, in `switch/WBrecomp/game`: `settings.ini` for the settings, `stats.ini` for the play time and `nand` for the saves. Backups of the saves are made automatically, in `backups`. The American version keeps its play time, saves and backups in `switch/WBrecomp/game/usa` instead.
 
 To go on playing on the other console, copy the whole `switch/WBrecomp` folder to its SD card and add the program for that console.
 </details>

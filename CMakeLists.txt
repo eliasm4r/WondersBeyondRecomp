@@ -35,13 +35,34 @@ set(WP_BUILD "2612-190")
 set(WP_VERSION "0.8.1-alpha")
 # The Switch ports have names and a number of their own, the same number for both consoles. WP_VERSION above is the release they are
 # based on.
-set(WP_SWITCH_VERSION "1.0")
+set(WP_SWITCH_VERSION "1.1")
+# The version of the game the program is made from and for: eur (S2LP01) or usa (S2LE01). What the American one has of its own is in game/usa,
+# its translated code in build/pokepark2-usa. On the console it also keeps its saves apart, in game/usa.
+set(WP_GAME_VERSION "eur" CACHE STRING "Version of the game: eur or usa (usa only for the Switch)")
+set_property(CACHE WP_GAME_VERSION PROPERTY STRINGS eur usa)
+if(WP_GAME_VERSION STREQUAL "eur")
+    set(WP_GAME_FOLDER "${CMAKE_SOURCE_DIR}/game")
+    set(WP_GAME_BUILD "${CMAKE_SOURCE_DIR}/build/pokepark2")
+    set(WP_OWN_FOLDER "game")
+    set(WP_OTHER_VERSION usa)
+elseif(WP_GAME_VERSION STREQUAL "usa" AND WP_SWITCH)
+    set(WP_GAME_FOLDER "${CMAKE_SOURCE_DIR}/game/usa")
+    set(WP_GAME_BUILD "${CMAKE_SOURCE_DIR}/build/pokepark2-usa")
+    set(WP_OWN_FOLDER "game/usa")
+    set(WP_OTHER_VERSION eur)
+else()
+    message(FATAL_ERROR "WP_GAME_VERSION must be eur, or usa for a Switch build")
+endif()
+file(STRINGS "${WP_GAME_FOLDER}/game.toml" WP_GAME_ID REGEX "^id = ")
+string(REGEX REPLACE "^id = \"(.*)\"$" "\\1" WP_GAME_ID "${WP_GAME_ID}")
+add_compile_definitions(WP_GAME_ID="${WP_GAME_ID}" WP_GAME_VERSION="${WP_GAME_VERSION}" WP_OWN_FOLDER="${WP_OWN_FOLDER}")
+# Only plain letters in the titles: they go to devkitPro's tool as an argument, and on Windows others get lost on the way.
 if(NINTENDO_SWITCH2)
-    set(WP_SWITCH_TITLE "PokéPark Switch 2")
+    set(WP_SWITCH_TITLE "PokePark Switch 2")
     set(WP_SWITCH_FILE "pokeparks2")
     set(WP_VERSION "${WP_SWITCH_VERSION}")
 elseif(WP_SWITCH)
-    set(WP_SWITCH_TITLE "PokéPark Switch")
+    set(WP_SWITCH_TITLE "PokePark 2 Switch")
     set(WP_SWITCH_FILE "pokeparks1")
     set(WP_VERSION "${WP_SWITCH_VERSION}")
     set(WP_SWITCH_RENDERER "deko3d" CACHE STRING "What draws the pictures on the Switch 1: opengl or deko3d")
@@ -50,7 +71,6 @@ elseif(WP_SWITCH)
         message(FATAL_ERROR "WP_SWITCH_RENDERER must be opengl or deko3d")
     endif()
     set(WP_SWITCH_SUFFIX "-${WP_SWITCH_RENDERER}")
-    set(WP_SWITCH_TITLE "${WP_SWITCH_TITLE} (${WP_SWITCH_RENDERER})")
 endif()
 option(WP_TRACE_CALLS "Record every guest function entry for diagnostics (slower)" OFF)
 option(WP_CONSOLE "Build the game as a console program" OFF)
@@ -58,8 +78,12 @@ set(WP_CODE_OPT "-O1" CACHE STRING "Optimization flag for the translated game co
 
 # Which code of the game runs often, counted during play. "collect" builds the program that counts, for the Switch 1 only. "use" gives
 # the counts in switch/training.bin to the compiler (tools/training.py), for both consoles. A function that has changed since, or is
-# another one on the Switch 2, is compiled without.
-set(WP_TRAINING_FILE "${CMAKE_SOURCE_DIR}/switch/training.bin")
+# another one on the Switch 2, is compiled without. The American version was not counted itself: tools/carry_version.py made its file.
+if(WP_GAME_VERSION STREQUAL "eur")
+    set(WP_TRAINING_FILE "${CMAKE_SOURCE_DIR}/switch/training.bin")
+else()
+    set(WP_TRAINING_FILE "${CMAKE_SOURCE_DIR}/switch/training-${WP_GAME_VERSION}.bin")
+endif()
 set(WP_TRAINING_DEFAULT OFF)
 if(WP_SWITCH AND EXISTS "${WP_TRAINING_FILE}")
     set(WP_TRAINING_DEFAULT use)
@@ -77,13 +101,15 @@ if(NOT WP_TRAINING STREQUAL "OFF")
         message(FATAL_ERROR "WP_TRAINING must be OFF, collect or use")
     endif()
 endif()
+# The source folder as the compiler sees it: on Windows with a drive letter (C:/...), which tools/switch_build.py hands over.
+set(WP_TRAINING_SOURCE "${CMAKE_SOURCE_DIR}" CACHE STRING "The source folder's name for the compiler")
 if(WP_TRAINING STREQUAL "use")
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${WP_TRAINING_FILE}" "${CMAKE_SOURCE_DIR}/tools/training.py")
-    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/training.py" unpack "${WP_TRAINING_FILE}" "${CMAKE_BINARY_DIR}/training" "${CMAKE_CXX_COMPILER_VERSION}"
+    execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_SOURCE_DIR}/tools/training.py" unpack "${WP_TRAINING_FILE}" "${CMAKE_BINARY_DIR}/training" "${CMAKE_CXX_COMPILER_VERSION}" "${WP_TRAINING_SOURCE}"
         RESULT_VARIABLE WP_TRAINING_RESULT ERROR_VARIABLE WP_TRAINING_ERROR)
     if(NOT WP_TRAINING_RESULT EQUAL 0)
-        message(WARNING "Building without the counts of switch/training.bin: ${WP_TRAINING_ERROR}")
+        message(WARNING "Building without the counts of ${WP_TRAINING_FILE}: ${WP_TRAINING_ERROR}")
     endif()
 endif()
 # The build folder as the compiler sees it. A compiler for Windows names it with a drive letter and backslashes, finds no counts under any
@@ -91,7 +117,8 @@ endif()
 set(WP_TRAINING_PREFIX "${CMAKE_BINARY_DIR}" CACHE STRING "The build folder's name for the compiler")
 # Only branches are counted: what GCC's library does for the values and call targets needs a register the Switch does not set.
 if(WP_TRAINING STREQUAL "collect")
-    set(WP_TRAINING_OPTIONS -fprofile-generate -fno-profile-values -fprofile-info-section=wp_gcov_info "-fprofile-prefix-path=${WP_TRAINING_PREFIX}")
+    # -ftest-coverage lists the names of the functions for tools/training.py.
+    set(WP_TRAINING_OPTIONS -fprofile-generate -ftest-coverage -fno-profile-values -fprofile-info-section=wp_gcov_info "-fprofile-prefix-path=${WP_TRAINING_PREFIX}")
 elseif(WP_TRAINING STREQUAL "use" AND WP_TRAINING_RESULT EQUAL 0)
     set(WP_TRAINING_OPTIONS "-fprofile-use=${CMAKE_BINARY_DIR}/training" "-fprofile-prefix-path=${WP_TRAINING_PREFIX}" -fno-profile-values -fprofile-partial-training
         -Wno-missing-profile -Wno-coverage-mismatch)

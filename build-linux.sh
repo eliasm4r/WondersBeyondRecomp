@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds PokePark Switch or PokePark Switch 2 on Linux, from your own European disc image.
+# Builds PokePark 2 Switch or PokePark Switch 2 on Linux, from your own disc image, European or American.
 # Start it in a terminal:  bash build-linux.sh        (bash build-linux.sh --help shows the options)
 #
 # This part installs Python (only if the system has none that fits) and devkitPro's package manager.
@@ -80,7 +80,7 @@ if [ -z "$ONLY_LOOKING" ]; then
     read_only_system && stop "This Linux keeps its system read-only, so nothing can be installed the usual way. Start the script made for that:
   bash build-immutable.sh"
 
-    echo "PokePark Switch: first what this computer needs."
+    echo "PokePark 2 for the Switch: first what this computer needs."
 
     missing=""
     for program in curl tar gzip; do

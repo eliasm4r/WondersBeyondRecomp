@@ -1,10 +1,11 @@
 # Switch port diagnostics
 
-The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro`. Names, versions and tags are explained in
+The Switch 1 build is now called **PokePark 2 Switch**: `pokeparks1-<version>-<eur or usa>-deko3d.nro`. Names, versions and tags are explained in
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
-loading. It has not run on a console. The current build is **1.0**, the first release. It is
+loading. It has not run on a console. The current build is **1.1**: the source now builds the European and the American version of the
+game ([`docs/AMERICAN-VERSION.md`](../docs/AMERICAN-VERSION.md)). The European one draws and plays as 1.0, which is
 [0.8-prerelease](#08-prerelease-the-drawing-thread) with a new number.
 
 For the separate experimental Switch 2 build, see
@@ -230,7 +231,8 @@ Both ran for almost ten minutes without a crash, handheld, 1020 MHz, mostly in t
 * deko3d: the graphics chip's early depth rejection (zcull) is on. `WP_DEKO_ZCULL=0` in `environment.txt` turns it off. (Off again in 0.5.)
 
 To count again: build with `-DWP_TRAINING=collect` and a profile name, play, and run
-`python3 tools/training.py pack logs/training-<name>.bin <build folder>`. The program writes the counts every 20 seconds.
+`python3 tools/training.py pack logs/training-<name>.bin <build folder>`; `tools/carry_version.py ... counts` then makes
+`switch/training-usa.bin` from it. The program writes the counts every 20 seconds.
 
 ### Still open
 

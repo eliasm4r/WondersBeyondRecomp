@@ -1,4 +1,4 @@
-"""Builds PokePark Switch or PokePark Switch 2 from your own European disc image.
+"""Builds PokePark 2 Switch or PokePark Switch 2 from your own disc image, European or American.
 
 Started by build-linux.sh, build-macos.command and build-windows.bat. Those install Python and devkitPro's package manager;
 everything after that is here and is the same on all three: install what is missing, check it, read the disc, build, explain.
@@ -17,6 +17,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "installer"))
+sys.path.insert(0, str(ROOT / "recompiler"))
+import game  # noqa: E402
 import ready_shaders  # noqa: E402
 import training  # noqa: E402
 from steps import TOOLS as INSTALLER_TOOLS  # noqa: E402  (the pinned downloads of the PC version's setup)
@@ -26,12 +28,14 @@ MAC = sys.platform == "darwin"
 LINUX = sys.platform.startswith("linux")
 DEVKITPRO = Path("/opt/devkitpro")
 TOOLCHAIN = ROOT / "toolchain"
-EXTRACTED = ROOT / "game" / "extracted"
-GENERATED = ROOT / "build" / "pokepark2" / "generated"
 LOG = ROOT / "logs" / "switch-build.log"
-COUNTS = ROOT / "switch" / "training.bin"
-DISC_ID = "S2LP01"
-OTHER_DISCS = {"S2LE01": "the American version of PokePark 2", "S2LJ01": "the Japanese version of PokePark 2",
+# The versions of the game this source is for. Each has its own data, translated code and build folder, so that both can be built side by side.
+VERSIONS = {
+    "eur": {"name": "European", "id": "S2LP01", "gigabytes": 1.5, "counts": ROOT / "switch" / "training.bin"},
+    "usa": {"name": "American", "id": "S2LE01", "gigabytes": 0.9, "counts": ROOT / "switch" / "training-usa.bin"},
+}
+COUNTS = VERSIONS["eur"]["counts"]  # Both are for the same compiler.
+OTHER_DISCS = {"S2LJ01": "the Japanese version of PokePark 2",
                "R8AP01": "the first PokePark", "R8AE01": "the first PokePark", "R8AJ01": "the first PokePark"}
 OLDEST_CMAKE = (3, 20)
 OUNCE_SERVER = "https://pkg.ouncebrew.org"
@@ -59,7 +63,7 @@ PARTS = [
 OUNCE_PACKAGES = {"libounce", "ouncevk"}
 
 CONSOLES = {
-    1: {"name": "PokePark Switch", "console": "Switch 1", "toolchain": "cmake/Switch.cmake",
+    1: {"name": "PokePark 2 Switch", "console": "Switch 1", "toolchain": "cmake/Switch.cmake",
         "options": ["-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG -g1 -fno-omit-frame-pointer"]},
     2: {"name": "PokePark Switch 2", "console": "Switch 2", "toolchain": "libounce/cmake/Switch2.cmake",
         "options": ["-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG -g0"]},
@@ -407,34 +411,39 @@ def check_space(folder, gigabytes):
 
 # Step 3
 
-def id_of_folder(folder):
-    try:
-        with open(folder / "sys" / "boot.bin", "rb") as file:
-            found = file.read(6).decode("ascii", "replace")
-    except OSError:
-        return None
-    return found if (folder / "sys" / "main.dol").is_file() and (folder / "files").is_dir() else None
+def places(version):
+    """The folders and settings of a version of the game (recompiler/game.py). Asked anew each time, because its data may have just arrived."""
+    return game.Game(game.DEFAULT_GAME, version)
+
+
+def versions_there():
+    """The versions whose game data is extracted already."""
+    return [version for version, details in VERSIONS.items() if game.id_of_folder(places(version).extracted) == details["id"]]
 
 
 def disc_argument(disc):
     return windows_path(disc) if WINDOWS else disc
 
 
-def why_not(disc):
-    """What is wrong with this disc image, or None when it is the right one."""
+def look_at(disc, wanted=None):
+    """Returns (version of the game, None) for a disc image that can be used, or (None, what is wrong with it)."""
     if os.path.isdir(disc):
-        return "That is a folder. The disc image is a single file."
+        return None, "That is a folder. The disc image is a single file."
     if not os.path.isfile(disc):
-        return f"There is no file at {disc}" + ("\nIf it is there, copy it into your home folder. The container cannot see every place." if SHARED else "")
+        return None, f"There is no file at {disc}" + ("\nIf it is there, copy it into your home folder. The container cannot see every place." if SHARED else "")
     try:
         details = run([nodtool(), "--no-color", "info", disc_argument(disc)], "Reading the disc image", env=disc_environment())
     except Problem:
-        return "That file is not a Wii disc image the script can read."
+        return None, "That file is not a Wii disc image the script can read."
     found = re.search(r"^Game ID: (\w+)", details, re.MULTILINE)
     found = found.group(1) if found else "unknown"
-    if found == DISC_ID:
-        return None
-    return f"That is {OTHER_DISCS.get(found, 'another game')} ({found}). Only the European version of PokePark 2 ({DISC_ID}) works."
+    version = next((version for version, about in VERSIONS.items() if about["id"] == found), None)
+    if not version:
+        return None, (f"That is {OTHER_DISCS.get(found, 'another game')} ({found}). Only the European ({VERSIONS['eur']['id']}) and the American "
+                      f"version ({VERSIONS['usa']['id']}) of PokePark 2 work.")
+    if wanted and version != wanted:
+        return None, f"That is the {VERSIONS[version]['name']} version ({found}), but --game {wanted} asks for the {VERSIONS[wanted]['name']} one."
+    return version, None
 
 
 def disc_environment():
@@ -443,71 +452,113 @@ def disc_environment():
 
 
 def ask_for_disc(options):
+    """Returns the disc image and the version of the game on it."""
     if options.disc:
         disc = typed_disc(options.disc)
-        problem = why_not(disc)
+        version, problem = look_at(disc, options.game)
         if problem:
             raise Problem(problem)
-        return disc
-    print(f"The game is made from your own disc image of the European version ({DISC_ID}): .iso, .rvz or .wbfs.")
+        return disc, version
+    kinds = [VERSIONS[options.game]] if options.game else VERSIONS.values()
+    print("The game is made from your own disc image: .iso, .rvz or .wbfs. "
+          + ("The " + " and the ".join(f"{about['name']} ({about['id']})" for about in kinds) + (" version both work." if len(kinds) > 1 else " version is needed.")))
     while True:
         answer = ask("Type its path or drop the file into this window, then press Enter:\n>")
         if not answer:
             continue
         disc = typed_disc(answer)
-        problem = why_not(disc)
+        version, problem = look_at(disc, options.game)
         if not problem:
-            return disc
+            return disc, version
         print(problem + "\n")
 
 
+def ask_for_data(options):
+    """Which game data to use again, or None for another disc image."""
+    there = [version for version in versions_there() if options.game in (None, version)]
+    if options.disc or not there:
+        return None
+    if len(there) == 1:
+        version = there[0]
+        print(f"The game data of the {VERSIONS[version]['name']} version is already there: {shown_path(places(version).extracted)}")
+        return version if agree("Use it?", options) else None
+    if options.yes:
+        raise Problem("The game data of both versions is there. Say which one to build with --game eur or --game usa.")
+    print("The game data of both versions is already there:")
+    for number, version in enumerate(there, 1):
+        print(f"  {number}  {VERSIONS[version]['name']} version: {shown_path(places(version).extracted)}")
+    while True:
+        answer = ask(f"Which one do you want to build? Type {' or '.join(str(number) for number in range(1, len(there) + 1))}, or press Enter to use another disc image:")
+        if not answer:
+            return None
+        if answer in [str(number) for number in range(1, len(there) + 1)]:
+            return there[int(answer) - 1]
+
+
 def extract(options):
-    if id_of_folder(EXTRACTED) == DISC_ID and not options.disc:
-        print(f"The game data is already there: {shown_path(EXTRACTED)}")
-        if agree("Use it?", options):
-            return
-    disc = ask_for_disc(options)
+    """Makes sure that the game data is there and returns the version of the game."""
+    version = ask_for_data(options)
+    if version:
+        return version
+    disc, version = ask_for_disc(options)
+    details = VERSIONS[version]
+    target = places(version).own_extracted
     check_space(ROOT, 2)
-    print("\nEuropean version found. Checking the disc image, which can take a few minutes...", flush=True)
+    print(f"\n{details['name']} version found. Checking the disc image, which can take a few minutes...", flush=True)
     checked = run([nodtool(), "--no-color", "verify", disc_argument(disc)], "Checking the disc image", env=disc_environment())
     if any("\u274c" in line and not line.startswith("Redump:") for line in checked.splitlines()):
         raise Problem("The disc image is damaged. Make a new one from your disc.")
     print("Extracting the game data...", flush=True)
-    part = EXTRACTED.with_name("extracted.part")
+    part = target.with_name("extracted.part")
     shutil.rmtree(part, ignore_errors=True)
     try:
         run([nodtool(), "--no-color", "extract", disc_argument(disc), "game/extracted.part"], "Extracting the game data", env=disc_environment())
-        if id_of_folder(part) != DISC_ID:
+        if game.id_of_folder(part) != details["id"]:
             raise Problem("The extracted game data is not complete. Start the script again.")
-        shutil.rmtree(EXTRACTED, ignore_errors=True)
-        part.rename(EXTRACTED)
+        make_room(target, version)
+        part.rename(target)
     finally:
         shutil.rmtree(part, ignore_errors=True)
-    print(f"The game data is in {shown_path(EXTRACTED)}")
+    print(f"The game data is in {shown_path(target)}")
+    return version
+
+
+def make_room(target, version):
+    """Removes old data of the same version. Data of another one in the same place moves to its own folder."""
+    found = game.id_of_folder(target)
+    for other, details in VERSIONS.items():
+        own = places(other).own_extracted
+        if other != version and details["id"] == found and own != target and not own.exists():
+            target.rename(own)
+            return
+    shutil.rmtree(target, ignore_errors=True)
 
 
 # Step 4
 
-def translation_state():
+def translation_state(version):
     value = hashlib.sha256()
-    files = [EXTRACTED / "sys" / "main.dol", ROOT / "game" / "game.toml"]
-    files += sorted((ROOT / "recompiler").rglob("*.py")) + sorted((ROOT / "game" / "analysis").glob("*.csv"))
+    own = places(version)
+    files = [own.dol, own.analysis.parent / "game.toml"]
+    files += sorted((ROOT / "recompiler").rglob("*.py")) + sorted(own.analysis.glob("*.csv"))
     for file in files:
         value.update(file.name.encode() + sha256(file).encode())
     return value.hexdigest()
 
 
-def translate():
-    stamp = GENERATED / "made-from.sha256"
-    state = translation_state()
-    if stamp.is_file() and stamp.read_text().strip() == state and any((GENERATED / "dol").glob("*.cpp")):
+def translate(version):
+    generated = places(version).dol_code.parent
+    stamp = generated / "made-from.sha256"
+    state = translation_state(version)
+    if stamp.is_file() and stamp.read_text().strip() == state and any((generated / "dol").glob("*.cpp")):
         print("The game's code is translated already.")
         return
     stamp.unlink(missing_ok=True)
     print("Translating the game's code...", flush=True)
-    run([sys.executable, "recompiler/recomp.py"], "Translating the game's code")
+    which = {**environment(), "WP_GAME_VERSION": version}
+    run([sys.executable, "recompiler/recomp.py"], "Translating the game's code", env=which)
     print("Translating the sound program...", flush=True)
-    run([sys.executable, "recompiler/dsp/recomp_dsp.py"], "Translating the sound program")
+    run([sys.executable, "recompiler/dsp/recomp_dsp.py"], "Translating the sound program", env=which)
     stamp.write_text(state)
 
 
@@ -569,17 +620,19 @@ def file_system(path):
     return best[1]
 
 
-def work_folder(options, console):
+def work_folder(options, console, version):
+    # The European version keeps the folder it had when it was the only one.
+    name = f"switch{console}" + ("" if version == "eur" else f"-{version}")
     if options.work:
         folder = typed_path(options.work).resolve()
         if lost_in_container(folder):
             raise Problem("The folder for --work has to be in your home folder, because the container only writes there.")
-        return folder / f"switch{console}"
+        return folder / name
     if file_system(ROOT) in UNFIT_FOR_BUILDING:
-        folder = Path.home().resolve() / "wonders-beyond-SW-build" / f"switch{console}"
+        folder = Path.home().resolve() / "wonders-beyond-SW-build" / name
         print(f"This project is on a shared folder or memory card, so the build itself runs in {folder}")
         return folder
-    return ROOT / "build" / f"switch{console}"
+    return ROOT / "build" / name
 
 
 def jobs(options):
@@ -596,9 +649,9 @@ def jobs(options):
     return max(1, min(cores, (megabytes - 1536) // 1024))
 
 
-def build(options, console):
+def build(options, console, version):
     details = CONSOLES[console]
-    folder = work_folder(options, console)
+    folder = work_folder(options, console, version)
     check_space(folder, 1)
     cache = folder / "CMakeCache.txt"
     if cache.is_file():
@@ -609,7 +662,7 @@ def build(options, console):
             shutil.rmtree(folder)
         else:
             cache.unlink()  # It keeps the settings of an earlier version of the source. What is compiled already stays.
-    print(f"Preparing the build for the {details['console']}...", flush=True)
+    print(f"Preparing the build of the {VERSIONS[version]['name']} version for the {details['console']}...", flush=True)
     settings = list(details["options"])
     if console == 1:
         settings.append(f"-DWP_SWITCH_RENDERER={options.renderer}")
@@ -620,7 +673,8 @@ def build(options, console):
         settings.append(f"-DWP_VK_PREBUILT={shaders}")
     prepared = run([tool("cmake"), "-S", ROOT, "-B", folder, "-G", "Ninja", f"-DCMAKE_MAKE_PROGRAM={tool('ninja')}", f"-DPython3_EXECUTABLE={sys.executable}",
          f"-DCMAKE_TOOLCHAIN_FILE={DEVKITPRO / details['toolchain']}", "-DCMAKE_BUILD_TYPE=Release", "-DWP_CODE_OPT=-O2", "-DWP_SWITCH_DIAGNOSTICS=ON",
-         "-DWP_TRAINING=use", f"-DWP_TRAINING_PREFIX={shown_path(folder)}"] + settings, "Preparing the build")
+         f"-DWP_GAME_VERSION={version}", "-DWP_TRAINING=use", f"-DWP_TRAINING_PREFIX={shown_path(folder)}",
+         f"-DWP_TRAINING_SOURCE={shown_path(ROOT)}".replace("\\", "/")] + settings, "Preparing the build")
     for old in folder.glob("pokeparks*.nro"):
         old.unlink()
     shown = [-1]
@@ -667,13 +721,15 @@ def hand_over(options, program_file, folder):
     return target
 
 
-def explain(console, target):
+def explain(console, target, version):
     details = CONSOLES[console]
+    about = VERSIONS[version]
+    data = places(version).extracted
     print(f"""
-== {details['name']} is ready ==
+== {details['name']} is ready, {about['name']} version ==
 
 Program:    {shown_path(target)}
-Game data:  {shown_path(EXTRACTED)}
+Game data:  {shown_path(data)}
 
 What to do now:
 
@@ -681,26 +737,28 @@ What to do now:
      switch/WBrecomp/game
 2. Copy the program into:
      switch/WBrecomp
-3. Copy the whole folder "extracted" (about 1.5 GB) into:
+3. Copy the whole folder "{data.name}" (about {about['gigabytes']} GB) into:
      switch/WBrecomp/game
 
    The card should then look like this:
 
      switch/WBrecomp/{target.name}
-     switch/WBrecomp/game/extracted/sys
-     switch/WBrecomp/game/extracted/files
+     switch/WBrecomp/game/{data.name}/sys
+     switch/WBrecomp/game/{data.name}/files
 
 4. Start the Homebrew Menu with full memory (hold R while starting any game) and choose {details['name']}.
 
 For a newer build only step 2 is needed. Saves and settings stay in switch/WBrecomp; if you played on the other
-console, copy its whole WBrecomp folder instead.
+console, copy its whole WBrecomp folder instead. The European and the American version can be on the same card; each has its
+own saves.
 
 The program and the game data contain parts of your copy of the game. They are for you only; please do not share them.""")
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Builds PokePark Switch or PokePark Switch 2 from your own European disc image. Without options it asks.")
+    parser = argparse.ArgumentParser(description="Builds PokePark 2 Switch or PokePark Switch 2 from your own disc image, European or American. Without options it asks.")
     parser.add_argument("--disc", help="the disc image (.iso, .rvz or .wbfs)")
+    parser.add_argument("--game", choices=tuple(VERSIONS), help="eur for the European version, usa for the American one (normally the disc image decides)")
     parser.add_argument("--console", type=int, choices=(1, 2), help="1 for Switch 1, 2 for Switch 2")
     parser.add_argument("--renderer", choices=("opengl", "deko3d"), default="deko3d", help="what draws the pictures on the Switch 1 (normally deko3d, which is faster)")
     parser.add_argument("--output", help="folder for the finished program")
@@ -721,15 +779,15 @@ def main():
     title(2, "checking what the build needs")
     ready = check_dependencies()
     title(3, "the game data")
-    extract(options)
+    version = extract(options)
     title(4, "translating the game")
-    translate()
+    translate(version)
     title(5, "what to build")
     console = ask_for_console(options, ready)
     folder = ask_for_output(options)
-    title(6, f"building for the {CONSOLES[console]['console']}")
-    target = hand_over(options, build(options, console), folder)
-    explain(console, target)
+    title(6, f"building the {VERSIONS[version]['name']} version for the {CONSOLES[console]['console']}")
+    target = hand_over(options, build(options, console, version), folder)
+    explain(console, target, version)
 
 
 if __name__ == "__main__":

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds PokePark Switch or PokePark Switch 2 on a Linux whose system is read-only: NixOS, Fedora Silverblue, Bazzite,
+# Builds PokePark 2 Switch or PokePark Switch 2 on a Linux whose system is read-only: NixOS, Fedora Silverblue, Bazzite,
 # SteamOS and others. Start it in a terminal:  bash build-immutable.sh        (--help shows the options)
 #
 # Nothing is installed on the system itself. Podman or Docker, which most of these systems bring along, run a container:
@@ -66,22 +66,24 @@ if [ "$TASK" = help ]; then
     cat <<'EOF'
 usage: bash build-immutable.sh [options]
 
-Builds PokePark Switch or PokePark Switch 2 from your own European disc image, on a Linux whose system is read-only.
+Builds PokePark 2 Switch or PokePark Switch 2 from your own disc image, European or American, on a Linux whose system is
+read-only.
 Everything the build needs is installed in a container. Without options it asks.
 
-  --disc FILE       the disc image (.iso, .rvz or .wbfs)
-  --console 1 or 2  1 for Switch 1, 2 for Switch 2
-  --output FOLDER   folder for the finished program, in your home folder
-  --work FOLDER     folder for the build itself (needs about 1 GB), in your home folder
-  --jobs NUMBER     how many files to compile at once
-  --yes             install without asking, and use the standard answers
-  --check           only check what is installed
-  --remove          delete the container with everything installed in it
+  --disc FILE        the disc image (.iso, .rvz or .wbfs)
+  --game eur or usa  the European or the American version; normally the disc image decides
+  --console 1 or 2   1 for Switch 1, 2 for Switch 2
+  --output FOLDER    folder for the finished program, in your home folder
+  --work FOLDER      folder for the build itself (needs about 1 GB), in your home folder
+  --jobs NUMBER      how many files to compile at once
+  --yes              install without asking, and use the standard answers
+  --check            only check what is installed
+  --remove           delete the container with everything installed in it
 EOF
     exit 0
 fi
 
-echo "PokePark Switch: first what this computer needs."
+echo "PokePark 2 for the Switch: first what this computer needs."
 
 project=$(pwd -P)
 home=$(readlink -f "$HOME")

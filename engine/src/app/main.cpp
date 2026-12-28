@@ -216,6 +216,9 @@ void use_default_log() {
 }
 
 std::string g_second_game_data;
+#ifdef __SWITCH__
+std::string g_switch_data;
+#endif
 
 #ifdef _WIN32
 bool enter_second_game() {
@@ -275,8 +278,10 @@ int run(int argc, char** argv) {
     wp::training::start();
 #endif
     if (!std::getenv("WP_HEADLESS")) {
-        wp::play_time::start(wp::play_time::stats_path(wp::game::description().settings_file));
-        wp::achievements::keep_dates((std::filesystem::path(wp::game::description().settings_file).parent_path() / "achievements.txt").string());
+        // Next to the saves they belong to; each version of the game has its own.
+        const char* saves = wp::game::description().nand_directory;
+        wp::play_time::start(wp::play_time::stats_path(saves));
+        wp::achievements::keep_dates((std::filesystem::path(saves).parent_path() / "achievements.txt").string());
     }
     if (!g_second_game_data.empty()) {
         for (const auto& [key, value] : {std::pair<const char*, const char*>{"video.fullscreen", "0"}, {"video.scale", "2"}, {"video.fps", "60"}, {"video.bug_recorder", "0"},
@@ -289,7 +294,11 @@ int run(int argc, char** argv) {
         }
     }
     wp::input::upgrade_bindings();
+#ifdef __SWITCH__
+    std::string extracted = g_switch_data;
+#else
     std::string extracted = argc > 1 ? argv[1] : !g_second_game_data.empty() ? g_second_game_data : wp::game::description().data_directory;
+#endif
     int timeout_seconds = argc > 2 ? std::atoi(argv[2]) : 0;
 
     WP_SWITCH_MARK("allocating guest memory: %llu bytes", static_cast<unsigned long long>(wp::kMemorySize));
@@ -478,6 +487,50 @@ void enter_game_folder(const char* argument) {
     }
 }
 
+#ifdef __SWITCH__
+namespace {
+
+int show_switch_problem(const std::string& text) {
+    consoleInit(nullptr);
+    std::printf("%s\n\nPress HOME to exit.\n", text.c_str());
+    while (appletMainLoop()) consoleUpdate(nullptr);
+    consoleExit(nullptr);
+    return 1;
+}
+
+// The six letters at the start of the disc whose data is in the folder, or nothing.
+std::string disc_in(const std::string& folder) {
+    char id[7] = {};
+    if (std::FILE* file = std::fopen((folder + "/sys/boot.bin").c_str(), "rb")) {
+        if (std::fread(id, 1, 6, file) != 6) {
+            id[0] = 0;
+        }
+        std::fclose(file);
+    }
+    return id;
+}
+
+// The data of both versions of the game can be on the card. The translated code belongs to one of them and crashes with the other's.
+// Returns what is wrong, or nothing.
+std::string find_switch_data() {
+    std::string problem;
+    for (const char* folder : {"game/extracted", "game/extracted-" WP_GAME_VERSION}) {
+        std::string found = disc_in(folder);
+        if (found == WP_GAME_ID) {
+            g_switch_data = folder;
+            return {};
+        }
+        problem += std::string("\n") + folder + ": " + (found.empty() ? "no game data" : "from the disc " + found);
+    }
+    bool american = WP_GAME_ID[3] == 'E';
+    return std::string("This program is for the ") + (american ? "American" : "European") + " version of the game, " WP_GAME_ID ".\n"
+           "Copy the game data of that disc into one of these folders:\n\nsdmc:/switch/WBrecomp/game/extracted\n"
+           "sdmc:/switch/WBrecomp/game/extracted-" WP_GAME_VERSION "\n\nWhat is there now:" + problem;
+}
+
+}
+#endif
+
 int main(int argc, char** argv) {
     WP_SWITCH_MARK("\n--- diagnostic v6 run started; argc=%d applet_type=%d heap_override=%llu ---",
                    argc, static_cast<int>(appletGetAppletType()),
@@ -487,13 +540,14 @@ int main(int argc, char** argv) {
     WP_SWITCH_MARK("changing to SD game directory");
     if (chdir("sdmc:/switch/WBrecomp") != 0) {
         WP_SWITCH_MARK("game directory chdir FAILED");
-        consoleInit(nullptr);
-        std::printf("Missing sdmc:/switch/WBrecomp\nCopy game/extracted there.\nPress HOME to exit.\n");
-        while (appletMainLoop()) consoleUpdate(nullptr);
-        consoleExit(nullptr);
-        return 1;
+        return show_switch_problem("Missing sdmc:/switch/WBrecomp\nCopy game/extracted there.");
     }
     WP_SWITCH_MARK("game directory selected");
+    std::string problem = find_switch_data();
+    if (!problem.empty()) {
+        WP_SWITCH_MARK("no game data of this version: %s", problem.c_str());
+        return show_switch_problem(problem);
+    }
 #endif
 #ifdef __ANDROID__
     forward_output();
@@ -518,7 +572,12 @@ int main(int argc, char** argv) {
     WP_SWITCH_MARK("default log configured");
     if (const char* log_path = std::getenv("WP_LOG_FILE")) {
         WP_SWITCH_MARK("engine log: first write, path=%s", log_path);
+#ifdef __SWITCH__
+        // Says which version of the game a log is from.
+        wp::log::write("boot", "log started, version %s for the disc %s, game data in %s", wp::update::version(), WP_GAME_ID, g_switch_data.c_str());
+#else
         wp::log::write("boot", "log started, version %s", wp::update::version());
+#endif
         WP_SWITCH_MARK("engine log: first write completed; redirecting stderr");
         std::freopen(log_path, "a", stderr);
         WP_SWITCH_MARK("engine log: stderr redirect attempted");

@@ -24,19 +24,19 @@ processor where it goes.
 --native names a CSV file (address,name) of guest functions with a native version: bool wp::game::name(Cpu&), which returns
 false to leave the call to the translated function.
 
-python3 recompiler/localize.py [--native FILE] [--hot FILE] [--calls FILE] OUTPUT_FOLDER generated/dol/*.cpp
+python3 recompiler/localize.py --game game/game.toml [--native FILE] [--hot FILE] [--calls FILE] OUTPUT_FOLDER generated/dol/*.cpp
 """
 import argparse
 import collections
 import csv
 import re
+import tomllib
 from pathlib import Path
 
 FUNCTION = re.compile(r"^void (f_[0-9a-f]{8})\(wp::Cpu& c\) \{\n(.*?)^\}\n", re.M | re.S)
 CALL = re.compile(r"^( *)(?:(f_[0-9a-f]{8})\(c\)|wp::call\(c, [^;]*\));$", re.M)
 FIELD = re.compile(r"\bc\.(?:(?:r|f|ps1|cr)\[\d+\]|lr\b|ctr\b|fpscr\b|xer_(?:so|ov|ca|byte_count)\b)")
 RESUME = re.compile(r"^    if \(wp::g_resume_address != 0\).*?^    \}\n", re.M | re.S)
-SAVE_RESTORE = range(0x803FFC80, 0x803FFF00)
 INDIRECT = re.compile(r"^( *c\.lr = (0x[0-9a-f]{8})u;\n)( *)wp::call\(c, c\.ctr\);\n", re.M)
 SHORTEST = 1500
 
@@ -303,11 +303,11 @@ def local_comparisons(body):
 
 
 class Localizer:
-    def __init__(self, sources, native, hot, calls):
+    def __init__(self, sources, native, hot, calls, save_restore):
         self.native = native
         self.hot = hot
         self.calls = calls
-        self.helpers = {match[1]: known_places(match[2], True) for text in sources for match in FUNCTION.finditer(text) if int(match[1][2:], 16) in SAVE_RESTORE}
+        self.helpers = {match[1]: known_places(match[2], True) for text in sources for match in FUNCTION.finditer(text) if int(match[1][2:], 16) in save_restore}
         self.counts = collections.Counter()
 
     def helper(self, name):
@@ -423,14 +423,17 @@ class Localizer:
 
 def main():
     parser = argparse.ArgumentParser()
+    parser.add_argument("--game", type=Path, required=True, help="the game.toml of the version of the game")
     parser.add_argument("--native", type=Path)
     parser.add_argument("--hot", type=Path)
     parser.add_argument("--calls", type=Path)
     parser.add_argument("--dol", type=Path)
     parser.add_argument("--host", type=Path, nargs="*", default=[])
+    parser.add_argument("--other", type=Path, nargs="*", default=[], help="folders in there that are about another version of the game")
     parser.add_argument("output", type=Path)
     parser.add_argument("sources", type=Path, nargs="+")
     options = parser.parse_args()
+    settings = tomllib.loads(options.game.read_text(encoding="utf-8"))["recompiler"]
     texts = {path: path.read_text() for path in options.sources}
     native = {}
     if options.native:
@@ -443,15 +446,15 @@ def main():
             calls = {int(row["return_address"], 16): int(row["target"], 16) for row in csv.DictReader(handle)}
         known = {int(match[1][2:], 16) for text in texts.values() for match in FUNCTION.finditer(text)}
         calls = {site: target for site, target in calls.items() if target in known}
-    localizer = Localizer(texts.values(), native, hot, calls)
+    localizer = Localizer(texts.values(), native, hot, calls, range(*settings["save_restore"]))
     options.output.mkdir(parents=True, exist_ok=True)
     writer = None
     if options.dol:
         import dol
         import lift
-        host = {int(value, 16) for folder in options.host for path in sorted(folder.rglob("*")) if path.suffix in (".cpp", ".h") and "extracted" not in path.parts
+        host = {int(value, 16) for folder in options.host for path in sorted(folder.rglob("*")) if path.suffix in (".cpp", ".h") and not any(part.startswith("extracted") for part in path.relative_to(folder).parts) and not any(path.is_relative_to(other) for other in options.other)
                 for value in re.findall(r"0x(80[0-9a-fA-F]{6})\b", path.read_text(errors="replace"))}
-        program = lift.Program(texts, localizer, dol.load(options.dol), host)
+        program = lift.Program(texts, localizer, dol.load(options.dol), host, {f"f_{address:08x}" for address in settings["quantizer_writers"]})
         writer = lift.Writer(program)
 
     def convert(match):

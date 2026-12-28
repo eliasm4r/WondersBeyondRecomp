@@ -1,5 +1,5 @@
 #!/bin/bash
-# Builds PokePark Switch or PokePark Switch 2 on a Mac, from your own European disc image.
+# Builds PokePark 2 Switch or PokePark Switch 2 on a Mac, from your own disc image, European or American.
 # Double-click it, or start it in Terminal:  bash build-macos.command        (--help shows the options)
 #
 # This part installs Apple's Command Line Tools, devkitPro's package manager and Python.
@@ -56,7 +56,7 @@ PATH="$PATH:/usr/local/bin"
 export PATH
 
 if [ -z "$ONLY_LOOKING" ]; then
-    echo "PokePark Switch: first what this Mac needs."
+    echo "PokePark 2 for the Switch: first what this Mac needs."
 
     if ! xcode-select -p >/dev/null 2>&1; then
         echo

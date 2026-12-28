@@ -48,7 +48,7 @@ if (-not [Environment]::Is64BitOperatingSystem) { Stop-Here 'This needs a 64-bit
 $DevkitPro = Find-DevkitPro
 if (-not $DevkitPro) {
     if ($OnlyLooking) { Stop-Here 'devkitPro is not installed yet. Start build-windows.bat without options to install it.' }
-    Write-Host 'PokePark Switch: first what this computer needs.'
+    Write-Host 'PokePark 2 for the Switch: first what this computer needs.'
     Write-Host ''
     Write-Host 'The compiler for the Switch comes from devkitPro. Its installer is downloaded and opened now.'
     Write-Host 'In the installer:'

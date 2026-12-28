@@ -1,6 +1,7 @@
 /game/disc/
-/game/extracted/
+/game/extracted*/
 /game/nand/
+/game/usa/nand/
 /game/backups/
 /game/settings.ini
 /game/stats.ini
@@ -24,6 +25,7 @@
 !/switch/shader_keys.bin
 !/switch/deko_shaders.bin
 !/switch/training.bin
+!/switch/training-usa.bin
 
 /tools/ghidra/projects/
 /tools/ghidra/install/

@@ -588,8 +588,9 @@ def spread(start, neighbours, visit):
 
 
 class Program:
-    def __init__(self, sources, localizer, dol, host_addresses):
+    def __init__(self, sources, localizer, dol, host_addresses, quantizer_writers):
         self.localizer = localizer
+        self.quantizer_writers = quantizer_writers
         self.functions = {}
         self.dol = dol
         self.odd = collections.Counter()
@@ -948,8 +949,6 @@ WORD_CHANGED = re.compile(r"\bc\.r\[(\w+)\] (?:=|[-+|&^]=)|\bc\.r\[(\w+)\](?:\+\
 FLOAT_CHANGED = re.compile(r"\bc\.f\[(\d+)\] = |\bwp::(?:ps_\w+|load_quantized|load_pair_at|load_half_at|load_packed_at<\d, [\w, ]+>)\((?:wp::g_state, )?c, (?:wp::g_state\.spr\[[^]]*\], |0u, )?(\d+)")
 COUNTED = re.compile(r"c\.r\[(\d+)\] = c\.r\[(\d+)\] \+ 0x([0-9a-f]+)u;")
 JUMP = re.compile(r"\bgoto (L_\w+);")
-# Sets up the floating point registers, and the restart of a program under a debugger, which the game never does.
-QUANTIZER_WRITERS = {"f_8028d620", "f_8040f740"}
 
 PRELUDE = """#include "matrix_direct.h"
 #define WP_LIFTED_POLL do { if (--::wp::g_poll_counter == 0) [[unlikely]] { ::wp::g_state.r[1] = c.r[1]; ::wp::poll_interrupts(::wp::g_state); } } while (0)
@@ -1140,7 +1139,7 @@ class Writer:
     def check_quantizers(self):
         """The first quantization setting stays 0, which stands for plain floats."""
         for function in self.program.functions.values():
-            if function.name not in QUANTIZER_WRITERS and any(line.startswith("c.spr[912] = ") for line in function.lines):
+            if function.name not in self.program.quantizer_writers and any(line.startswith("c.spr[912] = ") for line in function.lines):
                 raise SystemExit(f"lift.py: {function.name} sets the first quantization register")
 
     def constant(self, match):

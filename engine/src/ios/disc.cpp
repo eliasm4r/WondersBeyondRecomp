@@ -257,6 +257,9 @@ std::map<std::string, std::string> message_texts(const std::vector<uint8_t>& dat
 std::string game_language() {
     static const std::map<std::string, std::string> kCodes = {{"En", "en"}, {"Fr", "fr"}, {"Ge", "de"}, {"It", "it"}, {"Sp", "es"}};
     std::lock_guard<std::mutex> lock(g_message_mutex);
+    if (g_message_path.find("/ResidentMessage.") != std::string::npos) {
+        return "en"; // The American disc has one language and does not name it.
+    }
     size_t at = g_message_path.rfind('_');
     auto code = at == std::string::npos ? kCodes.end() : kCodes.find(g_message_path.substr(at + 1, 2));
     return code == kCodes.end() ? "" : code->second;
@@ -387,7 +390,7 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         if (uint32_t field = field_in_path(it->path)) {
             g_field.store(field, std::memory_order_relaxed);
         }
-        if (it->path.find("ResidentMessage_") != std::string::npos) {
+        if (it->path.find("/ResidentMessage") != std::string::npos) {
             std::lock_guard<std::mutex> lock(g_message_mutex);
             g_message_path = it->path;
         }

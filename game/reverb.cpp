@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "reverb.h"
 
 #include <algorithm>
@@ -13,6 +14,7 @@ namespace wp::game {
 
 namespace {
 
+using namespace address;
 constexpr int kChannels = 3;
 constexpr int kSamples = 96;
 constexpr uint32_t kLongestLine = 1u << 20;
@@ -47,10 +49,6 @@ constexpr uint32_t kOutputGain = 0x140;
 constexpr uint32_t kExtraGain = 0x144;
 
 // Constants of the game, from r2.
-constexpr uint32_t kZero = 0xFFFFADCC;
-constexpr uint32_t kOne = 0xFFFFADD0;
-constexpr uint32_t kLateScale = 0xFFFFADD4;
-constexpr uint32_t kCrosstalkScale = 0xFFFFADD8;
 
 // Four values at once. The game's are big endian, so the bytes of each are turned around on the way in and out.
 typedef float Floats __attribute__((vector_size(16)));
@@ -240,9 +238,9 @@ bool reverb_block(Cpu& c) {
     }
 
     const uint32_t constants = c.r[2];
-    const float zero = rdf32(constants + kZero);
+    const float zero = rdf32(constants + kReverbZero);
     const float smoothing = rdf32(state + kSmoothing);
-    const float fresh = rdf32(constants + kOne) - smoothing;
+    const float fresh = rdf32(constants + kReverbOne) - smoothing;
     const float late_gain = rdf32(constants + kLateScale) * rdf32(state + kLateGain);
     const float crosstalk = rdf32(constants + kCrosstalkScale) * rdf32(state + kCrosstalk);
     const float pass_gain = rdf32(state + kPassGain);

@@ -1,4 +1,4 @@
-# Building PokéPark Switch and PokéPark Switch 2
+# Building PokePark 2 Switch and PokePark Switch 2
 
 These scripts turn your own disc image of PokéPark 2 into a program for your Switch or Switch 2. You need no programming
 knowledge: start the script for your system and answer its questions.
@@ -17,7 +17,8 @@ knowledge: start the script for your system and answer its questions.
 
 ## What you need
 
-- A disc image of the **European** version, `S2LP01`, as `.iso`, `.rvz` or `.wbfs`. The American and Japanese versions do not work.
+- A disc image of the **European** version, `S2LP01`, or the **American** version, `S2LE01`, as `.iso`, `.rvz` or `.wbfs`. The Japanese
+  version does not work.
 - A Switch or Switch 2 that already runs homebrew, with about 2 GB free on its SD card.
 - A 64-bit computer with about 6 GB of free space, and an internet connection for the first run.
 - Some patience. The first run took 38 minutes on our test computer (six processor cores, with another build running beside it).
@@ -99,8 +100,10 @@ It works in six steps and asks before it installs anything. Where it shows `[Y/n
 1. **Installing what is missing.** It lists what it wants to install and asks. For the Switch 2 it also asks to add a second source,
    the [ouncebrew](https://github.com/ouncebrew) project. Say no only if you want to build for the Switch 1.
 2. **Checking.** It prints a list with `ok` or `MISSING` for every part. There is nothing to answer.
-3. **The game data.** Type the path of your disc image, or drop the file into the window, and press Enter. The script checks that it
-   is the European version and not damaged, then extracts it. On later runs it offers to use the data that is already there.
+3. **The game data.** Type the path of your disc image, or drop the file into the window, and press Enter. You can put in either the
+   European or the American version. The script checks which one it is and that it is not damaged, then extracts it. On later runs it
+   offers to use the data that is already there. To build the other version, say no and put in the other disc image; once you have
+   both, it asks which one to build.
 4. **Translating the game.** There is nothing to answer. The translated code stays on your computer.
 5. **What to build.** Type `1` for the Switch 1 or `2` for the Switch 2. Then type the folder for the finished program, or press Enter
    for `build/finished` in the project.
@@ -111,20 +114,23 @@ You can stop with Ctrl+C at any time. Start the script again to go on; what is f
 ## Putting it on the SD card
 
 1. Make the folder `switch/WBrecomp/game` on the SD card.
-2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-<version>.nro` for the Switch 2 and
-   `pokeparks1-<version>-deko3d.nro` for the Switch 1.
-3. Copy the whole folder `extracted` (about 1.5 GB) from the project's `game` folder into `switch/WBrecomp/game`.
+2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-1.1-eur.nro` for the Switch 2 and
+   `pokeparks1-1.1-eur-deko3d.nro` for the Switch 1. The American version has `usa` in its name instead of `eur`.
+3. Copy the game data from the project's `game` folder into `switch/WBrecomp/game`: the whole folder `extracted` (about 1.5 GB), or
+   `extracted-usa` (about 0.9 GB) for the American version.
 
 The card should then look like this:
 
 ```text
 switch/WBrecomp/
-  pokeparks2-<version>.nro
+  pokeparks2-1.1-eur.nro
   game/extracted/sys/...
   game/extracted/files/...
 ```
 
-Start the Homebrew Menu **with full memory**: hold R while you start any game. Then choose PokéPark Switch 2 or PokéPark Switch.
+Both versions can be on the same card. Each finds its own game data and has its own saves; the settings are shared.
+
+Start the Homebrew Menu **with full memory**: hold R while you start any game. Then choose PokePark Switch 2 or PokePark 2 Switch.
 From the album the program does not get enough memory.
 
 The program and the game data contain parts of your copy of the game. They are for you only; please do not share them.
@@ -141,8 +147,7 @@ The program and the game data contain parts of your copy of the game. They are f
 | L and - together | the game's HOME menu |
 | + and - together | options: picture, sound, buttons, frame rate counter |
 
-Version 1.0 is the first release. It is identical to 0.8 apart from the version number, and 0.8 ran on both consoles without a crash, mostly at
-60 frames a second:
+Version 1.1 adds the American version of the game. It ran on both consoles without a crash, mostly at 60 frames a second:
 
 | | Switch 1 | Switch 2 |
 | --- | --- | --- |
@@ -154,7 +159,8 @@ Known problems:
 - Now and then the game runs at 15 frames a second for a second or two.
 - The first visit to an area can stutter for some seconds, because the console prepares new shaders. It keeps them for the next time.
 
-Your saves are in `switch/WBrecomp`. The program copies them to `game/backups` there at every start, but keep a copy of your own.
+Your saves are in `switch/WBrecomp`. The program copies them to `game/backups` there at every start (`game/usa/backups` for the American
+version), but keep a copy of your own.
 
 **Something is wrong?** Please report it in the project where you got this source, and not to WondersBeyondRecomp, the PC version it is based
 on. Say which console it is, handheld or docked, where in the game you were, and whether the console is overclocked. Add the file
@@ -164,7 +170,8 @@ on. Say which console it is, handheld or docked, where in the game you were, and
 ## Building a new version
 
 1. Unpack the new version into a new folder.
-2. To save time, move the folders `game/extracted` and `toolchain` from the old project folder to the same places in the new one.
+2. To save time, move the folders `game/extracted`, `game/extracted-usa` and `toolchain`, as far as you have them, from the old project folder
+   to the same places in the new one.
    Windows has less in `toolchain`, but it can be moved too.
 3. Start the script again.
 4. Copy only the new `.nro` to `switch/WBrecomp`, and delete the old one if you like. Your saves and settings are in that folder and stay.
@@ -192,6 +199,7 @@ The first run can still need you, even with `--yes`: for devkitPro's installer o
 | Option | Meaning |
 | --- | --- |
 | `--disc FILE` | the disc image. It is extracted again even if the game data is already there |
+| `--game eur` or `usa` | the European or the American version. Without it the disc image decides, or the script asks if it has the data of both |
 | `--console 1` or `2` | Switch 1 or Switch 2 |
 | `--renderer deko3d` or `opengl` | only for the Switch 1: what draws the pictures. Without it the script takes `deko3d`, which is faster and was tested on a console. `opengl` has not been tested since version 0.4 |
 | `--output FOLDER` | folder for the finished program |
@@ -210,7 +218,8 @@ The last lines on the screen say what happened. Starting the script again is saf
 | --- | --- |
 | A part is `MISSING` | Start the script again and agree to install it |
 | `Only Switch 1 can be built for…` | The Switch 2 packages are missing. Start again and agree to add the second source |
-| `That is the American version…` | You need the European version, `S2LP01` |
+| `That is the Japanese version…` | You need the European version, `S2LP01`, or the American version, `S2LE01` |
+| `The game data of both versions is there…` | Add `--game eur` or `--game usa` |
 | `The disc image is damaged` | Make a new image from your disc |
 | `wrong checksum` | The download was incomplete or changed, and was deleted. Start again |
 | `The build tools cannot work in a folder with…` | Move the project to a folder with a plain name |
@@ -220,6 +229,7 @@ The last lines on the screen say what happened. Starting the script again is saf
 | `The ready-made shaders do not belong to this version…` | Files of two versions are mixed. Unpack the project into a new, empty folder |
 | `This Linux keeps its system read-only…` | Use [`build-immutable.sh`](#linux-with-a-read-only-system) |
 | `The container could not be made` or `does not start` | Start `bash build-immutable.sh --remove`, then try again |
+| `This program is for the … version of the game` on the console | The game data on the SD card is from the other version. Copy the right one, see [SD card](#putting-it-on-the-sd-card) |
 | The game does not start on the console | Compare the SD card with [the picture above](#putting-it-on-the-sd-card), and start with full memory (hold R) |
 
 To report a problem, send the file `logs/switch-build.log` from the project's folder. It contains the names of your folders, which
@@ -231,8 +241,8 @@ often include your user name. If the file does not exist yet, send a photo of th
 | --- | --- | --- |
 | devkitPro: compiler and Switch libraries, with `libounce` and `ouncevk` from ouncebrew for the Switch 2 | `/opt/devkitpro`, on Windows `C:\devkitPro` | about 1 GB |
 | Disc reader (nodtool), CMake, Ninja, and Python if yours is older than 3.11 | `toolchain` in the project | about 0.6 GB |
-| Extracted game data | `game/extracted` in the project | about 1.5 GB |
-| Build files | `build` in the project | about 0.6 GB for each console |
+| Extracted game data | `game/extracted` in the project, `game/extracted-usa` for the American version | about 1.5 GB, or 0.9 GB for the American version |
+| Build files | `build` in the project | about 0.6 GB for each console and version |
 
 On Windows, Python, CMake and Ninja go into devkitPro's folder instead of `toolchain`. On Linux the script may also install `curl`,
 `wget`, `tar`, `gzip` and `ca-certificates` from your system. If the project is on a shared folder or a memory card, the build files go to
@@ -254,7 +264,7 @@ To remove everything, delete the project's folder. Remove devkitPro only if you 
 
 | System | State |
 | --- | --- |
-| Ubuntu | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished program for both consoles |
+| Ubuntu | Complete, on a fresh Ubuntu 24.04 (Intel/AMD), from installing to the finished programs for both consoles and both versions of the game |
 | Fedora | Complete, on a fresh Fedora 45 (Intel/AMD), from installing to the finished Switch 2 program |
 | Linux with a read-only system | `build-immutable.sh` complete with Podman, from installing to the finished programs for both consoles, but on Ubuntu. **Not run completely on a read-only system yet**; on NixOS with Docker it ran until the first installation in the container, and the problem that stopped it there is fixed |
 | macOS | **Not run on a real Mac yet.** The start script ran under macOS's old bash with stand-ins for Apple's programs; the downloads were checked |

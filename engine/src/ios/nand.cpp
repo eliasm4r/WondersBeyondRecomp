@@ -250,7 +250,7 @@ Area console_area() {
     }
 }
 
-uint8_t console_language() {
+uint8_t wanted_language() {
     struct Name {
         const char* code;
         uint8_t language;
@@ -287,6 +287,13 @@ uint8_t console_language() {
     }
     return kLanguageEnglish;
 #endif
+}
+
+uint8_t console_language() {
+    uint8_t language = wanted_language();
+    // An American console offers three languages, and the game expects no other.
+    bool american = rd8(kGameIdAddress + 3) == 'E';
+    return american && language != kLanguageFrench && language != kLanguageSpanish ? static_cast<uint8_t>(kLanguageEnglish) : language;
 }
 
 std::vector<uint8_t> default_sysconf() {

@@ -1,0 +1,7 @@
+name
+OSRealModeCall
+OSLoadContext
+OSSwitchFiber
+OSPanic
+SequencerBootUpdate
+WPADDisconnect

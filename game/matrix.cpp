@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "matrix.h"
 #include "matrix_direct.h"
 
@@ -16,6 +17,7 @@ namespace wp::game {
 
 namespace {
 
+using namespace address;
 using Row = float __attribute__((vector_size(16)));
 using Pair = float __attribute__((vector_size(8)));
 using RowBytes = uint8_t __attribute__((vector_size(16)));
@@ -147,7 +149,7 @@ bool direct::matrix_concat(uint32_t a_address, uint32_t b_address, uint32_t to_a
         return false;
     }
     // Everything is read before anything is written, as in the original.
-    const Row unit = load_unit(WP_MEMORY + (0x804b0768u & kAddressMask));
+    const Row unit = load_unit(WP_MEMORY + (kMatrixUnit & kAddressMask));
     const Row a0 = load_row(a), a1 = load_row(a + 16), a2 = load_row(a + 32);
     const Row b0 = load_row(b), b1 = load_row(b + 16), b2 = load_row(b + 32);
     store_row(to, concat_row(a0, b0, b1, b2, all<3>(a0), unit));
@@ -186,8 +188,8 @@ bool matrix_concat_array(Cpu& c) {
 
 bool matrix_identity(Cpu& c) {
     uint8_t* to = place_of(c.r[3], kMatrixSize);
-    const uint8_t* zero_at = place_of(c.r[2] + 0xffffac1cu, 4);
-    const uint8_t* one_at = place_of(c.r[2] + 0xffffac18u, 4);
+    const uint8_t* zero_at = place_of(c.r[2] + kMatrixZero, 4);
+    const uint8_t* one_at = place_of(c.r[2] + kMatrixOne, 4);
     if (!usual(c) || !to || !zero_at || !one_at) {
         return false;
     }
@@ -314,7 +316,7 @@ bool send_light(Cpu& c) {
     std::memcpy(command + 17, light + 0xc, 4);
     std::memcpy(command + 21, light + 0x10, 48);
     gx::push_bytes(command, sizeof command);
-    wr16(rd32(c.r[2] + 0xffffac78u) + 2, 1);
+    wr16(rd32(c.r[2] + kLightWritten) + 2, 1);
     return true;
 }
 
