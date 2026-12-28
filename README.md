@@ -195,6 +195,7 @@ To make the setup zip, run `python tools/make_setup.py`. It writes `build/dist/W
 
 - Function list made with **[decomp-toolkit](https://github.com/encounter/decomp-toolkit)**, disc reading by **[nod](https://github.com/encounter/nod)**.
 - American version, Switch and Switch 2 port by **[InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch)**.
+- Memory addresses of the American version found and checked with the help of **[Wonderpark](https://github.com/Dvrkie13/Wonderpark)**.
 - Third-party code and libraries are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
 - Developed with the help of [Claude](https://claude.com/claude-code), Anthropic's AI assistant.
 
