@@ -42,6 +42,18 @@ struct Row {
 };
 
 constexpr size_t kTabCount = 10;
+#ifdef __SWITCH__
+constexpr bool tab_shown(size_t tab) { return tab != 7 && tab != 8; }
+#else
+constexpr bool tab_shown(size_t) { return true; }
+#endif
+constexpr int tabs_shown_before(size_t tab) {
+    int count = 0;
+    for (size_t i = 0; i < tab; i++) {
+        count += tab_shown(i) ? 1 : 0;
+    }
+    return count;
+}
 constexpr size_t kVisibleRows = 9;
 constexpr size_t kTallRows = 6;
 

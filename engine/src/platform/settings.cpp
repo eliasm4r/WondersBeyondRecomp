@@ -370,6 +370,24 @@ void load(const std::string& path) {
         g_values["video.switch2_defaults"] = "4";
     }
 #endif
+#ifdef __SWITCH__
+#ifdef __SWITCH2__
+    g_values["video.fps"] = "240";
+    g_values["video.copy_filter"] = "0";
+    constexpr int highest_scale = 3;
+#else
+    g_values["video.fps"] = "60";
+    g_values["video.copy_filter"] = "1";
+    constexpr int highest_scale = 2;
+#endif
+    if (std::atoi(g_values["video.scale"].c_str()) > highest_scale) {
+        g_values["video.scale"] = "0";
+    }
+    for (const auto& [key, value] : {std::pair<const char*, const char*>{"video.aspect", "16:9"}, {"system.widescreen", "1"}, {"video.smooth", "1"}, {"video.anisotropy", "1"}, {"video.dump_textures", "0"},
+                                     {"input.gamepads", "1"}, {"game.save_photos", "0"}, {"audio.mute", "0"}, {"audio.wiimote_speaker", "1"}}) {
+        g_values[key] = value;
+    }
+#endif
     write_file();
     g_revision++;
 }

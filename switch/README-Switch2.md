@@ -116,8 +116,9 @@ Once, on the first start, whatever the copied settings file says:
 | `video.scale` | 0 (automatic) | drawn 1920 wide docked and 1280 wide handheld (the Switch 1 draws 640); it only depends on the dock |
 | `overlay.show`, `overlay.level`, `overlay.corner` | 1, `minimal`, `top_right` | frame rate counter |
 
-Later changes stay. The options menu opens with + and - together. If the game is not smooth, set the picture scale
-to 2 first, then the frame rate to 60.
+The options menu opens with + and - together. It only shows what does something on the console: the frame rate is always the
+best one for the screen, the picture scale ends at the size of the screen, and online play and cloud saves are left out
+because they do not work here yet. If the game is not smooth, set the picture scale to 2.
 
 **Frame rate.** The game itself computes 60 images per second and cannot do more. Above that the Vulkan renderer draws
 images in between, expected up to 120 on the built-in screen. A TV gets 60 Hz, so 60 there. The counter counts both
