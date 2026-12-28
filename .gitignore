@@ -58,6 +58,8 @@ __pycache__/
 /.venv/
 /.cache/
 /.claude/
+/.vs/
+/out/
 /CLAUDE.md
 /AGENTS.md
 /.mcp.json

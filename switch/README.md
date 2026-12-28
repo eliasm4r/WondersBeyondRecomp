@@ -4,8 +4,8 @@ The Switch 1 build is now called **PokéPark Switch**: `pokeparks1-<version>.nro
 [`README-Switch2.md`](README-Switch2.md#versions). The file and folder names further down are those of the time.
 
 `pokeparks1-0.1-prerelease.nro` (25 December 2026) has everything shared that was added for `play3` to `play10`, among it faster
-loading. It has not run on a console. The current build is
-[0.8-prerelease](#08-prerelease-the-drawing-thread).
+loading. It has not run on a console. The current build is **1.0**, the first release. It is
+[0.8-prerelease](#08-prerelease-the-drawing-thread) with a new number.
 
 For the separate experimental Switch 2 build, see
 [`README-Switch2.md`](README-Switch2.md).

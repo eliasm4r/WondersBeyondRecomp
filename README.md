@@ -1,35 +1,27 @@
 > [!TIP]
-> **Here for the Nintendo Switch or Switch 2?** Start with **[README-BUILD.md](README-BUILD.md)**. It shows how to build PokéPark Switch
-> and PokéPark Switch 2 from your own European disc image, on Windows, macOS or Linux.
+> **New here?** Start with [What you need](#what-you-need). From there this page leads you from your own European disc image to the game on
+> your SD card, on Windows, macOS or Linux. All options and help with problems are in **[README-BUILD.md](README-BUILD.md)**.
 >
-> The rest of this page is about WondersBeyondRecomp, the PC version this port is based on. Its downloads are not for the Switch, and its
-> authors do not look after this port: please report problems with the Switch versions here and not there.
+> This is a fork of [WondersBeyondRecomp](https://github.com/eliasm4r/WondersBeyondRecomp), the PC version. Its downloads are not for the
+> Switch, and its authors do not look after this port: please report problems with the Switch versions here and not there.
 
 <div align="center">
 
 <img src="game/res/pokepark2.png" width="140" alt="WondersBeyondRecomp icon">
 
-# WondersBeyondRecomp
+# Wonders Beyond Switch - a fork of WondersBeyondRecomp
 
-### PokéPark 2: Wonders Beyond, running natively on PC, Mac, Steam Deck and Android
+### PokéPark 2: Wonders Beyond, running natively on the Nintendo Switch and Nintendo Switch 2
 
 A static recompilation of the Wii game: its code is translated to C++ ahead of time and built into a real native program.<br>
-No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and modern controllers.
+No emulator, running at 60 fps natively on Switch 1 and 2, with achievements, up to 3x resolution docked on Switch 2, and native resolution on Switch 1.
 
-[![Latest release](https://img.shields.io/github/v/release/eliasm4r/WondersBeyondRecomp?include_prereleases&style=for-the-badge&label=release&color=f08a00)](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest)
-[![Downloads](https://img.shields.io/github/downloads/eliasm4r/WondersBeyondRecomp/total?style=for-the-badge&color=2e7d32)](https://github.com/eliasm4r/WondersBeyondRecomp/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%20%7C%20Linux%20%7C%20macOS%20%7C%20Android-0078d4?style=for-the-badge)](#other-systems)
-[![License](https://img.shields.io/badge/license-GPL--3.0-6a3d1b?style=for-the-badge)](LICENSE)
-[![Discord](https://img.shields.io/badge/discord-join-5865f2?style=for-the-badge&logo=discord&logoColor=white)](https://discord.gg/QynX7J6JFU)
 
-<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
-
-**[Download](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest)** ·
-**[Install](#install)** ·
-**[Controls](#controls)** ·
+**[Download](https://github.com/InoriAizawa/Wonders-Beyond-Switch/releases)** ·
+**[Install](#what-you-need)** ·
+**[Controls](#playing)** ·
 **[FAQ](#faq)** ·
-**[Changelog](CHANGELOG.md)** ·
-**[Discord](https://discord.gg/QynX7J6JFU)**
+**[Changelog](CHANGELOG.md)**
 
 </div>
 
@@ -39,97 +31,164 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 > **Only the European version works** (`S2LP01`). The American and Japanese versions are refused by the setup.
 
 > [!NOTE]
-> **Alpha.** The whole game boots, plays and saves, but expect rough edges. Please [report what you find](https://github.com/eliasm4r/WondersBeyondRecomp/issues) or come say hi on [Discord](https://discord.gg/QynX7J6JFU).
+> **First Release** The whole game boots, plays and saves, and has been tested for two hours of gameplay on both Switch 1 and Switch 2 handheld. If you experience any issues, please report them in the r/switch2hacks Discord thread under #hack-support. 
 
 <br>
 
 ## Highlights
 
-- **Online multiplayer**: up to 4 players with a room code, in the **Multiplayer** tab of F1, with a chat (**T**) and quick messages.
-- **50 achievements** with bronze, silver, gold and diamond trophies, in the **Achievements** tab of F1.
-- **Up to 240 fps** and **wide screens** up to 32:9.
-- **Sharper picture**: up to 6x resolution and every menu, map and font in HD (Real-ESRGAN upscales, optional).
-- **Keyboard, mouse and controllers**: Xbox, PlayStation, Switch and real Wii Remotes, with your own buttons shown in the game.
-- **Quality of life**: faster text, skippable cutscenes, free camera, cheats, a hard mode and HD photos.
-- **Save sync** between your devices with a code, and automatic save backups.
-- **Discord Rich Presence**, an update check and an anonymous player count (a random number, the system and the version, nothing else).
+- **50 achievements** with bronze, silver, gold and diamond trophies, in the **Achievements** tab of the options menu (**+** and **-** together).
+- **Locked solid 60 fps on Switch 2 and consistent 60 fps on Switch 1, same as the original Wii.**
+- **Sharper picture**: up to 3x resolution docked on Switch 2.
+- **Quality of life**: faster text, skippable cutscenes, free camera, cheats, a hard mode and HD photos. Enhancements straight from WondersBeyondRecomp.
 - Menu in **English, French, German, Spanish, Italian, Dutch and Galician**.
 
 <br>
 
-## Install
+## What you need
 
-1. Download **`WondersBeyondRecomp-Setup-Windows.zip`** from the [latest release](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest) and unzip it anywhere.
-2. Start **`Setup.exe`**.
-3. Pick your **disc image**: the ROM file of the **European** version (`S2LP01`), `.iso`, `.rvz` or `.wbfs`.
-4. Pick an install folder and press **Install**.
-5. Wait about **5 minutes** while the setup builds the game, then press **Play**.
+- A disc image of the **European** version, `S2LP01`, as `.iso`, `.rvz` or `.wbfs`. The American and Japanese versions do not work.
+- A Switch or Switch 2 that already runs homebrew, with about 2 GB free on its SD card.
+- A 64-bit computer with about 6 GB of free space, and an internet connection for the first run.
+- Some patience. The first run took 38 minutes on our test computer (six processor cores, with another build running beside it).
+  A build for the other console after that took 10 minutes.
 
-The setup downloads the build tools, translates the game code from your disc image, compiles it for your PC and adds a desktop shortcut. You only run it once: every setting lives in the game itself.
+Unpack the project into a folder with a short, plain name, for example `C:\wonders-beyond-SW` or `wonders-beyond-SW` in your home
+folder. Spaces are fine; characters like `'`, `&`, `$` or `[` are not, and the script tells you if it finds one.
 
-> [!TIP]
-> **Windows refuses to open `Setup.exe`?** Smart App Control blocks programs that carry no signature. Open the `python` folder and start **`Setup (if blocked).exe`** instead: it is the same setup, run by the signed official Python.
+## Windows
 
-<details>
-<summary><b>Updating to a new version</b></summary>
-<br>
+1. Unpack the whole ZIP first. The script cannot run from inside it.
+2. Double-click `build-windows.bat`. If Windows warns about an unknown program, choose **More info**, then **Run anyway**.
+3. The first time, the installer of devkitPro opens. devkitPro makes the compiler for the Switch. In the installer:
+   - keep **Download and install** on the first page;
+   - in the list of parts, leave **Switch Development** ticked and untick the other consoles. **Minimal System** always stays ticked;
+   - keep the folder `C:\devkitPro`;
+   - let it run to the end and close it.
+4. Go back to the black window and answer [the questions](#what-the-script-asks).
 
-Download the new setup and point it at the same folder. It sees the game already there, updates it without asking for the disc image again, and keeps your saves and settings.
+## macOS
 
-With **RecompLauncher**, the game is built again by itself on the first start after an update (a small window shows it, about a minute). Every option of the F1 menu can also be set from the launcher, except the key bindings.
-</details>
+1. Open **Terminal**. Type `cd` and a space, drop the project's folder into the window and press Enter.
+2. Start the script:
 
-### Requirements
+   ```sh
+   bash build-macos.command
+   ```
 
-- **System**: Windows 10 or 11, 64-bit
-- **Graphics**: a Direct3D 11 graphics card
-- **Disk space**: about 4 GB during the install
-- **Internet**: needed by the setup to download the build tools
-- **Game**: your own disc image of the **European** version (`S2LP01`)
+   Double-clicking the file can work too, but macOS often blocks downloaded scripts that way.
+3. The first time, Apple's window for the **Command Line Tools** may open. Click Install, wait until it is done, then press Enter in Terminal.
+4. Enter your Mac's password when asked; it installs devkitPro, the compiler for the Switch. Nothing appears while you type it.
+5. Answer [the questions](#what-the-script-asks).
 
-Other regions are planned.
+It is made for Macs with Apple or Intel processors.
 
-### Other systems
+## Linux
 
-- **Linux and Steam Deck**: download the Linux zip for your processor, unzip it and start `Setup.sh`. It brings its own compiler. On the Steam Deck, use "Add to Steam" on the new menu entry to play in gaming mode.
-- **macOS** (Apple Silicon): download the macOS zip, unzip it and start `Setup.command`. It needs Apple's Command Line Tools and offers to install them.
-- **Android** (64-bit, Vulkan or OpenGL ES 3.2): download **`WondersBeyondRecomp.apk`** from the [latest release](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest), install it, then pick your disc image in the app. Touch controls are included. You can also build the app yourself with `python tools/android_tools.py`.
-- **Nintendo Switch and Switch 2** (early test version, for consoles that run homebrew): build it from this source and your own disc image with one script for Linux, macOS or Windows, see [Building PokéPark Switch](README-BUILD.md).
+1. Open a terminal in the project's folder and start the script:
 
-<br>
+   ```sh
+   bash build-linux.sh
+   ```
 
-## Controls
+2. Enter your password when asked; it installs devkitPro, the compiler for the Switch.
+3. Answer [the questions](#what-the-script-asks).
 
-The defaults below can all be changed in the **Controls** tab of the options menu (**F1**). Keys follow your keyboard layout, so `W A S D` becomes `Z Q S D` on AZERTY.
+On Ubuntu, Debian, Fedora and their relatives the script sets up everything. On Arch and others, set up devkitPro's package manager
+once [as described by devkitPro](https://devkitpro.org/wiki/devkitPro_pacman), then start the script.
 
-<table>
-<tr>
-<th>Action</th>
-<th>Keyboard and mouse</th>
-<th>Controller (Xbox names)</th>
-</tr>
-<tr><td>Move</td><td><kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> or arrows</td><td>Left stick</td></tr>
-<tr><td>Jump, talk, confirm</td><td><kbd>Space</kbd> or <kbd>Enter</kbd></td><td><kbd>A</kbd></td></tr>
-<tr><td>Dash, attack (hold for Thunderbolt)</td><td><kbd>Left click</kbd> or <kbd>Backspace</kbd></td><td><kbd>B</kbd> or <kbd>X</kbd></td></tr>
-<tr><td>Call a partner</td><td><kbd>E</kbd></td><td><kbd>Y</kbd> or <kbd>RB</kbd></td></tr>
-<tr><td>Turn the camera</td><td>Mouse</td><td>Right stick</td></tr>
-<tr><td>Camera back behind Pikachu</td><td><kbd>C</kbd></td><td><kbd>RT</kbd></td></tr>
-<tr><td>Shake the Wii Remote</td><td><kbd>Right click</kbd></td><td><kbd>LT</kbd>, or jolt a controller with a motion sensor</td></tr>
-<tr><td>PokéPark Pad</td><td><kbd>Tab</kbd></td><td><kbd>Start</kbd></td></tr>
-<tr><td>Take a photo</td><td><kbd>P</kbd></td><td><kbd>Back</kbd></td></tr>
-<tr><td>Aim the Wii Remote pointer</td><td>Hold <kbd>Ctrl</kbd> and move the mouse</td><td>Hold <kbd>L3</kbd> and move the right stick</td></tr>
-<tr><td>Swing up and down</td><td>Mouse wheel, <kbd>T</kbd> <kbd>G</kbd></td><td><kbd>LB</kbd> + D-pad</td></tr>
-<tr><td>Tilt</td><td><kbd>I</kbd> <kbd>J</kbd> <kbd>K</kbd> <kbd>L</kbd></td><td><kbd>LB</kbd> + right stick</td></tr>
-</table>
+On Fedora, devkitPro's packages are installed with Fedora's own `pacman` program. It comes with the package sources of Arch Linux; the
+script switches those off, because their packages do not belong on Fedora. The original settings stay in `/etc/pacman.conf.original`.
 
-Hold <kbd>Tab</kbd> (<kbd>Start</kbd> on a controller) for a second to skip a video or fast-forward a story scene. In the attractions, the keys to press are drawn on screen.
+## Linux with a read-only system
 
-| Key | Action |
-|---|---|
-| <kbd>F1</kbd> | Options menu |
-| <kbd>F2</kbd> | Performance overlay |
-| <kbd>F9</kbd> | Screenshot |
-| <kbd>F11</kbd> | Full screen |
+On some Linux systems programs cannot be installed the usual way. They are often called immutable or atomic: NixOS (also Ryoku on
+NixOS), Fedora Silverblue and Kinoite, Bazzite, SteamOS, openSUSE Aeon and others. For these there is `build-immutable.sh`.
+
+It changes nothing on your system. Everything the build needs goes into a **container**, a small Fedora Linux that runs beside your
+system, and the normal Linux script runs in there. It only writes in your home folder.
+
+1. Put the project in your home folder. The disc image can be anywhere.
+2. Open a terminal in the project's folder and start the script:
+
+   ```sh
+   bash build-immutable.sh
+   ```
+
+3. Press Enter when it asks whether to make the container. After that it installs everything without asking again.
+4. Answer [the questions](#what-the-script-asks) about the disc image, the console and the folder. The folder for the finished program
+   has to be in your home folder.
+
+The script needs Podman or Docker, and most of these systems bring one of them along. If only the administrator may use Docker, the
+script asks for your password. If you have neither, it tells you what to do.
+
+## What the script asks
+
+It works in six steps and asks before it installs anything. Where it shows `[Y/n]`, Enter means yes.
+
+1. **Installing what is missing.** It lists what it wants to install and asks. For the Switch 2 it also asks to add a second source,
+   the [ouncebrew](https://github.com/ouncebrew) project. Say no only if you want to build for the Switch 1.
+2. **Checking.** It prints a list with `ok` or `MISSING` for every part. There is nothing to answer.
+3. **The game data.** Type the path of your disc image, or drop the file into the window, and press Enter. The script checks that it
+   is the European version and not damaged, then extracts it. On later runs it offers to use the data that is already there.
+4. **Translating the game.** There is nothing to answer. The translated code stays on your computer.
+5. **What to build.** Type `1` for the Switch 1 or `2` for the Switch 2. Then type the folder for the finished program, or press Enter
+   for `build/finished` in the project.
+6. **Building.** This is the long part; it shows a percentage. At the end you see where the program and the game data are.
+
+You can stop with Ctrl+C at any time. Start the script again to go on; what is finished is kept.
+
+## Putting it on the SD card
+
+1. Make the folder `switch/WBrecomp/game` on the SD card.
+2. Copy the program into `switch/WBrecomp`. It is called `pokeparks2-<version>.nro` for the Switch 2 and
+   `pokeparks1-<version>-deko3d.nro` for the Switch 1.
+3. Copy the whole folder `extracted` (about 1.5 GB) from the project's `game` folder into `switch/WBrecomp/game`.
+
+The card should then look like this:
+
+```text
+switch/WBrecomp/
+  pokeparks2-<version>.nro
+  game/extracted/sys/...
+  game/extracted/files/...
+```
+
+Start the Homebrew Menu **with full memory**: hold R while you start any game. Then choose PokéPark Switch 2 or PokéPark Switch.
+From the album the program does not get enough memory.
+
+The program and the game data contain parts of your copy of the game. They are for you only; please do not share them.
+
+## Playing
+
+| Button | What it does |
+| --- | --- |
+| A | jump, talk, confirm |
+| B or Y | dash, Thunderbolt, back |
+| ZL | shake (Iron Tail) |
+| X or R | A of the Wii Remote |
+| ZR | B of the Wii Remote |
+| L and - together | the game's HOME menu |
+| + and - together | options: picture, sound, buttons, frame rate counter |
+
+This is the first full release. Version 1.0, which is identical to 0.8 apart from the version number, ran on both consoles without a crash, mostly at 60 frames a second:
+
+| | Switch 1 | Switch 2 |
+| --- | --- | --- |
+| Handheld | tested, picture of 640x456 | tested, picture of 1280x912 |
+| Docked | 0.8 not tested | 0.8 not tested; earlier versions ran, the pause menu at about 48 frames a second |
+
+Known problems:
+
+- Now and then the game runs at 15 frames a second for a second or two.
+- The first visit to an area can stutter for some seconds, because the console prepares new shaders. It keeps them for the next time.
+
+Your saves are in `switch/WBrecomp`. The program copies them to `game/backups` there at every start, but keep a copy of your own.
+
+**Something is wrong?** Please report it in the project where you got this source, and not to WondersBeyondRecomp, the PC version it is based
+on. Say which console it is, handheld or docked, where in the game you were, and whether the console is overclocked. Add the file
+`switch/WBrecomp/logs/pokepark2.log` from the SD card before you start the game again; the next start renames it to
+`pokepark2.previous.log`, and the one after that replaces it.
 
 <br>
 
@@ -160,16 +219,16 @@ The European version (`S2LP01`), the one sold in Europe and Australia. The setup
 <summary><b>Where are my saves and settings?</b></summary>
 <br>
 
-In the install folder, under `game`: `settings.ini` for the settings, `stats.ini` for the play time and `nand` for the saves. Backups of the saves are made automatically.
+On the SD card, in `switch/WBrecomp/game`: `settings.ini` for the settings, `stats.ini` for the play time and `nand` for the saves. Backups of the saves are made automatically, in `backups`.
 
-To share a save between devices, open the **Saves** tab of the F1 menu and create a code, then type it on the other device. Keep the code private: anyone who has it can reach that save, and a lost code cannot be recovered.
+To go on playing on the other console, copy the whole `switch/WBrecomp` folder to its SD card and add the program for that console.
 </details>
 
 <details>
 <summary><b>The game crashed or froze. What do I send?</b></summary>
 <br>
 
-The file `logs/pokepark2.log` in the install folder, and `logs/pokepark2.previous.log` if you already started the game again. Open an [issue](https://github.com/eliasm4r/WondersBeyondRecomp/issues) with it and a few words on what you were doing.
+The file `switch/WBrecomp/logs/pokepark2.log` from the SD card, and `pokepark2.previous.log` next to it if you already started the game again. Post it in the r/switch2hacks Discord thread under #hack-support with a few words on what you were doing, which console it is, and whether it was handheld or docked.
 </details>
 
 <details>
@@ -181,31 +240,12 @@ No. An emulator reads the game's PowerPC instructions one by one while you play.
 
 <br>
 
-## Building from source
-
-You need Python 3.11+, CMake 3.20+, Ninja, MinGW-w64 GCC 13+ and [nodtool](https://github.com/encounter/nod). Put your disc image at `game/disc/pokepark2.rvz` (`.iso` and `.wbfs` work too), then:
-
-```bash
-nodtool extract game/disc/pokepark2.rvz game/extracted
-python tools/fetch_sdl.py
-python recompiler/recomp.py
-python recompiler/dsp/recomp_dsp.py
-cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build/out --target pokepark2
-./build/out/pokepark2
-```
-
-Run the tests with `ctest` in `build/out`. Technical notes on every fix so far are in [`docs/NOTES.md`](docs/NOTES.md).
-
-To make the setup zip, run `python tools/make_setup.py`. It writes `build/dist/WondersBeyondRecomp-Setup-Windows.zip`, which holds the official Python with its window toolkit, the scripts of `installer/` and the sources of this repository, and nothing of the game.
-
-<br>
-
 ## Credits
 
 - Function list made with **[decomp-toolkit](https://github.com/encounter/decomp-toolkit)**, disc reading by **[nod](https://github.com/encounter/nod)**.
 - Third-party code and libraries are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-- Developed with the help of [Claude](https://claude.com/claude-code), Anthropic's AI assistant.
+- Developed entirely with the help of [Claude](https://claude.com/claude-code), Anthropic's AI assistant.
+- Original source code for WondersBeyondRecomp is by **[eliasm4r](https://github.com/eliasm4r)**.
 
 ## Legal
 

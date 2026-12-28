@@ -141,7 +141,8 @@ The program and the game data contain parts of your copy of the game. They are f
 | L and - together | the game's HOME menu |
 | + and - together | options: picture, sound, buttons, frame rate counter |
 
-This is a prerelease. Version 0.8 ran on both consoles without a crash, mostly at 60 frames a second:
+Version 1.0 is the first release. It is identical to 0.8 apart from the version number, and 0.8 ran on both consoles without a crash, mostly at
+60 frames a second:
 
 | | Switch 1 | Switch 2 |
 | --- | --- | --- |

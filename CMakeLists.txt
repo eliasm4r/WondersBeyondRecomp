@@ -35,7 +35,7 @@ set(WP_BUILD "2612-190")
 set(WP_VERSION "0.8.1-alpha")
 # The Switch ports have names and a number of their own, the same number for both consoles. WP_VERSION above is the release they are
 # based on.
-set(WP_SWITCH_VERSION "0.8-prerelease")
+set(WP_SWITCH_VERSION "1.0")
 if(NINTENDO_SWITCH2)
     set(WP_SWITCH_TITLE "PokéPark Switch 2")
     set(WP_SWITCH_FILE "pokeparks2")

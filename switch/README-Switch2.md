@@ -1,6 +1,6 @@
 # Switch 2 build
 
-The current build is **0.8-prerelease**, see [below](#08-prerelease). It has the same number as the Switch 1 build with the same shared
+The current build is **1.0**, the first release. It is 0.8-prerelease with a new number, see [below](#08-prerelease). It has the same number as the Switch 1 build with the same shared
 code; there is no 0.3 to 0.7 for the Switch 2.
 
 **0.2-prerelease** (27 December 2026, `build/dist/pokeparks2-0.2-prerelease.nro`) has the shared changes of the Switch 1 versions 0.2 to 0.5: graphics
@@ -159,11 +159,11 @@ The titles, file names and the version of both consoles are set in the main `CMa
 `WP_SWITCH_VERSION`);
 the icon is `switch/icon.jpg`, made from `newicon.png` (256x256, baseline JPEG).
 
-- Every build that is handed out gets the next number: 0.1-prerelease, 0.2-prerelease, ... 0.9, 0.10. No 1.0 and no dropping of
-  "prerelease" unless the user asks.
+- Every build that is handed out gets the next number: 0.1-prerelease, 0.2-prerelease, ... 0.8-prerelease, then 1.0 (27 December 2026, the
+  first release).
 - From 0.8 on both consoles have the same number. If only one of them gets a build, the other one skips that number. Before that each
   console counted for itself, so 0.2 is not the same on both.
-- Each one is tagged in Git: `switch-2-v0.1-prerelease`, `switch-1-v0.1-prerelease`.
+- Each one is tagged in Git: `switch-2-v0.1-prerelease`, `switch-1-v0.1-prerelease`. From 1.0 on one tag, `v1.0`, stands for both consoles.
 - The first line of `pokepark2.log` names the version. The options menu shows it too (Advanced).
 - Based on WondersBeyondRecomp 0.8.1-alpha. Builds up to `play10` carried that number.
 - The folder on the SD card is still `switch/WBrecomp`.
