@@ -10,6 +10,13 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## Unreleased
+
+### Added
+- **American version** (`S2LE01`) on Windows, Linux and macOS, by [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch). The setup takes the disc image of either version and recognizes it by itself. European and American players can meet online, and each version keeps its own saves.
+
+<br>
+
 ## v0.8.4-alpha · 2026-12-28
 
 ### Fixed
