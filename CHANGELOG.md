@@ -17,7 +17,7 @@ Every change to WondersBeyondRecomp, newest first.
 - **Nintendo Switch and Switch 2**, for consoles that run homebrew, by [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch). The **Nintendo Switch** tab of the Windows setup builds the program from your disc image and makes the folder to copy onto the SD card.
 
 ### Improved
-- **Lighter on the processor** on Windows, Linux and Android: the game's own code runs through the faster code translator [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch) wrote for the Switch port. On our Windows PC it needs about 40% less processor time.
+- **Lighter on the processor** on Windows and Linux: the game's own code runs through the faster code translator [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch) wrote for the Switch port. It needs about 40% less processor time: in the same place in the park, the game thread went from 51% to 28% busy on Linux.
 
 <br>
 

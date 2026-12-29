@@ -17,7 +17,7 @@ endif()
 
 # The consoles' processors gain a lot from guest registers kept in locals and guest memory accesses always inlined.
 set(WP_FAST_GUEST_DEFAULT OFF)
-if(NOT APPLE)
+if(NOT APPLE AND NOT ANDROID)
     set(WP_FAST_GUEST_DEFAULT ON)
 endif()
 option(WP_FAST_GUEST "Keep guest registers in locals and inline guest memory accesses in the translated code" ${WP_FAST_GUEST_DEFAULT})

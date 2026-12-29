@@ -1953,7 +1953,8 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 
 ## Faster translated code with Clang (Linux and Android)
 
-- `WP_FAST_GUEST` is on everywhere except macOS, where nobody could play it yet.
+- `WP_FAST_GUEST` is off by default on macOS and Android: it ran on an emulated Android 14 (x86-64) and on Arm Linux under
+  qemu, but not yet on a phone or a Mac. `-DWP_FAST_GUEST=ON` turns it on.
 - `recompiler/lift.py` hands registers on as parameters even where the game never set them on that path. GCC passes
   whatever is there. Clang marks parameters `noundef`, takes such a path for one that never runs, and jumps anywhere
   instead: on Linux `80019b20` called `80267a80` for ever, about 32 s into the park. `-ftrivial-auto-var-init=zero` gives
