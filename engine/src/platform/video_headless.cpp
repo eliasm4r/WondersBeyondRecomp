@@ -64,4 +64,6 @@ bool cursor_on_image(float&, float&) {
     return false;
 }
 
+void set_clipboard(const std::string&) {}
+
 }

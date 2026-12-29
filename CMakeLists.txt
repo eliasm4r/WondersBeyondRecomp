@@ -31,8 +31,8 @@ if(ANDROID)
     add_link_options(-Wl,-Bsymbolic-functions)
 endif()
 
-set(WP_BUILD "2612-280")
-set(WP_VERSION "0.8.4-alpha")
+set(WP_BUILD "2612-290")
+set(WP_VERSION "0.9.0-alpha")
 # The Switch ports have names and a number of their own, the same number for both consoles. WP_VERSION above is the release they are
 # based on.
 set(WP_SWITCH_VERSION "1.1")

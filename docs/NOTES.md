@@ -1950,3 +1950,12 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
   registers directly, as on the other systems, instead of unwinding the stack through the exception tables.
 - Unwinding never ended when GCC kept a vector register across the call in `deliver_decrementer`: the game stopped in
   `longjmp` after about 0.6 s without a crash. Whether GCC does that depends on small changes in the function.
+
+## Faster translated code with Clang (Linux and Android)
+
+- `WP_FAST_GUEST` is on everywhere except macOS, where nobody could play it yet.
+- `recompiler/lift.py` hands registers on as parameters even where the game never set them on that path. GCC passes
+  whatever is there. Clang marks parameters `noundef`, takes such a path for one that never runs, and jumps anywhere
+  instead: on Linux `80019b20` called `80267a80` for ever, about 32 s into the park. `-ftrivial-auto-var-init=zero` gives
+  those registers a value, and `-fno-strict-return` keeps functions that end without a value from running into the next.
+- `__builtin_shufflevector` is the only spelling both compilers know; `__builtin_shuffle` is GCC's alone.

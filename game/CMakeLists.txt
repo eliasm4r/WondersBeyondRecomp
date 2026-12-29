@@ -17,7 +17,7 @@ endif()
 
 # The consoles' processors gain a lot from guest registers kept in locals and guest memory accesses always inlined.
 set(WP_FAST_GUEST_DEFAULT OFF)
-if(WP_SWITCH OR WIN32)
+if(NOT APPLE)
     set(WP_FAST_GUEST_DEFAULT ON)
 endif()
 option(WP_FAST_GUEST "Keep guest registers in locals and inline guest memory accesses in the translated code" ${WP_FAST_GUEST_DEFAULT})
@@ -53,7 +53,9 @@ if(WP_FAST_GUEST)
         file(GLOB_RECURSE WP_LOCAL_HOST CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cpp" "${CMAKE_CURRENT_SOURCE_DIR}/*.h" "${CMAKE_SOURCE_DIR}/engine/src/*.cpp" "${CMAKE_SOURCE_DIR}/engine/include/*.h")
         set(WP_LOCAL_LIFT --dol "${WP_LOCAL_DOL}" --host "${CMAKE_CURRENT_SOURCE_DIR}" "${CMAKE_SOURCE_DIR}/engine/src" "${CMAKE_SOURCE_DIR}/engine/include" --other "${CMAKE_CURRENT_SOURCE_DIR}/${WP_OTHER_VERSION}" --)
         target_compile_definitions(wp_engine PRIVATE WP_LIFTED)
-        list(APPEND WP_CODE_OPT -Wno-maybe-uninitialized -Wno-uninitialized -Wno-return-type)
+        list(APPEND WP_CODE_OPT $<$<CXX_COMPILER_ID:GNU>:-Wno-maybe-uninitialized> -Wno-uninitialized -Wno-return-type)
+        # Clang takes a path that hands on an unset register, or that ends without a value, for one that never runs.
+        list(APPEND WP_CODE_OPT $<$<CXX_COMPILER_ID:Clang,AppleClang>:-ftrivial-auto-var-init=zero> $<$<CXX_COMPILER_ID:Clang,AppleClang>:-fno-strict-return>)
     endif()
     set(WP_LOCAL_SOURCES)
     foreach(source ${WP_DOL_SOURCES})
@@ -69,7 +71,7 @@ if(WP_FAST_GUEST)
     set(WP_DOL_SOURCES ${WP_LOCAL_SOURCES})
     set_property(SOURCE ${WP_DOL_SOURCES} ${WP_MODULE_SOURCES} APPEND PROPERTY COMPILE_DEFINITIONS WP_FAST_GUEST)
     # Rarely run parts of a function go to a section of their own, away from the busy ones.
-    list(APPEND WP_CODE_OPT -fvisibility=hidden -freorder-blocks-and-partition)
+    list(APPEND WP_CODE_OPT -fvisibility=hidden $<$<CXX_COMPILER_ID:GNU>:-freorder-blocks-and-partition>)
     if(WP_SWITCH)
         # No frame pointers in the translated code. The register stays unused there, so that the frames of the engine around it
         # can still be followed (hang reports, sampler).

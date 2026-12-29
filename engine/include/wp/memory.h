@@ -453,7 +453,7 @@ WP_GUEST_INLINE FloatPair rdf32_pair_at(uint32_t base, int32_t offset) {
     load_guest(bits, at);
     PairBytes bytes;
     std::memcpy(&bytes, &bits, sizeof bytes);
-    const PairFloats pair = reinterpret_cast<PairFloats>(__builtin_shuffle(bytes, PairBytes{3, 2, 1, 0, 7, 6, 5, 4}));
+    const PairFloats pair = reinterpret_cast<PairFloats>(__builtin_shufflevector(bytes, bytes, 3, 2, 1, 0, 7, 6, 5, 4));
     return {pair[0], pair[1]};
 }
 WP_GUEST_INLINE void wrf32_pair_at(uint32_t base, int32_t offset, float first, float second) {
@@ -465,7 +465,8 @@ WP_GUEST_INLINE void wrf32_pair_at(uint32_t base, int32_t offset, float first, f
         return;
     }
     const PairFloats pair{first, second};
-    const PairBytes bytes = __builtin_shuffle(reinterpret_cast<PairBytes>(pair), PairBytes{3, 2, 1, 0, 7, 6, 5, 4});
+    PairBytes bytes = reinterpret_cast<PairBytes>(pair);
+    bytes = __builtin_shufflevector(bytes, bytes, 3, 2, 1, 0, 7, 6, 5, 4);
     uint64_t bits;
     std::memcpy(&bits, &bytes, sizeof bits);
     store_guest(at, bits);
