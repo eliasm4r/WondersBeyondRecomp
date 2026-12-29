@@ -491,6 +491,9 @@ Image render(const Menu& menu, int client_height) {
 
     Face tab_face = canvas::make_face(FontId::Body, unit, kTabSpacing);
     for (size_t tab = 0; tab < kTabCount; tab++) {
+        if (!tab_shown(tab)) {
+            continue;
+        }
         Rect r = tab_rect(frame, tab);
         bool active = tab == menu.tab();
         bool over = !active && hover.part == Part::Tab && hover.tab == static_cast<int>(tab);

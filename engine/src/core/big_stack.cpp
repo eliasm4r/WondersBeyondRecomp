@@ -1,9 +1,14 @@
 #include "wp/big_stack.h"
+#include "wp/switch_diagnostics.h"
 
 #ifdef _WIN32
 #include <windows.h>
 #else
 #include <pthread.h>
+#ifdef __SWITCH__
+#include <cstdio>
+#include <cstdlib>
+#endif
 #endif
 
 namespace wp {
@@ -32,7 +37,9 @@ void run_with_stack(size_t stack_size, const std::function<void()>& work) {
 #else
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, stack_size);
+    int stack_result = pthread_attr_setstacksize(&attributes, stack_size);
+    WP_SWITCH_MARK("thread: pthread_attr_setstacksize(%llu) = %d", static_cast<unsigned long long>(stack_size), stack_result);
+    (void)stack_result;
     pthread_t thread;
     pthread_create(&thread, &attributes, run, const_cast<std::function<void()>*>(&work));
     pthread_attr_destroy(&attributes);
@@ -47,11 +54,31 @@ void start_with_stack(size_t stack_size, std::function<void()> work) {
 #else
     pthread_attr_t attributes;
     pthread_attr_init(&attributes);
-    pthread_attr_setstacksize(&attributes, stack_size);
+    int stack_result = pthread_attr_setstacksize(&attributes, stack_size);
+    WP_SWITCH_MARK("game thread: pthread_attr_setstacksize(%llu) = %d", static_cast<unsigned long long>(stack_size), stack_result);
+    (void)stack_result;
+#ifndef __SWITCH__
     pthread_attr_setdetachstate(&attributes, PTHREAD_CREATE_DETACHED);
+#endif
     pthread_t thread;
-    pthread_create(&thread, &attributes, run, owned);
+    int result = pthread_create(&thread, &attributes, run, owned);
     pthread_attr_destroy(&attributes);
+#ifdef __SWITCH__
+    if (result != 0) {
+        WP_SWITCH_MARK("game thread: pthread_create FAILED %d", result);
+        std::fprintf(stderr, "cannot start game thread: pthread error %d\n", result);
+        delete owned;
+        std::abort();
+    }
+    result = pthread_detach(thread);
+    if (result != 0) {
+        WP_SWITCH_MARK("game thread: pthread_detach FAILED %d", result);
+        std::abort();
+    }
+    WP_SWITCH_MARK("game thread: pthread_create succeeded");
+#else
+    (void)result;
+#endif
 #endif
 }
 

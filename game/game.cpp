@@ -4,6 +4,7 @@
 #include <cstring>
 #include <vector>
 
+#include "addresses.h"
 #include "attractions.h"
 #include "modifiers.h"
 #include "prompts.h"
@@ -34,12 +35,13 @@ namespace wp::game {
 
 namespace {
 
+using namespace address;
 constexpr Description kDescription = {
     "PokePark 2: Wonders Beyond",
     "WondersBeyondRecomp",
     "pokepark2",
     "game/extracted",
-    "game/nand",
+    WP_OWN_FOLDER "/nand",
     "game/settings.ini",
     "game/textures",
     true,
@@ -50,18 +52,13 @@ constexpr Description kDescription = {
 // nsNile::nsSequence::SequencerBoot (vtable 0x80453800), state at +4. The game plays Strap (scene 1), which
 // also loads the save and the common data, then CheckData (scene 3) when the save is not ready, then
 // Hold (scene 2, how to hold the Wii Remote), and returns 2 to go on to the title.
-constexpr uint32_t kSaveReady = 0x801313e0;
-constexpr uint32_t kStartScene = 0x801313a0;
-constexpr uint32_t kSceneFinished = 0x80131290;
 constexpr uint32_t kNotStarted = 0xFFFFFFFF;
 constexpr uint32_t kSceneStrap = 1;
 constexpr uint32_t kSceneHold = 2;
 constexpr uint32_t kSceneCheckData = 3;
 constexpr uint32_t kStay = 0xFFFFFFFF;
 constexpr uint32_t kToTitle = 2;
-constexpr uint32_t kParkPrepareState = 0x804bb21c;
 constexpr uint32_t kParkPrepared = 2;
-constexpr uint32_t kInputAlarm = 0x804BA4D8;
 constexpr uint32_t kAlarmPeriod = 0x38;
 constexpr uint32_t kAlarmPending = 0x40;
 constexpr uint32_t kApplyAlarmPeriod = 0x8000efa0;
@@ -168,7 +165,6 @@ const Description& description() {
 // keep 30 fps while their file is being streamed.
 void retrace() {
     next_lookup_retrace();
-    constexpr uint32_t kFrameAlarm = 0x804BA548;
     constexpr uint32_t kPeriod = 0x38;
     constexpr uint32_t kPendingPeriod = 0x40;
     constexpr uint32_t kRunning = 0x6C;
@@ -211,14 +207,8 @@ constexpr uint32_t kCameraEye = 0x0c;
 constexpr uint32_t kCameraShownEye = 0x18;
 constexpr uint32_t kCameraTarget = 0x28;
 constexpr uint32_t kFollowHandle = 0x8001a610;
-constexpr uint32_t kFollowMissing = 0x800c6710;
-constexpr uint32_t kFollowPosition = 0x800c5d80;
-constexpr uint32_t kFollowRelease = 0x800c64c0;
 constexpr uint32_t kFollowFrame = 0x40;
 constexpr uint32_t kGroundProbe = 0x800277b0;
-constexpr uint32_t kFieldCollision = 0x80076e90;
-constexpr uint32_t kCollisionSegment = 0x8012dd40;
-constexpr uint32_t kCollisionPoint = 0x8012fe60;
 constexpr float kTargetHeight = 4.1f;
 constexpr float kEyeClearance = 1.5f;
 constexpr float kProbeAbove = 3.0f;
@@ -733,7 +723,6 @@ void dialogue_writer_step(Cpu& c, HleFunction original) {
     }
 }
 
-constexpr uint32_t kMoviePlayer = 0x804cf758;
 constexpr uint32_t kMovieState = 0x35;
 constexpr uint8_t kMoviePlaying = 3;
 constexpr uint8_t kMovieEnded = 5;
@@ -995,9 +984,9 @@ namespace {
 void ensure_audio_layout() {
     static const bool configured = [] {
         hle_audio::Layout layout;
-        layout.voices = 0x804b1b10;
-        layout.voice_count = 0x804b1b1c;
-        layout.resume_callback = 0x802b7060;
+        layout.voices = kVoices;
+        layout.voice_count = kVoiceCount;
+        layout.resume_callback = kResumeCallback;
         layout.aux_return[0] = -0x2a04;
         layout.aux_return[1] = -0x2a06;
         layout.aux_return[2] = -0x2a08;

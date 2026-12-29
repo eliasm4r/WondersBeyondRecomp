@@ -29,7 +29,7 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 > [!IMPORTANT]
 > **No game files are included.** You need your own copy of PokéPark 2: Wonders Beyond. The setup reads your disc image and builds the game on your PC.
 >
-> **Only the European version works** (`S2LP01`). The American and Japanese versions are refused by the setup.
+> **The European (`S2LP01`) and American (`S2LE01`) versions work** on Windows, Linux and macOS. Android needs the European one. The Japanese version is refused by the setup.
 
 > [!NOTE]
 > **Alpha.** The whole game boots, plays and saves, but expect rough edges. Please [report what you find](https://github.com/eliasm4r/WondersBeyondRecomp/issues) or come say hi on [Discord](https://discord.gg/QynX7J6JFU).
@@ -54,7 +54,7 @@ No emulator, up to 240 fps, high resolutions, wide screens, keyboard, mouse and 
 
 1. Download **`WondersBeyondRecomp-Setup-Windows.zip`** from the [latest release](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest) and unzip it anywhere.
 2. Start **`Setup.exe`**.
-3. Pick your **disc image**: the ROM file of the **European** version (`S2LP01`), `.iso`, `.rvz` or `.wbfs`.
+3. Pick your **disc image**: the ROM file of the **European** (`S2LP01`) or **American** (`S2LE01`) version, `.iso`, `.rvz` or `.wbfs`.
 4. Pick an install folder and press **Install**.
 5. Wait about **5 minutes** while the setup builds the game, then press **Play**.
 
@@ -78,14 +78,13 @@ With **RecompLauncher**, the game is built again by itself on the first start af
 - **Graphics**: a Direct3D 11 graphics card
 - **Disk space**: about 4 GB during the install
 - **Internet**: needed by the setup to download the build tools
-- **Game**: your own disc image of the **European** version (`S2LP01`)
-
-Other regions are planned.
+- **Game**: your own disc image of the **European** (`S2LP01`) or **American** (`S2LE01`) version
 
 ### Other systems
 
 - **Linux and Steam Deck**: download the Linux zip for your processor, unzip it and start `Setup.sh`. It brings its own compiler. On the Steam Deck, use "Add to Steam" on the new menu entry to play in gaming mode.
 - **macOS** (Apple Silicon): download the macOS zip, unzip it and start `Setup.command`. It needs Apple's Command Line Tools and offers to install them.
+- **Nintendo Switch and Switch 2** (consoles that run homebrew): open the **Nintendo Switch** tab of the Windows setup. It builds the program from your disc image and makes the folder to copy onto the SD card. On Linux and macOS, follow [the guide](switch/BUILD.md).
 - **Android** (64-bit, Vulkan or OpenGL ES 3.2): download **`WondersBeyondRecomp.apk`** from the [latest release](https://github.com/eliasm4r/WondersBeyondRecomp/releases/latest), install it, then pick your disc image in the app. Touch controls are included. You can also build the app yourself with `python tools/android_tools.py`.
 
 <br>
@@ -145,7 +144,7 @@ The finished program is made from the game's code, which belongs to its owners a
 <summary><b>Which version of the game works?</b></summary>
 <br>
 
-The European version (`S2LP01`), the one sold in Europe and Australia. The setup checks the disc image and says so if it is another one. Trimmed `.wbfs` copies are fine.
+The European version (`S2LP01`), sold in Europe and Australia, and the American version (`S2LE01`). The setup recognizes yours by itself and says so if it is another one. The American version is in English only and keeps its own saves. Trimmed `.wbfs` copies are fine.
 </details>
 
 <details>
@@ -196,8 +195,9 @@ To make the setup zip, run `python tools/make_setup.py`. It writes `build/dist/W
 ## Credits
 
 - Function list made with **[decomp-toolkit](https://github.com/encounter/decomp-toolkit)**, disc reading by **[nod](https://github.com/encounter/nod)**.
+- American version, Switch and Switch 2 port by **[InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch)**.
+- Memory addresses of the American version found and checked with the help of **[Wonderpark](https://github.com/Dvrkie13/Wonderpark)**.
 - Third-party code and libraries are listed in [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md).
-- Developed with the help of [Claude](https://claude.com/claude-code), Anthropic's AI assistant.
 
 ## Legal
 

@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "achievements.h"
 
 #include "achievement_rules.h"
@@ -7,6 +8,7 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <set>
 #include <string>
@@ -16,6 +18,7 @@
 #include "wp/game.h"
 #include "wp/hint.h"
 #include "wp/memory.h"
+#include "wp/save_backup.h"
 #include "wp/settings.h"
 #include "wp/ui_text.h"
 
@@ -23,8 +26,8 @@ namespace wp::game {
 
 namespace {
 
-constexpr uint32_t kSpeciesSlots = 0x80413a20;
-constexpr uint32_t kSpeciesGroups = 0x80412cf8;
+using namespace address;
+constexpr uint32_t kDiscName = 0x80000000; // Its first four letters, which also name the folder of the save.
 constexpr uint64_t kCheckFrames = 60;
 constexpr size_t kLoadedChanges = 64;
 constexpr int kNoCheat = 100;
@@ -59,7 +62,7 @@ std::string loaded_slot(const std::vector<uint8_t>& now) {
     std::string best;
     size_t best_same = 0;
     for (const char* slot : {"GD0", "GD1"}) {
-        std::ifstream file(std::string(description().nand_directory) + "/title/00010000/53324c50/data/" + slot, std::ios::binary);
+        std::ifstream file(std::filesystem::path(description().nand_directory) / saves::save_relative(rd32(kDiscName)) / slot, std::ios::binary);
         std::vector<uint8_t> saved(now.size(), 0);
         if (!file.read(reinterpret_cast<char*>(saved.data()), static_cast<std::streamsize>(saved.size()))) {
             continue;

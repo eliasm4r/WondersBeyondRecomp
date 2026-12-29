@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <mutex>
 
 #include "wp/game.h"
 #include "wp/input.h"
@@ -37,6 +38,24 @@ constexpr Action kActions[kActionCount] = {
     {"shake_right", input::kMotionShakeRight, "right_shoulder", "right_shoulder"},
     {"pointer", 0, "left_stick", "left_stick"},
 };
+
+#ifdef __SWITCH__
+// Nintendo's habit is A to confirm and B to go back, by letter rather than by place. A program cannot read the HOME
+// button, so the game's HOME menu is on L and - together.
+struct Replacement {
+    size_t action;
+    const char* sideways;
+    const char* upright;
+};
+
+constexpr Replacement kSwitchDefaults[] = {
+    {0, "north,right_shoulder", "east,right_shoulder"},
+    {1, "right_trigger", "south,right_trigger"},
+    {2, "south,west", "west"},
+    {3, "east", "north"},
+    {6, "left_shoulder+back", "left_shoulder+back"},
+};
+#endif
 
 constexpr const char* kPhysicalNames[kPhysicalCount] = {
     "south", "east", "west", "north", "back", "guide", "start", "left_stick", "right_stick",
@@ -132,10 +151,24 @@ int physical_from_name(const std::string& name) {
     return -1;
 }
 
+Binding shared_default_binding(size_t action, bool sideways) {
+    if (action >= kActionCount) {
+        return {};
+    }
+    return parse_text(sideways ? kActions[action].sideways : kActions[action].upright);
+}
+
 Binding default_binding(size_t action, bool sideways) {
     if (action >= kActionCount) {
         return {};
     }
+#ifdef __SWITCH__
+    for (const Replacement& replacement : kSwitchDefaults) {
+        if (replacement.action == action) {
+            return parse_text(sideways ? replacement.sideways : replacement.upright);
+        }
+    }
+#endif
     return parse_text(sideways ? kActions[action].sideways : kActions[action].upright);
 }
 
@@ -170,11 +203,21 @@ std::string without(const std::string& text, int physical, size_t action, bool s
     return format_binding(binding);
 }
 
+// The button prompts ask several times per frame, so the settings are only read again after a change.
 Mapping current_mapping() {
-    bool sideways = game::description().sideways_grip;
-    Mapping mapping;
-    for (size_t i = 0; i < kActionCount; i++) {
-        mapping[i] = parse_binding(settings::text(setting_key(i).c_str(), nullptr), i, sideways);
+    static std::mutex mutex;
+    static Mapping mapping;
+    static uint32_t built = 0;
+    static bool ready = false;
+    std::lock_guard<std::mutex> lock(mutex);
+    uint32_t revision = settings::revision();
+    if (!ready || built != revision) {
+        bool sideways = game::description().sideways_grip;
+        for (size_t i = 0; i < kActionCount; i++) {
+            mapping[i] = parse_binding(settings::text(setting_key(i).c_str(), nullptr), i, sideways);
+        }
+        built = revision;
+        ready = true;
     }
     return mapping;
 }

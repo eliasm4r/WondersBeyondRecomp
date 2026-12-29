@@ -6,10 +6,11 @@
   "handles_discord_presence": true,
   "game": {
     "kind": "iso",
-    "label": "Your disc image of PokéPark 2: Wonders Beyond, the European Wii release (S2LP01): .iso, .rvz, .wbfs, .wia, .ciso, .gcz or .nfs. The USA and Japanese releases don't work.",
-    "check": { "ids": ["S2LP01"] },
+    "label": "Your disc image of PokéPark 2: Wonders Beyond, the European (S2LP01) or American (S2LE01) Wii release: .iso, .rvz, .wbfs, .wia, .ciso, .gcz or .nfs. The Japanese release doesn't work.",
+    "check": { "ids": ["S2LP01", "S2LE01"] },
     "dumps": [
-      { "name": "Europe", "crc32": "a9bf13d3" }
+      { "name": "Europe", "crc32": "a9bf13d3" },
+      { "name": "USA", "crc32": "7771d7ef" }
     ]
   },
   "prepare": {
@@ -37,6 +38,7 @@
   ],
   "saves": [
     "{install}/game/nand/title/00010000/53324c50/data",
+    "{install}/game/usa/nand/title/00010000/53324c45/data",
     "{install}/game/settings.ini",
     "{install}/game/stats.ini", "{install}/game/achievements.txt"
   ],

@@ -26,6 +26,7 @@ void publish(std::vector<State> states, bool from_save = true);
 std::vector<State> states();
 void keep_dates(const std::string& path);
 void unlocked(const std::string& name);
+void finish_writing(); // Waits until the progress is on the disk, before the program ends.
 void seen(const std::string& name);
 bool cheated_save(const std::string& save, std::vector<std::string>& earned);
 void mark_cheated(const std::string& save, const std::vector<std::string>& earned);

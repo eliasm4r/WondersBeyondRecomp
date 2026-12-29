@@ -12,6 +12,7 @@ PYTHON_SHA256 = "0eb85c2dfccccf1b17352de4c397f69194035b7d37149eacc16f1147d93de3b
 TCLTK_URL = "https://www.python.org/ftp/python/3.12.10/amd64/tcltk.msi"
 TCLTK_SHA256 = "55c96ffad69b1c834aa52e11b9ce41637a178ba6ad6607e83956044834276e2a"
 SOURCES = ["CMakeLists.txt", "LICENSE", "THIRD_PARTY_NOTICES.md", "engine", "recompiler", "game", "third_party", "tests", "tools/fetch_sdl.py", "tools/hd_textures.py"]
+SWITCH_SOURCES = ["switch", "android/pipelines_seed_vk.bin", "installer/steps.py", "tools/switch_build.py", "tools/switch_tools.sh", "tools/ready_shaders.py", "tools/training.py"]
 UNUSED_LIBRARIES = ["site-packages", "test", "idlelib", "ensurepip", "turtledemo", "venv", "lib2to3", "__phello__"]
 NAME = "WondersBeyondRecomp-Setup"
 SIGNED = "Setup (if blocked)"
@@ -80,7 +81,7 @@ def add_launcher():
 
 
 def write_sources(target):
-    listed = subprocess.run(["git", "ls-files", "-z", "--"] + SOURCES, cwd=root, capture_output=True, check=True).stdout.decode("utf-8")
+    listed = subprocess.run(["git", "ls-files", "-z", "--"] + SOURCES + SWITCH_SOURCES, cwd=root, capture_output=True, check=True).stdout.decode("utf-8")
     with zipfile.ZipFile(target, "w", zipfile.ZIP_DEFLATED, compresslevel=9) as archive:
         for name in sorted(filter(None, listed.split("\0"))):
             if (root / name).is_file():

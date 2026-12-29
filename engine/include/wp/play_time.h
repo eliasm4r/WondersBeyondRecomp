@@ -9,7 +9,7 @@ namespace wp::play_time {
 
 uint64_t read_file(const std::string& path);
 bool write_file(const std::string& path, uint64_t seconds);
-std::string stats_path(const std::string& settings_file);
+std::string stats_path(const std::string& neighbour);
 void start(const std::string& path);
 uint64_t seconds();
 void save();

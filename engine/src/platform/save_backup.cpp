@@ -17,7 +17,12 @@ namespace fs = std::filesystem;
 constexpr char kStampPattern[] = "0000-00-00_00-00-00";
 constexpr size_t kStampLength = sizeof(kStampPattern) - 1;
 constexpr size_t kMaximumSuffixDigits = 6;
+#ifdef __SWITCH__
+// The SD card takes almost as long for a small piece as for a large one.
+constexpr size_t kChunkSize = 1024 * 1024;
+#else
 constexpr size_t kChunkSize = 64 * 1024;
+#endif
 constexpr const char* kTitleType = "00010000";
 constexpr const char* kPartial = ".partial";
 
@@ -130,14 +135,53 @@ bool files_equal(const fs::path& first, const fs::path& second) {
     }
 }
 
+#ifdef __SWITCH__
+bool copy_file_contents(const fs::path& from, const fs::path& to) {
+    std::ifstream in(from, std::ios::binary);
+    std::ofstream out(to, std::ios::binary | std::ios::trunc);
+    std::vector<char> chunk(kChunkSize);
+    while (in && out) {
+        in.read(chunk.data(), static_cast<std::streamsize>(chunk.size()));
+        out.write(chunk.data(), in.gcount());
+    }
+    out.close();
+    return in.eof() && !in.bad() && !out.fail();
+}
+
+bool copy_contents(const fs::path& from, const fs::path& to) {
+    std::vector<Entry> found;
+    std::error_code error;
+    if (!entries(from, found)) {
+        return false;
+    }
+    fs::create_directories(to, error);
+    for (const Entry& entry : found) {
+        if (entry.directory) {
+            fs::create_directories(to / entry.relative, error);
+        } else if (!copy_file_contents(from / entry.relative, to / entry.relative)) {
+            return false;
+        }
+        if (error) {
+            return false;
+        }
+    }
+    return !error;
+}
+#endif
+
 bool copy_tree(const fs::path& from, const fs::path& to) {
     std::error_code error;
     fs::create_directories(to.parent_path(), error);
     if (error) {
         return false;
     }
+#ifdef __SWITCH__
+    // fs::copy also copies the permissions, which the SD card driver always refuses.
+    return copy_contents(from, to);
+#else
     fs::copy(from, to, fs::copy_options::recursive, error);
     return !error;
+#endif
 }
 
 void remove_partials(const fs::path& backups_root) {

@@ -415,6 +415,22 @@ ivec4 sample_fixed(uint map, ivec2 coords, uint coord) {
     return quantized(sample_map(map, vec2(coords) / (size * 128.0), dFdx(uv) * ratio, dFdy(uv) * ratio));
 }
 
+// Where the coordinates run on evenly from pixel to pixel, the graphics card finds the mipmap level itself, for four
+// pixels at once. Being handed the gradients instead makes it take the pixels one by one.
+ivec4 sample_plain(uint map, ivec2 coords) {
+    vec2 uv = vec2(coords) / (texdims[map].xy * 128.0);
+    switch (map) {
+    case 0u: return quantized(texture(t0, uv));
+    case 1u: return quantized(texture(t1, uv));
+    case 2u: return quantized(texture(t2, uv));
+    case 3u: return quantized(texture(t3, uv));
+    case 4u: return quantized(texture(t4, uv));
+    case 5u: return quantized(texture(t5, uv));
+    case 6u: return quantized(texture(t6, uv));
+    default: return quantized(texture(t7, uv));
+    }
+}
+
 void ind_fetch(uint j) {
     uint reference = INDIRECT.y >> (6u * j);
     uint map = reference & 7u;
@@ -480,11 +496,14 @@ void tev_stage(uint i) {
         offset = shift >= 0 ? (offset >> shift) : (offset << (-shift));
     }
     ivec2 wrapped = ivec2(wrap_bits(base.x, wrap_s), wrap_bits(base.y, wrap_t));
-    tevcoord = ((ind >> 20u) & 1u) != 0u ? tevcoord + wrapped + offset : wrapped + offset;
+    bool follows = ((ind >> 20u) & 1u) != 0u;
+    // Only in the shaders made for one material: there every condition is settled when the shader is built.
+    bool plain = kVariant && !follows && wrap_s == 0u && wrap_t == 0u && !(has_stage && matrix_index != 0u);
+    tevcoord = follows ? tevcoord + wrapped + offset : wrapped + offset;
     tevcoord = (tevcoord << 8) >> 8;
     ivec4 tex = ivec4(255);
     if ((order & 0x40u) != 0u) {
-        tex = texgens == 0u ? ivec4(0) : apply_swap(sample_fixed(order & 7u, tevcoord, coord), (ae >> 2u) & 3u);
+        tex = texgens == 0u ? ivec4(0) : apply_swap(plain ? sample_plain(order & 7u, tevcoord) : sample_fixed(order & 7u, tevcoord, coord), (ae >> 2u) & 3u);
     }
     ivec4 ras = ivec4(0);
     uint chan = (order >> 7u) & 7u;

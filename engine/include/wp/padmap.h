@@ -53,6 +53,8 @@ std::string setting_key(size_t action);
 const char* physical_name(int physical);
 int physical_from_name(const std::string& name);
 Binding default_binding(size_t action, bool sideways);
+// The default outside the Switch, which older Switch builds stored in the settings file.
+Binding shared_default_binding(size_t action, bool sideways);
 Binding parse_binding(const std::string& text, size_t action, bool sideways);
 std::string format_binding(const Binding& binding);
 std::string without(const std::string& text, int physical, size_t action, bool sideways);

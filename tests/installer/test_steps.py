@@ -50,6 +50,18 @@ class StepsTest(unittest.TestCase):
         with self.assertRaises(OSError):
             self.install.fetch(tool, self.root / "tool.part", lambda part: None, None)
 
+    def test_the_disc_decides_the_version_of_the_game(self):
+        for disc, version in (("S2LP01", "eur"), ("S2LE01", "usa")):
+            self.write("game/extracted/sys/boot.bin", disc)
+            self.install.identify_disc(None)
+            self.assertEqual(self.install.environment["WP_GAME_VERSION"], version)
+
+    def test_another_disc_is_refused_and_removed(self):
+        self.write("game/extracted/sys/boot.bin", "S2LJ01")
+        with self.assertRaises(steps.Failure):
+            self.install.identify_disc(None)
+        self.assertFalse((self.root / "game" / "extracted").exists())
+
     def test_an_update_leaves_unchanged_sources_alone(self):
         self.bundle({"same.h": "same", "changed.h": "new"})
         same = self.write("same.h", "same")

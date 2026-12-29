@@ -39,7 +39,12 @@ std::atomic<bool> g_blocked{false};
 std::atomic<bool> g_chat_blocked{false};
 std::atomic<bool> g_auto_confirm{false};
 std::atomic<uint32_t> g_auto_confirm_buttons{kButtonA};
+#ifdef __SWITCH__
+// There is no keyboard, so the prompts name controller buttons from the start.
+std::atomic<bool> g_gamepad_in_use{true};
+#else
 std::atomic<bool> g_gamepad_in_use{false};
+#endif
 constexpr float kPadAimMove = 0.03f;
 constexpr float kStickAim = 0.2f;
 constexpr int64_t kConfirmPeriod = 500;
@@ -164,6 +169,20 @@ void upgrade_bindings() {
             settings::store(key.c_str(), padmap::format_binding(padmap::default_binding(i, sideways)));
         }
     }
+#ifdef __SWITCH__
+    // Builds without controllers wrote the PC buttons to the settings file. Buttons someone changed stay.
+    if (settings::number("input.bindings_version", nullptr) < 3) {
+        for (size_t i = 0; i < padmap::kActionCount; i++) {
+            std::string key = padmap::setting_key(i);
+            std::string wanted = padmap::format_binding(padmap::default_binding(i, sideways));
+            std::string old = padmap::format_binding(padmap::shared_default_binding(i, sideways));
+            if (wanted != old && padmap::format_binding(padmap::parse_binding(settings::text(key.c_str(), nullptr), i, sideways)) == old) {
+                settings::store(key.c_str(), wanted);
+            }
+        }
+        settings::store("input.bindings_version", "3");
+    }
+#endif
 }
 
 const keymap::Bindings& bindings() {

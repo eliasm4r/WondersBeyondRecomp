@@ -15,6 +15,7 @@
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/nand.h"
+#include "wp/written.h"
 
 namespace wp::ios {
 
@@ -214,6 +215,7 @@ int32_t di_command(uint32_t command, uint32_t input, uint32_t output) {
         return kDiSuccess;
     case kDiRead:
         disc::read(static_cast<uint64_t>(rd32(input + 8)) << 2, rd32(input + 4), output);
+        written::mark(output, rd32(input + 4));
         return kDiSuccess;
     case kDiUnencryptedRead: {
         uint64_t end = (static_cast<uint64_t>(rd32(input + 8)) + rd32(input + 4) / 4) * 4;
@@ -398,6 +400,7 @@ int32_t send(uint32_t request, uint64_t& ticks) {
         }
         result = device != g_devices.end() ? nand::read(device->second.file, rd32(request + 12), rd32(request + 16))
                                            : nand::kInvalid;
+        written::mark(rd32(request + 12), rd32(request + 16));
         break;
     case kWrite:
         if (file) {

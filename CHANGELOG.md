@@ -10,6 +10,17 @@ Every change to WondersBeyondRecomp, newest first.
 
 <br>
 
+## v0.9.0-alpha · 2026-12-29
+
+### Added
+- **American version** (`S2LE01`) on Windows, Linux and macOS, by [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch). The setup takes the disc image of either version and recognizes it by itself. European and American players can meet online, and each version keeps its own saves.
+- **Nintendo Switch and Switch 2**, for consoles that run homebrew, by [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch). The **Nintendo Switch** tab of the Windows setup builds the program from your disc image and makes the folder to copy onto the SD card.
+
+### Improved
+- **Lighter on the processor** on Windows and Linux: the game's own code runs through the faster code translator [InoriAizawa](https://github.com/InoriAizawa/Wonders-Beyond-Switch) wrote for the Switch port. It needs about 40% less processor time: in the same place in the park, the game thread went from 51% to 28% busy on Linux.
+
+<br>
+
 ## v0.8.4-alpha · 2026-12-28
 
 ### Fixed

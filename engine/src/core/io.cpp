@@ -31,9 +31,20 @@ bool exi_register(uint32_t address) {
     return (address >> 12) == 0xCD006 && (address & 0xFC0) == 0x800;
 }
 
+// The registers that say where the graphics pipe leads and how far it has got.
+bool pipe_register(uint32_t address) {
+    return (address >> 12) == 0xCC000 || (address >> 12) == 0xCC003;
+}
+
+const bool g_note_plain = std::getenv("WP_LOG_MMIO") != nullptr;
+
+// The game does most of its matrix work in the locked cache, which only lies behind the device registers by address.
+bool in_locked_cache(uint32_t address) {
+    return address >= kLockedCacheBase;
+}
+
 void note_plain_access(uint32_t address, unsigned bytes, bool write) {
-    static const bool enabled = std::getenv("WP_LOG_MMIO") != nullptr;
-    if (!enabled || (address >> 24) < 0xCC || (address >> 24) > 0xCD) {
+    if (__builtin_expect(!g_note_plain, 1) || (address >> 24) < 0xCC || (address >> 24) > 0xCD) {
         return;
     }
     static std::mutex lock;
@@ -66,10 +77,18 @@ uint16_t read16(uint32_t address) {
     if (dsp_register(address)) {
         return dsp::read16(address);
     }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
+    }
     return read_memory<uint16_t>(address, [](uint16_t v) { return __builtin_bswap16(v); });
 }
 
 uint32_t read32(uint32_t address) {
+    if (__builtin_expect(in_locked_cache(address), 1)) {
+        uint32_t value;
+        std::memcpy(&value, host(address), sizeof value);
+        return __builtin_bswap32(value);
+    }
     if (dsp_register(address)) {
         return (static_cast<uint32_t>(dsp::read16(address)) << 16) | dsp::read16(address + 2);
     }
@@ -85,12 +104,15 @@ uint32_t read32(uint32_t address) {
     if (exi_register(address)) {
         return exi::read32(address);
     }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
+    }
     return read_memory<uint32_t>(address, [](uint32_t v) { return __builtin_bswap32(v); });
 }
 
 void write8(uint32_t address, uint8_t value) {
     if (address == kFifoAddress) {
-        gx::push(value, 1);
+        gx::push8(value);
         return;
     }
     note_plain_access(address, 1, true);
@@ -99,7 +121,7 @@ void write8(uint32_t address, uint8_t value) {
 
 void write16(uint32_t address, uint16_t value) {
     if (address == kFifoAddress) {
-        gx::push(value, 2);
+        gx::push16(value);
         return;
     }
     if (address == 0xCC00100A) {
@@ -110,12 +132,20 @@ void write16(uint32_t address, uint16_t value) {
         dsp::write16(address, value);
         return;
     }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
+    }
     write_memory<uint16_t>(address, value, [](uint16_t v) { return __builtin_bswap16(v); });
 }
 
 void write32(uint32_t address, uint32_t value) {
     if (address == kFifoAddress) {
-        gx::push(value, 4);
+        gx::push32(value);
+        return;
+    }
+    if (__builtin_expect(in_locked_cache(address), 1)) {
+        value = __builtin_bswap32(value);
+        std::memcpy(host(address), &value, sizeof value);
         return;
     }
     if (dsp_register(address)) {
@@ -139,6 +169,9 @@ void write32(uint32_t address, uint32_t value) {
         exi::write32(address, value);
         return;
     }
+    if (pipe_register(address)) {
+        gx::settle_pipe();
+    }
     if (address == 0xCC001008) {
         write_memory<uint16_t>(address, static_cast<uint16_t>(value >> 16), [](uint16_t v) { return __builtin_bswap16(v); });
         gx::write_pixel_engine_control(static_cast<uint16_t>(value));
@@ -149,7 +182,7 @@ void write32(uint32_t address, uint32_t value) {
 
 void write64(uint32_t address, uint64_t value) {
     if (address == kFifoAddress) {
-        gx::push(value, 8);
+        gx::push64(value);
         return;
     }
     write_memory<uint64_t>(address, value, [](uint64_t v) { return __builtin_bswap64(v); });

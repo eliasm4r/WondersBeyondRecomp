@@ -14,4 +14,7 @@ void dance_judge(Cpu& c, HleFunction original);
 bool skip_scene(Cpu& c, bool scene, bool over, bool title);
 void layout_draw(Cpu& c, HleFunction original);
 
+// True while the game draws no hearts, map or berries, as on its loading screens.
+bool hud_away();
+
 }
