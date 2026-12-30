@@ -533,7 +533,7 @@ constexpr uint32_t kFormatCi8 = 9;
 constexpr uint32_t kPaletteRgb5a3 = 2;
 constexpr int kMaxPictures = 12;
 
-enum class Spot { Bubble, Title, Key };
+enum class Spot { Bubble, Title, Key, Disc };
 
 struct PictureKind {
     Spot spot;
@@ -542,7 +542,8 @@ struct PictureKind {
     int colours;
 };
 
-constexpr PictureKind kPictureKinds[] = {{Spot::Bubble, 110, 71, 80}, {Spot::Title, 290, 34, 64}, {Spot::Key, 32, 32, 32}, {Spot::Key, 32, 32, 16}};
+constexpr PictureKind kPictureKinds[] = {{Spot::Bubble, 110, 71, 80}, {Spot::Title, 290, 34, 64}, {Spot::Key, 32, 32, 32}, {Spot::Key, 32, 32, 16},
+                                           {Spot::Disc, 54, 54, 32}};
 
 struct KeyPicture {
     uint32_t hash;
@@ -550,7 +551,9 @@ struct KeyPicture {
 };
 
 constexpr KeyPicture kKeyPictures[] = {{0x655c46a8, kB},   {0xd6243997, kOne},  {0xcefa5504, kTwo},
-                                       {0x6986a145, kPlus}, {0x8f1f1dab, kMinus}, {0x3cf3172d, kMove}};
+                                       {0x6986a145, kPlus}, {0x8f1f1dab, kMinus}, {0x3cf3172d, kMove}, {0x031476e2, kA}};
+
+constexpr float kDiscRing = 22.0f;
 
 struct Picture {
     const PictureKind* kind = nullptr;
@@ -604,7 +607,7 @@ uint8_t nearest(const Picture& picture, int r, int g, int b, int a) {
 bool find_spot(Picture& picture) {
     int width = picture.kind->width;
     int height = picture.kind->height;
-    if (picture.kind->spot == Spot::Key) {
+    if (picture.kind->spot == Spot::Key || picture.kind->spot == Spot::Disc) {
         int darkest = 255;
         for (const std::array<int, 4>& c : picture.colours) {
             int high = std::max({c[0], c[1], c[2]});
@@ -615,7 +618,7 @@ bool find_spot(Picture& picture) {
         }
         picture.cx = width / 2.0f;
         picture.cy = height / 2.0f;
-        picture.ring = width / 2.0f - 1.0f;
+        picture.ring = picture.kind->spot == Spot::Disc ? kDiscRing : width / 2.0f - 1.0f;
         return darkest < 160;
     }
     if (picture.kind->spot == Spot::Title) {
@@ -692,7 +695,7 @@ void draw_picture(const Picture& picture, const Prompt& prompt) {
     if (prompt.look == Look::Original) {
         return;
     }
-    if (picture.kind->spot == Spot::Key) {
+    if (picture.kind->spot == Spot::Key || picture.kind->spot == Spot::Disc) {
         int size = static_cast<int>(picture.ring * 0.75f) * 2;
         Coverage icon(size);
         draw_prompt(icon, prompt);
@@ -702,6 +705,9 @@ void draw_picture(const Picture& picture, const Prompt& prompt) {
             for (int x = 0; x < picture.kind->width; x++) {
                 float distance = std::hypot(x + 0.5f - picture.cx, y + 0.5f - picture.cy);
                 uint8_t index;
+                if (picture.kind->spot == Spot::Disc && distance > picture.ring - 1.0f) {
+                    continue;
+                }
                 if (distance > picture.ring + 0.5f) {
                     index = nearest(picture, 0, 0, 0, 0);
                 } else if (distance > picture.ring - 1.0f) {
@@ -822,7 +828,7 @@ void texture_bind(Cpu& c, HleFunction original) {
         return;
     }
     int button = kTwo;
-    if (kind->spot == Spot::Key) {
+    if (kind->spot == Spot::Key || kind->spot == Spot::Disc) {
         uint32_t hash = 0x811c9dc5;
         for (uint32_t i = 0; i < static_cast<uint32_t>(kind->width * kind->height); i++) {
             hash = (hash ^ rd8(rd32(header + 8) + i)) * 0x01000193;

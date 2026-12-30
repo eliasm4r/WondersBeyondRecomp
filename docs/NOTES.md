@@ -1247,6 +1247,8 @@ the pause menu and the crash in the texture-object init `f_80070fc0`.
   languages, so they are told apart by an FNV-1a hash of their 1024 index bytes; the `Waku` frames and `HomeBan` are
   left alone. Each is redrawn whole: a white disc with a one pixel rim in the palette's darkest colour, the icon
   inside at 1.5 times the radius. Checked on the attraction's Pokémon choice (`WP_ATTRACTION=1,5`).
+- The A over the partner's portrait above the health gauge is `HpGaugeParts10.tpl` (`MnFdHpGauge` in `MenuField.dac`, 54x54 CI8, 32
+  colours, the same in all languages): only the inside of its disc (radius 21) is redrawn, its rim and shadow stay.
 - Not redrawn: `FukidashiMini`, whose spot is not mapped.
 - Tests: `SED_SETTINGS` in `run.sh` changes the settings for one run; `two=F,Enter` showed F on the title.
 
