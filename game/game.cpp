@@ -678,9 +678,12 @@ void without_interrupts(Cpu& c, HleFunction original) {
 }
 
 constexpr double kWorldFar = 2000.0;
+constexpr double kShadedFar = 500.0;
 constexpr double kPictureWidth = 640.0;
 constexpr double kPictureHeight = 456.0;
 constexpr double kWidestFieldOfView = 180.0;
+constexpr double kWidestShadowView = 90.0;
+constexpr float kShadowStepBack = 500.0f;
 constexpr double kDegreesPerHalfRadian = 360.0 / 3.14159265358979323846;
 
 void culling_frustum(Cpu& c, HleFunction original) {
@@ -691,7 +694,21 @@ void culling_frustum(Cpu& c, HleFunction original) {
         c.f[1] = std::atan(std::tan(c.f[1] / kDegreesPerHalfRadian) * tall) * kDegreesPerHalfRadian;
         c.f[2] *= wide / tall;
     }
+    static const settings::LiveFlag effects("video.effects", "WP_EFFECTS");
+    if (!effects() || c.f[4] < kShadedFar || c.f[1] <= 0.0 || c.f[1] >= kWidestShadowView) {
+        original(c);
+        return;
+    }
+    // Things beside and behind the camera still throw their shadow into the picture: cull from further back.
+    uint32_t matrix = c.r[4];
+    for (uint32_t i = 0; i < 12; i++) {
+        gx::render::g_world_view[i] = rdf32(matrix + 4 * i);
+    }
+    float kept = rdf32(matrix + 44);
+    wrf32(matrix + 44, kept - kShadowStepBack);
+    c.f[1] = std::min(c.f[1] * 1.5, kWidestShadowView);
     original(c);
+    wrf32(matrix + 44, kept);
 }
 
 constexpr uint32_t kWriterState = 0x0C;

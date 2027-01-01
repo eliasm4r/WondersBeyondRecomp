@@ -38,6 +38,9 @@
 #include "wp/custom_textures.h"
 #include "wp/game.h"
 #include "wp/gx_state.h"
+#include "gx_effects_shader.h"
+#include "wp/attraction.h"
+#include "wp/disc.h"
 #include "wp/memory.h"
 #include "wp/frame_pacing.h"
 #include "wp/options.h"
@@ -845,6 +848,11 @@ struct BatchState {
     uint32_t bottom_right = 0;
     uint32_t scissor_offset = 0;
     int canvas_kind = kInPicture;
+    bool water = false;
+    bool casts = false;
+    bool solid = false;
+    bool decal = false;
+    bool sky = false;
 };
 
 struct PendingBatch : BatchState {
@@ -911,8 +919,23 @@ struct RecordedRun {
     uint32_t match = ~0u;
 };
 
+struct EffectsCamera {
+    float lens[4] = {};
+    float screen[4] = {};
+    float range[4] = {};
+    float size[4] = {};
+    float sun[4] = {};
+    float switches[4] = {};
+    float world_from_eye[4][4] = {};
+    float sun_from_world[2][4][4] = {};
+    float eye_place[4] = {};
+    float ground[4] = {};
+    float relief[4] = {};
+};
+
 struct RecordedCommand {
-    enum Kind { kBatch, kCopy, kClear, kRuns } kind = kBatch;
+    enum Kind { kBatch, kCopy, kClear, kRuns, kEffects } kind = kBatch;
+    EffectsCamera effects;
     BatchState batch;
     size_t begin = 0;
     size_t end = 0;
@@ -2347,13 +2370,40 @@ ID3D11Buffer* constant_buffer(const void* data, size_t size) {
     return found->second.buffer;
 }
 
+enum ExtraPass { kNoExtra, kExtraWater, kExtraSunNear, kExtraSunFar, kExtraGround, kExtraRelief, kExtraPasses };
+extern int g_extra_pass;
+extern bool g_effects_world;
+extern ID3D11VertexShader* g_sun_run_shader;
+bool extra_wanted(const BatchState& batch, int pass);
+void extra_state(bool moved);
+void keep_behind_water(const BatchState& batch);
+bool effects_wanted();
+
+void set_batch_state(const BatchState& pending, bool moved);
+
+template <typename Draw>
+void extra_passes(const BatchState& batch, bool moved, Draw draw) {
+    for (int pass = kNoExtra + 1; pass < kExtraPasses; pass++) {
+        if (extra_wanted(batch, pass)) {
+            g_extra_pass = pass;
+            set_batch_state(batch, moved);
+            draw();
+            g_extra_pass = kNoExtra;
+        }
+    }
+}
+
+void finish_world();
+void effects_frame_start();
+
 void set_batch_state(const BatchState& pending, bool moved) {
     auto clock = std::chrono::steady_clock::now();
     ID3D11DeviceContext* context = g_device.context;
+    keep_behind_water(pending);
     context->OMSetRenderTargets(1, &g_device.target_view, g_device.depth_view);
     context->PSSetShaderResources(0, kTextureMaps, pending.views);
     context->PSSetSamplers(0, kTextureMaps, pending.samplers);
-    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(scaled(canvas_width())), static_cast<float>(scaled(canvas_height())), 0.0f, 1.0f};
+    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(scaled(canvas_width())), static_cast<float>(scaled(canvas_height())), 0.0f, pending.sky ? 0.0f : 1.0f};
     context->RSSetViewports(1, &viewport);
     D3D11_RECT scissor;
     scissor.left = static_cast<LONG>(((pending.top_left >> 12) & 0x7FF) - scissor_offset_x(pending.scissor_offset));
@@ -2404,6 +2454,9 @@ void set_batch_state(const BatchState& pending, bool moved) {
     context->VSSetShader(moved ? g_device.moved_shader : g_device.vertex_shader, nullptr, 0);
     ID3D11PixelShader* variant = variant_for(pending.constants, pending.early_depth);
     context->PSSetShader(variant ? variant : (pending.early_depth ? g_device.early_pixel_shader : g_device.pixel_shader), nullptr, 0);
+    if (g_extra_pass != kNoExtra) {
+        extra_state(moved);
+    }
     g_state_seconds += lap(clock);
     ID3D11Buffer* constants = constant_buffer(&pending.constants, sizeof pending.constants);
     context->PSSetConstantBuffers(0, 1, &constants);
@@ -2478,7 +2531,7 @@ void draw_trimmed(const ScreenVertex* vertices, size_t total) {
 
 uint32_t draw_batch(const BatchState& pending, const ScreenVertex* vertices, size_t total) {
     set_batch_state(pending, false);
-    if (!g_recording && g_trimming) {
+    if (!g_recording && g_trimming && !effects_wanted()) {
         draw_trimmed(vertices, total);
         return ~0u;
     }
@@ -2563,7 +2616,8 @@ bool upload_run(ID3D11Buffer* buffer, uint32_t& cursor, uint32_t capacity, const
 
 void issue_runs(const RunDraw* draws, size_t count, uint32_t vertex_start, uint32_t index_start, uint32_t row_start) {
     ID3D11DeviceContext* context = g_device.context;
-    context->VSSetShader(g_device.run_shader, nullptr, 0);
+    bool sunlit = g_extra_pass >= kExtraSunNear;
+    context->VSSetShader(sunlit ? g_sun_run_shader : g_device.run_shader, nullptr, 0);
     context->VSSetShaderResources(0, 1, &g_device.run_rows_view);
     const RunDraw* group = nullptr;
     ID3D11Buffer* index_buffer = nullptr;
@@ -2583,7 +2637,7 @@ void issue_runs(const RunDraw* draws, size_t count, uint32_t vertex_start, uint3
                 context->IASetIndexBuffer(wanted, DXGI_FORMAT_R16_UINT, 0);
             }
         }
-        if (draw.cull != cull) {
+        if (draw.cull != cull && !sunlit) {
             cull = draw.cull;
             context->RSSetState(cull == 0 ? g_device.rasterizer : g_device.run_culling[cull - 1]);
         }
@@ -2638,6 +2692,7 @@ void draw_runs(const BatchState& pending) {
     index_start /= static_cast<uint32_t>(sizeof(uint16_t));
     if (ok) {
         issue_runs(g_run_draws.data(), g_run_draws.size(), vertex_start, index_start, row_start / static_cast<uint32_t>(sizeof(float[4])));
+        extra_passes(pending, false, [&] { issue_runs(g_run_draws.data(), g_run_draws.size(), vertex_start, index_start, row_start / static_cast<uint32_t>(sizeof(float[4]))); });
     }
     if (g_recording) {
         bool wrapped = (g_run_vertex_used != 0 && g_run_vertex_cursor - g_run_vertex_used < vertex_before) ||
@@ -2676,6 +2731,9 @@ void flush_pending() {
     g_batches++;
     g_batch_vertices += static_cast<uint32_t>(end - pending.begin);
     uint32_t start = draw_batch(pending, g_triangles.data() + pending.begin, end - pending.begin);
+    if (start != ~0u) {
+        extra_passes(pending, false, [&] { g_device.context->Draw(static_cast<UINT>(end - pending.begin), start); });
+    }
     if (g_recording) {
         if (start != g_frame_vertices) {
             g_record_broken = true;
@@ -2781,8 +2839,16 @@ void select_batch() {
                      (static_cast<uint32_t>(!alpha_test.can_pass) << 18);
     uint32_t depth = bp[0x40] & 0x1F;
     bool early_depth = (depth & 1) != 0 && (bp[0x43] & (1u << 6)) != 0 && alpha_test.can_pass && alpha_test.can_fail;
+    bool water = g_effects_world && (constants.indirect[0] & 7) != 0;
+    // The painted sky of the dream world is the only thing there without fog nor light: pushed to the far end, the effects paint over it.
+    uint32_t zone = disc::current_field();
+    bool sky = g_effects_world && (zone / 100 == 6 || zone / 1000 == 6) && ((bp[0xF1] >> 21) & 7) == 0 && xf_registers()[0x100E] == 0x701 && depth == 0x17;
+    bool casts = g_effects_world && !water && !sky && (depth & 1) != 0 && (depth & 16) != 0 && (blend & 1) == 0;
+    bool solid = casts && !alpha_test.can_fail;
+    // Rails and path edges are laid on the ground with ordinary transparency.
+    bool decal = g_effects_world && !water && (depth & 1) != 0 && (blend & 1) != 0 && ((blend >> 5) & 0x3F) == (5 | 4 << 3);
     bool same = !batch_empty() && pending.blend == blend && pending.depth == depth && pending.early_depth == early_depth && pending.top_left == bp[0x20] &&
-                pending.bottom_right == bp[0x21] && pending.scissor_offset == bp[kBpScissorOffset] && pending.canvas_kind == g_canvas_kind && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
+                pending.bottom_right == bp[0x21] && pending.scissor_offset == bp[kBpScissorOffset] && pending.canvas_kind == g_canvas_kind && pending.water == water && pending.casts == casts && pending.sky == sky && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
                 std::memcmp(pending.views, views, sizeof views) == 0 && std::memcmp(pending.samplers, samplers, sizeof samplers) == 0;
     if (same) {
         for (ID3D11ShaderResourceView*& view : views) {
@@ -2803,6 +2869,11 @@ void select_batch() {
         pending.bottom_right = bp[0x21];
         pending.scissor_offset = bp[kBpScissorOffset];
         pending.canvas_kind = g_canvas_kind;
+        pending.water = water;
+        pending.casts = casts;
+        pending.solid = solid;
+        pending.decal = decal;
+        pending.sky = sky;
     }
     batched_serial = register_serial();
     batched_epoch = g_texture_epoch;
@@ -3325,6 +3396,7 @@ void copy_to_texture(uint32_t address, uint32_t stride, int x, int y, int width,
     if (!initialize()) {
         return;
     }
+    finish_world();
     if (format > 12) {
         if (!g_logged_copy_format) {
             g_logged_copy_format = true;
@@ -3486,6 +3558,12 @@ bool send_replayed();
 
 #include "gx_between.inc"
 
+namespace {
+void run_effects(const EffectsCamera& camera);
+extern bool g_effects_done;
+void effects_replay_start();
+}
+
 struct EfbSnapshot {
     ID3D11Texture2D* color = nullptr;
     ID3D11Texture2D* depth = nullptr;
@@ -3561,6 +3639,7 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     context->UpdateSubresource(g_device.motion, 0, nullptr, motion, 0, 0);
     context->VSSetConstantBuffers(1, 1, &g_device.motion);
     load_efb(g_efb_before);
+    effects_replay_start();
     static std::vector<std::pair<const RecordedTarget*, ReplayTarget*>> twins;
     twins.clear();
     for (const RecordedTarget& target : g_record.targets) {
@@ -3610,10 +3689,12 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
                 if (!replay_runs(command, t)) {
                     return false;
                 }
+                extra_passes(*state, false, [&] { replay_runs(command, t); });
                 break;
             }
             set_batch_state(*state, true);
             context->Draw(static_cast<UINT>(command.end - command.begin), static_cast<UINT>(command.begin));
+            extra_passes(*state, true, [&] { context->Draw(static_cast<UINT>(command.end - command.begin), static_cast<UINT>(command.begin)); });
             break;
         }
         case RecordedCommand::kCopy: {
@@ -3624,6 +3705,11 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
         }
         case RecordedCommand::kClear:
             run_clear(command.clear);
+            break;
+        case RecordedCommand::kEffects:
+            run_effects(command.effects);
+            context->VSSetConstantBuffers(1, 1, &g_device.motion);
+            g_effects_done = true;
             break;
         }
     }
@@ -3765,11 +3851,13 @@ void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const 
     double period = std::chrono::duration<double>(now - previous).count();
     previous = now;
     recover_device();
+    finish_world();
     if (period > 0.004 && period < 0.1) {
         g_period = g_period * 0.9 + std::min(period, 0.05) * 0.1;
     }
     finish_frame();
     bool copied = copy_frame(x, y, width, height, depth, filter);
+    effects_frame_start();
     g_interpolated_ready = 0;
     g_frame_end = {true, copied, x, y, width, height, depth, filter, false, {}};
 }
@@ -3928,6 +4016,12 @@ bool create_present_pipeline() {
     raster.DepthClipEnable = FALSE;
     return SUCCEEDED(g_device.device->CreateSamplerState(&sampler, &g_device.present_sampler)) &&
            SUCCEEDED(g_device.device->CreateRasterizerState(&raster, &g_device.present_rasterizer));
+}
+
+namespace {
+
+#include "gx_effects.inc"
+
 }
 
 bool ensure_swapchain(HWND window, UINT width, UINT height) {
@@ -4526,6 +4620,7 @@ void release_device() {
     }
     g_cached_constants.clear();
     release_target();
+    release_effects();
     release_each(d.trimmed_layouts);
     for (auto& normal : d.run_layouts) {
         release_each(normal[0]);
@@ -4609,6 +4704,7 @@ Canvas shared_canvas() {
 }
 
 void set_canvas_kind(int kind) {
+    note_projection();
     g_canvas_kind = kind;
     g_world_drawn |= kind == kWorld;
     g_kinds_since_clear |= 1u << kind;

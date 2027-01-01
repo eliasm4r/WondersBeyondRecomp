@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -25,6 +26,9 @@ uint64_t register_serial();
 }
 
 namespace wp::gx::render {
+
+// World to eye, three rows of four, as the game last culled the world with it.
+inline std::array<float, 12> g_world_view{};
 
 struct CopyFilter {
     uint32_t coefficients[3] = {0, 64, 0};

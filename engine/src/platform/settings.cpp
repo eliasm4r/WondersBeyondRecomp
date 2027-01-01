@@ -47,6 +47,7 @@ const Option kBaseOptions[] = {
     {"video.vsync", "0"},
     {"video.show_fps", "1"},
     {"video.smooth", "1"},
+    {"video.effects", "0"},
     {"video.anisotropy", "1"},
     {"video.brightness", "100"},
     {"video.contrast", "100"},
