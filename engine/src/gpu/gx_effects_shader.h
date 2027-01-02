@@ -1950,6 +1950,17 @@ static const float wing = 2;
 static const float flake = 3;
 static const float feather = 4;
 
+// The caves of the open zones have no ceiling, the game paints them dark: there the ground is dark all around.
+bool in_a_cave(float3 world) {
+    static const float2 around[5] = {float2(0, 0), float2(7, 0), float2(-7, 0), float2(0, 7), float2(0, -7)};
+    float brightest = 0;
+    for (int i = 0; i < 5; i++) {
+        float2 uv = (world.xz + around[i] - ground.xy) / ground.z;
+        brightest = max(brightest, dot(ground_source.SampleLevel(linear_clamp, float2(uv.x * 0.5 + 0.5, 0.5 - uv.y * 0.5), 0).rgb, float3(0.30, 0.59, 0.11)));
+    }
+    return brightest < 0.40;
+}
+
 // One crowd, by number: 0 to 2599 drift in the air, then 600 leaves, 70 butterflies and 30 birds.
 Mote mote_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
     Mote mote;
@@ -1996,7 +2007,7 @@ Mote mote_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
         }
         float4 at = to_screen(world);
         bool own = life == 2 || life == 4 && id % 3 == 0;
-        if ((lit < 0.3 && !own) || at.w < 5) {
+        if ((lit < 0.3 && !own) || at.w < 5 || (life == 2 && in_a_cave(world))) {
             return mote;
         }
         float3 way = normalize(world - eye_place.xyz);
@@ -2043,7 +2054,7 @@ Mote mote_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
             color = seed.x < 0.5 ? float3(0.95, 0.50, 0.62) : float3(0.98, 0.86, 0.88);
         }
         mote.kind = leaf;
-        if (to_screen(world).w < 8) {
+        if (to_screen(world).w < 8 || in_a_cave(world)) {
             return mote;
         }
         world += right * mote.place.x + up * mote.place.y;
@@ -2092,7 +2103,7 @@ Mote mote_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
         world = middle + (tip == 0 ? 0 : tip == 1 ? spread + ahead * wide * (bird ? -0.15 : 0.55) : spread * (bird ? 0.1 : 0.75) - ahead * wide * (bird ? 0.55 : 0.65));
         mote.place = float2(tip == 0 ? 0 : 1, tip == 1 ? 1 : -1);
         mote.kind = bird ? feather : wing;
-        if (distance(middle, eye_place.xyz) < 22 || to_screen(middle).w < 12) {
+        if (distance(middle, eye_place.xyz) < 22 || to_screen(middle).w < 12 || (!bird && in_a_cave(middle))) {
             return mote;
         }
     }

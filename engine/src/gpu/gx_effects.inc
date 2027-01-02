@@ -650,9 +650,10 @@ void float_motes(bool shown) {
     context->PSSetShader(g_effects_shader[shown ? kMoteShownPass : kMotePass], nullptr, 0);
     context->PSSetShaderResources(19, 1, &g_effects_exposure.view);
     ID3D11ShaderResourceView* sources[2] = {g_device.depth_resource, g_sun_map_view};
+    ID3D11ShaderResourceView* ground[2] = {g_ground.view, g_ground_view};
     context->PSSetShaderResources(1, 1, &sources[0]);
     context->VSSetShaderResources(7, 1, &sources[1]);
-    context->VSSetShaderResources(13, 1, &g_ground_view);
+    context->VSSetShaderResources(12, 2, ground);
     context->VSSetConstantBuffers(0, 1, &g_effects_constants);
     ID3D11SamplerState* present = g_device.present_sampler;
     context->VSSetSamplers(0, 1, &present);
@@ -661,10 +662,11 @@ void float_motes(bool shown) {
     context->RSSetViewports(1, &viewport);
     context->DrawInstanced(6, kMotes, 0, 0);
     ID3D11ShaderResourceView* nothing = nullptr;
+    ID3D11ShaderResourceView* none[2] = {};
     context->PSSetShaderResources(1, 1, &nothing);
     context->PSSetShaderResources(19, 1, &nothing);
     context->VSSetShaderResources(7, 1, &nothing);
-    context->VSSetShaderResources(13, 1, &nothing);
+    context->VSSetShaderResources(12, 2, none);
     context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     context->VSSetShader(g_device.present_vertex, nullptr, 0);
 }
