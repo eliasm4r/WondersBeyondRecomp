@@ -30,6 +30,9 @@ constexpr uint32_t kOwnerSlot = 0x20;
 constexpr uint32_t kDamageSlot = 0x6c;
 constexpr uint32_t kPostureSlot = 0x40;
 constexpr uint32_t kPositionSlot = 0x54;
+constexpr uint32_t kWarpSlot = 0x5c;
+constexpr uint32_t kCollisionSlot = 0x4c;
+constexpr uint32_t kCollisionWarpSlot = 0x88;
 constexpr uint32_t kRotationSlot = 0x60;
 constexpr uint32_t kObjectNumber = 0x4;
 constexpr uint32_t kObjectKind = 0x8;
@@ -455,6 +458,16 @@ Seat own_seat() {
     return seat;
 }
 
+// The collisions are told first: otherwise the hero slides there and stops at the first wall.
+void warp(Call& guest, uint32_t hero, const std::array<float, 3>& place) {
+    uint32_t spot = guest.frame() + 0x10;
+    for (uint32_t i = 0; i < 3; i++) {
+        wrf32(spot + 4 * i, place[i]);
+    }
+    guest.method(guest.method(hero, kCollisionSlot), kCollisionWarpSlot, spot);
+    guest.method(guest.method(hero, kPostureSlot), kWarpSlot, spot);
+}
+
 void place_frame(Cpu& c, bool park) {
     static bool placed = false;
     static float share = 0.0f;
@@ -476,8 +489,8 @@ void place_frame(Cpu& c, bool park) {
     uint32_t position = guest.method(posture, kPositionSlot);
     uint32_t rotation = guest.method(posture, kRotationSlot);
     std::array<float, 3> now = {rdf32(position), rdf32(position + 4), rdf32(position + 8)};
-    // The scene moved this hero: it stays there until the first player's own scene has done the same.
-    bool moved = placed ? std::hypot(now[0] - last[0], now[2] - last[2]) > kPlaceJump : !starting;
+    // Each game moves its own hero in a scene: it stays there until the first player has come too.
+    bool moved = !placed || std::hypot(now[0] - last[0], now[2] - last[2]) > kPlaceJump;
     if (moved && std::hypot(now[0] - seat.place[0], now[2] - seat.place[2]) > kPlaceJump) {
         placed = false;
         return;
@@ -500,14 +513,29 @@ void place_frame(Cpu& c, bool park) {
     if (std::fabs(now[1] - seat.place[1]) > kPlaceHeight) {
         spot[1] = seat.place[1];
     }
-    for (uint32_t i = 0; i < 3; i++) {
-        wrf32(position + 4 * i, spot[i]);
+    if (std::hypot(spot[0] - now[0], spot[1] - now[1], spot[2] - now[2]) > kPlaceJump) {
+        warp(guest, hero, spot);
+    } else {
+        for (uint32_t i = 0; i < 3; i++) {
+            wrf32(position + 4 * i, spot[i]);
+        }
     }
     wrf32(rotation + 4, seat.heading);
     last = spot;
     show_player_at(spot);
 }
 
+}
+
+void join_step_at(Cpu& c, const std::array<float, 3>& place) {
+    std::array<float, 3> now = hero_position();
+    uint32_t hero = controlled_accessor();
+    if (hero == 0 || place == std::array<float, 3>{} || std::hypot(now[0] - place[0], now[1] - place[1], now[2] - place[2]) <= kPlaceJump) {
+        return;
+    }
+    Call guest(c);
+    warp(guest, hero, place);
+    show_player_at(place);
 }
 
 uint32_t coop_place(uint32_t id) {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 #include <string>
 
@@ -19,5 +20,6 @@ bool pokemon_motion(uint32_t accessor, const std::string& name, uint32_t flags);
 void coop_world_frame(Cpu& c, bool park);
 uint32_t coop_place(uint32_t id);
 bool hits_waiting();
+void join_step_at(Cpu& c, const std::array<float, 3>& place);
 
 }

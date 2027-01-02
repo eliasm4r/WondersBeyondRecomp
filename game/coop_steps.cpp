@@ -128,6 +128,7 @@ void share(uint32_t list, uint32_t index, uint32_t target, uint32_t hash) {
     event.a = list;
     event.b = index;
     event.c = target;
+    event.offset = hero_position();
     record(event);
     note_started(hash);
 }
@@ -195,6 +196,7 @@ bool start_pending(Cpu& c, uint32_t manager, const presence::Event& event) {
     if (started) {
         g_on_arrival = false;
         note_started(event.id);
+        join_step_at(c, event.offset);
         log::write("online", "step %s starts with the other players", name.c_str());
     }
     return started;
