@@ -523,6 +523,9 @@ void extra_state(bool moved) {
         context->OMSetRenderTargets(1, ground ? &g_ground.target : &g_relief.target, ground ? g_ground_target : g_relief_target);
     } else {
         context->OMSetRenderTargets(0, nullptr, g_sun_map_target[map]);
+        if (g_solid_caster) {
+            context->PSSetShader(nullptr, nullptr, 0);
+        }
     }
     context->OMSetDepthStencilState(g_extra_decal ? g_decal_depth : g_sun_depth, 0);
     context->RSSetState(g_extra_decal ? g_decal_rasterizer : g_sun_rasterizer);
@@ -704,6 +707,7 @@ void run_effects(const EffectsCamera& camera, bool between) {
     if (!prepare_effects() || !create_present_pipeline()) {
         return;
     }
+    draw_waiting();
     effects_state(camera);
     ID3D11DeviceContext* context = g_device.context;
     bool high = effects_level() == kHighGraphics;

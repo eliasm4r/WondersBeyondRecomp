@@ -2410,9 +2410,85 @@ bool effects_wanted();
 
 void set_batch_state(const BatchState& pending, bool moved);
 
+/// A draw that the maps seen from the sun and from above still have to take.
+struct WaitingDraw {
+    std::shared_ptr<BatchState> batch;
+    int pass = kNoExtra;
+    bool decal = false;
+    size_t first_run = 0;
+    size_t runs = 0;
+    uint32_t vertex_start = 0;
+    uint32_t index_start = 0;
+    uint32_t row_start = 0;
+    uint32_t vertices = 0;
+};
+
+std::vector<WaitingDraw> g_waiting_draws;
+std::vector<RunDraw> g_waiting_runs;
+
+extern bool g_extra_decal;
+bool g_solid_caster = false;
+
+std::shared_ptr<BatchState> held_state(const BatchState& batch) {
+    for (ID3D11ShaderResourceView* view : batch.views) {
+        if (view) {
+            view->AddRef();
+        }
+    }
+    return std::shared_ptr<BatchState>(new BatchState(batch), [](BatchState* held) {
+        for (ID3D11ShaderResourceView* view : held->views) {
+            release(view);
+        }
+        delete held;
+    });
+}
+
+/// Each map takes all its draws in one go, at the end of the world: going from one picture to another at each object costs the graphics card far more than the drawing.
+void hold_draws(const BatchState& batch, WaitingDraw waiting, const std::vector<RunDraw>& runs) {
+    for (int pass = kExtraSunNear; pass < kExtraPasses; pass++) {
+        if (!extra_wanted(batch, pass)) {
+            continue;
+        }
+        if (!waiting.batch) {
+            waiting.batch = held_state(batch);
+            waiting.first_run = g_waiting_runs.size();
+            waiting.runs = runs.size();
+            g_waiting_runs.insert(g_waiting_runs.end(), runs.begin(), runs.end());
+        }
+        waiting.pass = pass;
+        waiting.decal = g_extra_decal;
+        g_waiting_draws.push_back(waiting);
+    }
+}
+
+void issue_runs(const RunDraw* draws, size_t count, uint32_t vertex_start, uint32_t index_start, uint32_t row_start);
+
+/// Also called when the memory of their vertices is about to be used again.
+void draw_waiting() {
+    if (g_waiting_draws.empty()) {
+        return;
+    }
+    std::stable_sort(g_waiting_draws.begin(), g_waiting_draws.end(), [](const WaitingDraw& a, const WaitingDraw& b) { return a.pass < b.pass; });
+    for (const WaitingDraw& waiting : g_waiting_draws) {
+        g_extra_pass = waiting.pass;
+        g_extra_decal = waiting.decal;
+        g_solid_caster = waiting.batch->solid;
+        set_batch_state(*waiting.batch, false);
+        if (waiting.runs != 0) {
+            issue_runs(&g_waiting_runs[waiting.first_run], waiting.runs, waiting.vertex_start, waiting.index_start, waiting.row_start);
+        } else {
+            g_device.context->Draw(waiting.vertices, waiting.vertex_start);
+        }
+    }
+    g_extra_pass = kNoExtra;
+    g_solid_caster = false;
+    g_waiting_draws.clear();
+    g_waiting_runs.clear();
+}
+
 template <typename Draw>
-void extra_passes(const BatchState& batch, bool moved, Draw draw) {
-    for (int pass = kNoExtra + 1; pass < kExtraPasses; pass++) {
+void extra_passes(const BatchState& batch, bool moved, Draw draw, int end = kExtraPasses) {
+    for (int pass = kNoExtra + 1; pass < end; pass++) {
         if (extra_wanted(batch, pass)) {
             g_extra_pass = pass;
             set_batch_state(batch, moved);
@@ -2430,7 +2506,9 @@ void set_batch_state(const BatchState& pending, bool moved) {
     auto clock = std::chrono::steady_clock::now();
     ID3D11DeviceContext* context = g_device.context;
     keep_behind_water(pending);
-    context->OMSetRenderTargets(1, &g_device.target_view, g_device.depth_view);
+    if (g_extra_pass < kExtraSunNear) {
+        context->OMSetRenderTargets(1, &g_device.target_view, g_device.depth_view);
+    }
     context->PSSetShaderResources(0, kTextureMaps, pending.views);
     context->PSSetSamplers(0, kTextureMaps, pending.samplers);
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(scaled(canvas_width())), static_cast<float>(scaled(canvas_height())), 0.0f, pending.sky ? 0.0f : 1.0f};
@@ -2576,6 +2654,10 @@ uint32_t draw_batch(const BatchState& pending, const ScreenVertex* vertices, siz
         uint32_t batch = static_cast<uint32_t>(std::min<size_t>(total - offset, kVertexCapacity));
         D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
         if (g_vertex_cursor + batch > kVertexCapacity) {
+            if (!g_waiting_draws.empty()) {
+                draw_waiting();
+                set_batch_state(pending, false);
+            }
             mode = D3D11_MAP_WRITE_DISCARD;
             g_vertex_cursor = 0;
             g_trimmed_cursor = kVertexBytes;
@@ -2632,6 +2714,7 @@ bool upload_run(ID3D11Buffer* buffer, uint32_t& cursor, uint32_t capacity, const
     }
     D3D11_MAP mode = D3D11_MAP_WRITE_NO_OVERWRITE;
     if (cursor + size > capacity) {
+        draw_waiting();
         mode = D3D11_MAP_WRITE_DISCARD;
         cursor = 0;
     }
@@ -2711,7 +2794,6 @@ void record_runs(const BatchState& pending, uint32_t vertex_start, uint32_t inde
 }
 
 void draw_runs(const BatchState& pending) {
-    set_batch_state(pending, false);
     auto clock = std::chrono::steady_clock::now();
     uint32_t vertex_start = 0;
     uint32_t index_start = 0;
@@ -2723,9 +2805,12 @@ void draw_runs(const BatchState& pending) {
               upload_run(g_device.run_indices, g_run_index_cursor, kRunIndexBytes, g_run_index_words.data(), g_run_index_used * sizeof(uint16_t), index_start);
     g_copy_seconds += lap(clock);
     index_start /= static_cast<uint32_t>(sizeof(uint16_t));
+    row_start /= static_cast<uint32_t>(sizeof(float[4]));
     if (ok) {
-        issue_runs(g_run_draws.data(), g_run_draws.size(), vertex_start, index_start, row_start / static_cast<uint32_t>(sizeof(float[4])));
-        extra_passes(pending, false, [&] { issue_runs(g_run_draws.data(), g_run_draws.size(), vertex_start, index_start, row_start / static_cast<uint32_t>(sizeof(float[4]))); });
+        set_batch_state(pending, false);
+        issue_runs(g_run_draws.data(), g_run_draws.size(), vertex_start, index_start, row_start);
+        extra_passes(pending, false, [&] { issue_runs(g_run_draws.data(), g_run_draws.size(), vertex_start, index_start, row_start); }, kExtraSunNear);
+        hold_draws(pending, {nullptr, kNoExtra, false, 0, 0, vertex_start, index_start, row_start, 0}, g_run_draws);
     }
     if (g_recording) {
         bool wrapped = (g_run_vertex_used != 0 && g_run_vertex_cursor - g_run_vertex_used < vertex_before) ||
@@ -2765,7 +2850,8 @@ void flush_pending() {
     g_batch_vertices += static_cast<uint32_t>(end - pending.begin);
     uint32_t start = draw_batch(pending, g_triangles.data() + pending.begin, end - pending.begin);
     if (start != ~0u) {
-        extra_passes(pending, false, [&] { g_device.context->Draw(static_cast<UINT>(end - pending.begin), start); });
+        extra_passes(pending, false, [&] { g_device.context->Draw(static_cast<UINT>(end - pending.begin), start); }, kExtraSunNear);
+        hold_draws(pending, {nullptr, kNoExtra, false, 0, 0, start, 0, 0, static_cast<uint32_t>(end - pending.begin)}, {});
     }
     if (g_recording) {
         if (start != g_frame_vertices) {
@@ -3053,6 +3139,7 @@ void reset_kept() {
     if (g_recording && !g_record.runs.empty()) {
         g_record_broken = true;
     }
+    draw_waiting();
     g_kept_generation++;
     g_kept_vertex_used = 0;
     g_kept_index_used = 0;
@@ -3922,6 +4009,8 @@ void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const 
     previous = now;
     recover_device();
     finish_world();
+    g_waiting_draws.clear();
+    g_waiting_runs.clear();
     if (period > 0.004 && period < 0.1) {
         g_period = g_period * 0.9 + std::min(period, 0.05) * 0.1;
     }
@@ -4734,6 +4823,8 @@ void recover_device() {
     if (SUCCEEDED(removed) && (drill == 0 || g_frame % drill != drill - 1)) {
         return;
     }
+    g_waiting_draws.clear();
+    g_waiting_runs.clear();
     auto started = std::chrono::steady_clock::now();
     log::write("video", "the graphics card was lost (%08lx), starting Direct3D again", static_cast<unsigned long>(removed));
     std::unique_lock<std::shared_mutex> device_lock(g_variant_device);
