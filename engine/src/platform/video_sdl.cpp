@@ -603,7 +603,8 @@ void window_thread(bool visible) {
 #endif
     bool vulkan = false;
 #ifdef WP_VULKAN
-    vulkan = (visible || std::getenv("WP_VK_HIDDEN")) && gx::render::choose_vulkan();
+    // A Mac only draws through Vulkan for the better graphics, which Metal does not have.
+    vulkan = (visible || std::getenv("WP_VK_HIDDEN")) && (!kMetal || settings::number("video.effects", "WP_EFFECTS") != 0) && gx::render::choose_vulkan();
 #endif
     {
         std::lock_guard<std::mutex> hold(g_state.lock);
@@ -638,10 +639,10 @@ void window_thread(bool visible) {
 #ifdef __ANDROID__
     SDL_SetHint(SDL_HINT_ORIENTATIONS, "LandscapeLeft LandscapeRight");
 #endif
-    SDL_WindowFlags flags = (kMetal ? SDL_WINDOW_METAL : (vulkan ? SDL_WINDOW_VULKAN : SDL_WINDOW_OPENGL)) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS | (visible ? 0 : SDL_WINDOW_HIDDEN);
+    SDL_WindowFlags flags = (vulkan ? SDL_WINDOW_VULKAN : (kMetal ? SDL_WINDOW_METAL : SDL_WINDOW_OPENGL)) | SDL_WINDOW_RESIZABLE | SDL_WINDOW_BORDERLESS | (visible ? 0 : SDL_WINDOW_HIDDEN);
     SDL_Window* window = SDL_CreateWindow(game::description().app_name, client_width, client_height, flags);
 #ifdef WP_METAL
-    SDL_GLContext context = window ? reinterpret_cast<SDL_GLContext>(SDL_Metal_CreateView(window)) : nullptr;
+    SDL_GLContext context = window && !vulkan ? reinterpret_cast<SDL_GLContext>(SDL_Metal_CreateView(window)) : nullptr;
 #else
     SDL_GLContext context = window && !vulkan ? SDL_GL_CreateContext(window) : nullptr;
 #endif

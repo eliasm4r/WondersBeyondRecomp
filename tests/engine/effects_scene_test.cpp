@@ -196,6 +196,7 @@ int compare(const std::string& folder) {
 int main(int count, char** arguments) {
     wp::g_memory = static_cast<uint8_t*>(std::calloc(wp::kMemorySize, 1));
     std::string folder = count > 1 ? arguments[1] : "";
+    wp::settings::store("video.effects", "2"); // A Mac picks the renderer that can draw them when it starts.
     wp::video::start();
     std::thread([folder] {
         int result = compare(folder);

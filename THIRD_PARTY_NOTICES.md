@@ -129,6 +129,13 @@ These dependencies are dynamically linked during runtime or retrieved through au
 - **License:** **MIT License** or **Apache License 2.0**, at the user's choice (compatible with GPL-3.0-or-later).
 - **Copyright:** Copyright (c) Luke Street.
 
+### MoltenVK
+- **Usage Area:** Vulkan on top of Metal, which draws the better graphics on a Mac; downloaded by the setup (`installer/steps.py`) and placed beside the game.
+- **Version:** 1.4.2, the release package `MoltenVK-macos.tar`, checked by SHA-256.
+- **Upstream Origin:** https://github.com/KhronosGroup/MoltenVK
+- **License:** **Apache License 2.0** (compatible with GPL-3.0-or-later).
+- **Copyright:** Copyright (c) The Brenwill Workshop Ltd.
+
 ### deko3d
 - **Usage Area:** graphics library of the Switch 1 build with deko3d, linked statically (`engine/src/gpu/gl_deko.cpp`). Where its version 0.5.0 mixes up blend factors and lays out some image heights wrongly, the program works around it; the second fault was found by SwitchWakerHD, and `fix_tile_size()` follows `ImageTileSizeFix()` of https://github.com/MintCarasique/libultraship-nx (commit `90af8e5`, **MIT License**, Copyright (c) 2022 kenix3), whose deko3d renderer also was the example for how to use the library.
 - **Version:** 0.5.0, from devkitPro's package `deko3d`.

@@ -58,6 +58,9 @@ if MAC:
         {"name": "Ninja 1.13.2", "url": "https://github.com/ninja-build/ninja/releases/download/v1.13.2/ninja-mac.zip",
          "sha256": "c99048673aa765960a99cf10c6ddb9f1fad506099ff0a0e137ad8960a88f321b", "file": "ninja-mac.zip", "folder": "ninja", "kind": "zip",
          "path": "ninja", "megabytes": 1},
+        {"name": "MoltenVK 1.4.2", "url": "https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar",
+         "sha256": "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e", "file": "MoltenVK-macos.tar", "folder": "moltenvk", "kind": "tar",
+         "path": "moltenvk/MoltenVK/MoltenVK/dynamic/dylib/macOS", "megabytes": 57},
     ]
 
 if LINUX:
@@ -83,6 +86,7 @@ SDL_DOWNLOAD = {"name": "SDL 3.4.16", "url": "https://github.com/libsdl-org/SDL/
 SDL_READY = Path("build") / "deps" / "SDL3-3.4.16" / "x86_64-w64-mingw32" / "lib" / "cmake" / "SDL3"
 SDL_BUNDLE = Path("installer") / "sdl3"
 VULKAN_BUNDLE = Path("installer") / "vulkan"
+MOLTENVK = "libMoltenVK.dylib"
 HIDDEN = 0x08000000
 
 
@@ -542,7 +546,21 @@ class Install:
                    "-DWP_GAME_VERSION=" + self.environment.get("WP_GAME_VERSION", "eur")]
         if LINUX:
             command += self.linux_options()
+        if MAC:
+            command += self.mac_options()
         self.run(command)
+
+    def mac_options(self):
+        """Vulkan over Metal, which draws the better graphics."""
+        package = self.tools / "moltenvk" / "MoltenVK" / "MoltenVK"
+        shaders = self.root / "build" / "vk-shaders"
+        try:
+            self.run([self.python, "-c", "import sys; sys.path.insert(0, 'tools'); import ready_shaders; sys.exit(not ready_shaders.unpack(sys.argv[1]))", str(shaders)])
+        except Failure:
+            self.note("no shaders for Vulkan: the game is built without the better graphics")
+            return ["-DWP_DESKTOP_VULKAN=OFF"]
+        return ["-DWP_DESKTOP_VULKAN=ON", f"-DWP_VK_PREBUILT={shaders}", f"-DWP_VULKAN_INCLUDE={package / 'include'}",
+                f"-DWP_VULKAN_LIBRARY={package / 'dynamic' / 'dylib' / 'macOS' / MOLTENVK}", "-DCMAKE_BUILD_RPATH=@executable_path"]
 
     def linux_options(self):
         zig = self.tools / Path(next(tool["path"] for tool in TOOLS if tool["folder"] == "zig")) / "zig"
@@ -583,6 +601,8 @@ class Install:
             raise Failure(EXECUTABLE)
         for file in [built / EXECUTABLE] + sorted(built.glob("*.dll")):
             replace_file(file, self.root / file.name)
+        if MAC:
+            shutil.copyfile(self.tools / "moltenvk" / "MoltenVK" / "MoltenVK" / "dynamic" / "dylib" / "macOS" / MOLTENVK, self.root / MOLTENVK)
         if LINUX:
             for library in sorted((self.root / SDL_BUNDLE / "lib").glob("libSDL3.so*")):
                 replace_file(library, self.root / library.name)
@@ -638,6 +658,8 @@ class Install:
         executable = contents / "MacOS" / GAME
         shutil.copyfile(self.root / EXECUTABLE, executable)
         executable.chmod(0o755)
+        if (self.root / MOLTENVK).is_file():
+            shutil.copyfile(self.root / MOLTENVK, contents / "MacOS" / MOLTENVK)
         self.make_icon(contents / "Resources" / "icon.icns")
         (contents / "Info.plist").write_bytes(plistlib.dumps({
             "CFBundleExecutable": GAME,
@@ -652,7 +674,7 @@ class Install:
             "LSEnvironment": {"WP_ROOT": str(self.root)},
         }))
         register = "/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister"
-        for arguments in (["codesign", "--force", "--sign", "-", str(app)], [register, "-f", str(app)]):
+        for arguments in (["codesign", "--force", "--deep", "--sign", "-", str(app)], [register, "-f", str(app)]):
             try:
                 self.run(arguments)
             except (Failure, OSError) as error:

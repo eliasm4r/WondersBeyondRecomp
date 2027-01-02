@@ -46,7 +46,7 @@ jobs:
         run: |
           library="$(find "$PWD/MoltenVK" -name libMoltenVK.dylib | head -1)"
           include="$(dirname "$(dirname "$(find "$PWD/MoltenVK" -name vulkan.h | head -1)")")"
-          cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release -DWP_REQUIRE_SDL3=ON -DWP_METAL=OFF -DWP_DESKTOP_VULKAN=ON -DWP_GLSLC="$(command -v glslc)" -DWP_VULKAN_INCLUDE="$include" -DWP_VULKAN_LIBRARY="$library" -DCMAKE_BUILD_RPATH="$(dirname "$library")"
+          cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release -DWP_REQUIRE_SDL3=ON -DWP_DESKTOP_VULKAN=ON -DWP_GLSLC="$(command -v glslc)" -DWP_VULKAN_INCLUDE="$include" -DWP_VULKAN_LIBRARY="$library" -DCMAKE_BUILD_RPATH="$(dirname "$library")"
           cmake --build build/out --target effects_scene_test
       - name: Draw it
         timeout-minutes: 10
@@ -69,7 +69,7 @@ jobs:
         run: |
           mkdir -p bundle/installer
           cp installer/*.py bundle/installer/
-          git ls-files -z -- CMakeLists.txt LICENSE THIRD_PARTY_NOTICES.md engine recompiler game third_party tests tools/fetch_sdl.py | xargs -0 zip -q bundle/installer/sources.zip
+          git ls-files -z -- CMakeLists.txt LICENSE THIRD_PARTY_NOTICES.md engine recompiler game third_party tests tools/fetch_sdl.py tools/ready_shaders.py | xargs -0 zip -q bundle/installer/sources.zip
           curl -fsSL -o python.tar.gz "$(sed -n 's/^PYTHON_URL="\(.*\)"$/\1/p' installer/Setup.command)"
           echo "$(sed -n 's/^PYTHON_SHA256="\(.*\)"$/\1/p' installer/Setup.command)  python.tar.gz" | shasum -a 256 -c
           tar -xzf python.tar.gz -C bundle
@@ -94,6 +94,7 @@ jobs:
           install.configure(move)
           install.run([install.program("cmake"), "--build", "build/out", "--parallel", str(steps.compile_jobs()), "--target", "runtime_tests"])
           shutil.copyfile(root / "build" / "out" / "runtime_tests", root / steps.EXECUTABLE)
+          shutil.copyfile(install.tools / "moltenvk/MoltenVK/MoltenVK/dynamic/dylib/macOS" / steps.MOLTENVK, root / steps.MOLTENVK)
           install.make_app()
           PY
           app="$HOME/Applications/PokePark 2 Wonders Beyond.app"

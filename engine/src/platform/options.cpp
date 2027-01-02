@@ -719,6 +719,15 @@ const char* tab_label(size_t tab) {
     return ui::label(kTabLabels[tab < kTabCount ? tab : 0]);
 }
 
+/// On a Mac they need the other renderer, which the next start picks.
+bool effects_offered() {
+#if defined(__APPLE__) && defined(WP_VULKAN)
+    return true;
+#else
+    return gx::render::has_effects();
+#endif
+}
+
 std::vector<std::string> tab_keys(size_t tab, Device device) {
     switch (tab) {
     case 0: {
@@ -732,8 +741,8 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
                 keys.erase(std::find(keys.begin(), keys.end(), unused));
             }
         }
-        if (gx::render::has_effects()) {
-            if (settings::number("video.effects", nullptr) != 0) {
+        if (effects_offered()) {
+            if (gx::render::has_effects() && settings::number("video.effects", nullptr) != 0) {
                 keys.insert(keys.begin(), {"video.hour", "video.weather"});
                 if (g_picking_effects || !g_search.empty()) {
                     keys.insert(keys.begin(), std::begin(settings::kGraphicsParts), std::end(settings::kGraphicsParts));
@@ -877,6 +886,9 @@ Kind kind(const std::string& key) {
 }
 
 bool live(const std::string& key) {
+    if (key == "video.effects") {
+        return gx::render::has_effects() || settings::number("video.effects", nullptr) == 0;
+    }
     if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.") || starts_with(key, "video.fx_") || key == kPickEffects || key == kAutoSetup || key == kPhotoMode || starts_with(key, kAchievementPrefix) || key == kAchievementCount) {
         return true;
     }

@@ -42,7 +42,7 @@ bool use_vulkan() {
 bool choose_vulkan() {
     bool usable = vulkan::probe();
     if (!usable) {
-        log::write("video", "no usable Vulkan, OpenGL draws the game");
+        log::write("video", "no usable Vulkan, the other renderer draws the game");
     }
     return usable;
 }
