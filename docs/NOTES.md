@@ -1978,3 +1978,9 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
   to 3 s; the cache writer thread does it now.
 - `WP_VK_VALIDATE=1` turns on the Khronos layer (`VK_LAYER_PATH`), `WP_VK_HIDDEN=1` keeps Vulkan without a window. Add
   `WP_VK_COPY_DEPTH=1`, or the layer reports the depth that plain copies bind without reading it.
+- On a Mac the same Vulkan renderer runs on MoltenVK, chosen at the start when the better graphics are on; Metal draws the
+  game otherwise. MoltenVK says that the card has no more than the version the program asks for, so it must ask for 1.3.
+- `effects_scene_test` draws a small world with plain graphics commands, without a disc. The Linux check runs it on Mesa's
+  software Vulkan, the macOS one on Metal; the pictures are kept with each run.
+- The automatic setting does not trust how busy the card looks: at 60 fps a strong card slows its clock down until it is
+  95% busy. When the pictures hold, it tries one scale more; only when that fails is the setting too heavy.
