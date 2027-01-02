@@ -17,6 +17,8 @@ struct Choice {
 
 // From the most beautiful to the lightest.
 std::vector<Choice> choices(bool effects, int automatic_scale);
+/// The pictures keep up with this rate, however busy the card looks.
+bool held(const perf::Sample& sample, double rate);
 bool smooth(const perf::Sample& sample, double rate);
 
 bool available();

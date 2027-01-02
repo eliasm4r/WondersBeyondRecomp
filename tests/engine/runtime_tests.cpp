@@ -3455,7 +3455,7 @@ void test_auto_setup() {
     sample.gpu_percent = 70;
     CHECK(wp::auto_setup::smooth(sample, 60) && !wp::auto_setup::smooth(sample, 120));
     sample.gpu_percent = 95;
-    CHECK(!wp::auto_setup::smooth(sample, 60));
+    CHECK(!wp::auto_setup::smooth(sample, 60) && wp::auto_setup::held(sample, 60));
     sample.gpu_percent = -1;
     CHECK(wp::auto_setup::smooth(sample, 60));
     sample.game_fps = 50;

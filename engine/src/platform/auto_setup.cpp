@@ -42,6 +42,8 @@ double g_busy = 0.0;
 double g_shown = 0.0;
 double g_game = 0.0;
 std::string g_kept[4];
+// Set while a heavier picture shows whether a busy card still has strength left: the choice's own scale.
+std::string g_scale_before;
 constexpr const char* kTouched[4] = {"video.effects", "video.scale", "video.fps", "video.frame_gen"};
 
 void apply(const Choice& choice) {
@@ -102,8 +104,12 @@ std::vector<Choice> choices(bool effects, int automatic_scale) {
     return list;
 }
 
+bool held(const perf::Sample& sample, double rate) {
+    return sample.game_fps >= 58.0 && sample.fps >= rate * 0.96;
+}
+
 bool smooth(const perf::Sample& sample, double rate) {
-    return sample.game_fps >= 58.0 && sample.fps >= rate * 0.96 && sample.gpu_percent <= (rate > 60.0 ? kBusiestWithImages : kBusiestCard);
+    return held(sample, rate) && sample.gpu_percent <= (rate > 60.0 ? kBusiestWithImages : kBusiestCard);
 }
 
 bool available() {
@@ -135,6 +141,7 @@ void start() {
     g_rates.push_back(60);
     g_tried = 0;
     g_waited = 0;
+    g_scale_before.clear();
     g_stage = Stage::Settings;
     g_running = true;
     begin_measure();
@@ -170,16 +177,27 @@ void step(const perf::Sample& sample) {
     if (g_seconds < kSettleSeconds + kMeasureSeconds) {
         return;
     }
+    perf::Sample shown = sample;
     perf::Sample mean = sample;
     mean.gpu_percent = g_busy / kMeasureSeconds;
     mean.fps = g_shown / kMeasureSeconds;
     mean.game_fps = g_game / kMeasureSeconds;
     double rate = g_stage == Stage::Settings ? 60.0 : g_rates[g_tried];
-    bool good = ready && smooth(mean, rate);
+    bool good = ready && (g_scale_before.empty() ? smooth(mean, rate) : held(mean, rate));
     log::write("video", "automatic setting: effects %d, %dx, %.0f wanted: %.0f shown, %.0f in the game, card %.0f%%: %s", perf::effects_shown(), sample.scale, rate, mean.fps, mean.game_fps,
-               mean.gpu_percent, good ? "kept" : "too heavy");
+               mean.gpu_percent, good ? "smooth" : "too heavy");
     begin_measure();
     g_waited = 0;
+    if (!g_scale_before.empty()) {
+        settings::store("video.scale", g_scale_before);
+        g_scale_before.clear();
+        shown.scale--;
+    } else if (!good && ready && held(mean, rate)) {
+        // With little to do a card slows its clock down and looks busy.
+        g_scale_before = settings::text("video.scale", nullptr);
+        settings::store("video.scale", std::to_string(sample.scale + 1));
+        return;
+    }
     if (g_stage == Stage::Settings) {
         if (!good && g_tried + 1 < g_choices.size()) {
             apply(g_choices[++g_tried]);
@@ -187,7 +205,7 @@ void step(const perf::Sample& sample) {
         }
         g_tried = 0;
         if (g_rates.front() == 60) {
-            finish(sample);
+            finish(shown);
             return;
         }
         g_stage = Stage::Images;
@@ -195,12 +213,12 @@ void step(const perf::Sample& sample) {
         return;
     }
     if (good || g_tried + 1 == g_rates.size()) {
-        finish(sample);
+        finish(shown);
         return;
     }
     apply_rate(g_rates[++g_tried]);
     if (g_rates[g_tried] == 60) {
-        finish(sample);
+        finish(shown);
     }
 }
 

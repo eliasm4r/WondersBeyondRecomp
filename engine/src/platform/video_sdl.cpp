@@ -341,6 +341,19 @@ void menu_finger(SDL_Window* window, const SDL_Event& event, int x, int y, int h
     }
 }
 
+#ifndef __ANDROID__
+std::atomic<int> g_screen_hz{0};
+#endif
+
+void note_screen_rate(SDL_Window* window) {
+#ifndef __ANDROID__
+    const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(window));
+    g_screen_hz = mode ? static_cast<int>(mode->refresh_rate + 0.5f) : 0;
+#else
+    (void)window;
+#endif
+}
+
 void update_insets(SDL_Window* window) {
     SDL_Rect safe{};
     int width = 0;
@@ -401,6 +414,10 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         }
         return;
     }
+    case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
+    case SDL_EVENT_DISPLAY_CURRENT_MODE_CHANGED:
+        note_screen_rate(window);
+        return;
     case SDL_EVENT_WINDOW_SAFE_AREA_CHANGED:
         update_insets(window);
         return;
@@ -657,6 +674,7 @@ void window_thread(bool visible) {
         set_fullscreen(window, true);
     }
     update_insets(window);
+    note_screen_rate(window);
 #ifdef _WIN32
     SDL_SetHint(SDL_HINT_FORCE_RAISEWINDOW, "1");
     SDL_RaiseWindow(window);
@@ -885,7 +903,7 @@ int display_rate(int wanted, int& highest) {
     return current;
 #else
     (void)wanted;
-    return 0;
+    return g_screen_hz;
 #endif
 }
 
