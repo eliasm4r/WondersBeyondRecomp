@@ -26,6 +26,9 @@ bool open(const char* path);
 bool compose(const State& state, uint16_t* pixels);
 void show(const State& state);
 Screen shown();
+/// The head of a hero for the map: a 32x32 picture with 4-bit indices, then its 16 RGB5A3 colors. Null without the pack.
+constexpr uint32_t kHeadBytes = 544;
+const uint8_t* head(uint32_t character);
 uint32_t touched_buttons(Screen screen, int x, int y);
 
 }

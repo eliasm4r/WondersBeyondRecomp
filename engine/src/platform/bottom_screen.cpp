@@ -259,6 +259,11 @@ Screen shown() {
     return g_shown;
 }
 
+const uint8_t* head(uint32_t character) {
+    const Picture* found = picture("head" + std::to_string(character));
+    return found && found->data.size() == kHeadBytes ? found->data.data() : nullptr;
+}
+
 uint32_t touched_buttons(Screen screen, int x, int y) {
     constexpr int kButtonsLeft = 160;
     constexpr int kButtonsRight = 306;

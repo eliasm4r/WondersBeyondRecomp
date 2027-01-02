@@ -370,6 +370,17 @@ def packed_colors(image):
     return ((p[..., 0] >> 3) << 11 | (p[..., 1] >> 2) << 5 | p[..., 2] >> 3).astype("<u2").tobytes()
 
 
+def indexed_colors(image):
+    """The picture as the game keeps small ones: 8x8 tiles of 4-bit indices, then 16 RGB5A3 colors."""
+    image = image.quantize(16, Image.Quantize.FASTOCTREE)
+    p = np.asarray(image)
+    tiles = p.reshape(p.shape[0] // 8, 8, p.shape[1] // 8, 8).swapaxes(1, 2).reshape(-1)
+    colors = np.reshape(image.getpalette("RGBA"), (-1, 4)).tolist()
+    colors += [(0, 0, 0, 0)] * (16 - len(colors))
+    words = [0x8000 | (r >> 3) << 10 | (g >> 3) << 5 | b >> 3 if a > 0xEF else (a >> 5) << 12 | (r >> 4) << 8 | (g >> 4) << 4 | b >> 4 for r, g, b, a in colors]
+    return (tiles[::2] << 4 | tiles[1::2]).astype(np.uint8).tobytes() + struct.pack(">16H", *words)
+
+
 def write_pack(path, entries):
     head, body = [], b""
     start = 8 + 32 * len(entries)
@@ -410,6 +421,9 @@ def make(painter, scene, language, out):
     text = text.resize((text.width // SCALE, text.height // SCALE), SMOOTH)
     entries["loading"] = (160 - text.width // 2, 100 - text.height // 2, text, MASKED)
     entries.update(painter.runners())
+    for i, name in enumerate(("Pika", "Miju", "Tsuta", "Poka")):
+        data = Image.frombytes("L", (32, 17), indexed_colors(painter.disc.picture("MenuAchievement", "PauseFriendIcon" + name)))
+        entries[f"head{i}"] = (0, 0, Image.merge("LA", (data, data)), SHAPE)
     write_pack(out / f"{language}.pak", entries)
     return entries
 

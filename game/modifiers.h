@@ -6,6 +6,7 @@
 namespace wp::game {
 
 uint32_t save_data(Cpu& c);
+uint32_t shown_character();
 void modifiers_frame(Cpu& c, bool park);
 void kinetic_energy_update(Cpu& c, HleFunction original);
 void chase_step(Cpu& c, HleFunction original);

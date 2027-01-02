@@ -310,6 +310,10 @@ uint32_t screen_camera(Cpu& c) {
     return online::running() ? find_screen_camera(c) : 0;
 }
 
+uint32_t shown_character() {
+    return g_shown.character;
+}
+
 uint32_t save_data(Cpu& c) {
     uint32_t saved = c.r[3];
     call(c, kGlobalManagerGet);

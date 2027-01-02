@@ -309,6 +309,60 @@ void enlarge_dialogue(std::vector<Kept>& kept, uint32_t pane) {
     }
 }
 
+// The arrow of the hero stays on the map, pushed outwards, and the hero's head is drawn in its place.
+void draw_map(Cpu& c, HleFunction original) {
+    constexpr uint32_t kPicture = 0x8046d218;
+    constexpr uint32_t kFreeMemory = 0x80001800;
+    constexpr uint32_t kIndices = 512;
+    constexpr uint32_t kMaterial = 0x28;
+    constexpr uint32_t kTextures = 0x40;
+    constexpr uint32_t kLeft = 0x2C;
+    constexpr uint32_t kUp = 0x30;
+    constexpr uint32_t kTurn = 0x40;
+    constexpr uint32_t kWider = 0x44;
+    constexpr uint32_t kHigher = 0x48;
+    constexpr uint32_t kFlags = 0xB8;
+    constexpr uint32_t kVisible = 1;
+    constexpr float kHeadScale = 0.72f;
+    constexpr float kPush = 12.0f;
+    constexpr float kRadians = 3.14159265f / 180.0f;
+    uint32_t arrow = 0;
+    std::vector<uint32_t> others;
+    each_pane(rd32(c.r[3] + kLayoutRoot), [&](uint32_t pane) {
+        if (rd32(pane) == kPicture) {
+            guest_text_is(pane + 0xBC, "IconPlayer00") ? void(arrow = pane) : others.push_back(pane);
+        }
+    });
+    const uint8_t* head = bottom::shown() == bottom::Screen::Book ? bottom::head(shown_character()) : nullptr;
+    if (!head || !arrow || (rd32(arrow + kFlags) & kVisible) == 0) {
+        original(c);
+        return;
+    }
+    std::memcpy(host(kFreeMemory), head, bottom::kHeadBytes);
+    const Cpu before = c;
+    const float left = rdf32(arrow + kLeft);
+    const float up = rdf32(arrow + kUp);
+    const float turn = rdf32(arrow + kTurn) * kRadians;
+    std::vector<Kept> kept;
+    change(kept, arrow + kLeft, left + kPush * std::sin(turn));
+    change(kept, arrow + kUp, up - kPush * std::cos(turn));
+    original(c);
+    c = before;
+    put_back(kept);
+    kept.clear();
+    for (uint32_t pane : others) {
+        change(kept, pane + kFlags, rd32(pane + kFlags) & ~kVisible);
+    }
+    const uint32_t texture = rd32(rd32(arrow + kMaterial) + kTextures);
+    change(kept, arrow + kTurn, 0.0f);
+    change(kept, arrow + kWider, kHeadScale);
+    change(kept, arrow + kHigher, kHeadScale);
+    change(kept, texture, kFreeMemory);
+    change(kept, texture + 4, kFreeMemory + kIndices);
+    original(c);
+    put_back(kept);
+}
+
 constexpr uint64_t kShownSteps = 4;
 
 bool menu_shown() {
@@ -522,9 +576,11 @@ void layout_draw(Cpu& c, HleFunction original) {
         each_pane(rd32(c.r[3] + kLayoutRoot), [&](uint32_t pane) { enlarge_dialogue(kept, pane); });
     }
 #endif
-    original(c);
 #ifdef __3DS__
+    minimap ? draw_map(c, original) : original(c);
     put_back(kept);
+#else
+    original(c);
 #endif
     if (minimap) {
         gx::mark_right_anchor(false);
