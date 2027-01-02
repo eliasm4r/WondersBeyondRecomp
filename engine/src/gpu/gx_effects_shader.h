@@ -1469,6 +1469,10 @@ float4 scene_main(Input input) : SV_Target {
         c = lerp(c, float3(0.80, 0.85, 0.94) * (0.92 + 0.10 * noise2(world.xz * 2.3)), lies * weather.y * 0.94);
     }
     float3 lighted = sunlit(c, normal, shade.r, shade.g, saturate(shade.b + relief * (rough_ground ? 0.2 : 0.8)), rough_ground ? 0 : 0.85, mood);
+    if (int(switches.z + 0.5) == 701) {
+        // The far walls carry one painted sky: lit on their own sides, their corners would show.
+        lighted = lerp(lighted, c * 1.15, smoothstep(150, 300, length(eye)));
+    }
     float green = saturate((original.g - max(original.r, original.b)) * 5);
     lighted += c * mood.sun * green * shade.r * pow(saturate(dot(way, sun.xyz)), 3) * 0.9;
 #if HIGH
@@ -1619,7 +1623,7 @@ float exposure_main(Input input) : SV_Target {
     }
     // Except that a night stays a night, and a grey day a little darker.
     float dim = mood_here().outside > 0 ? lerp(lerp(1, 0.74, hour.y), 0.57, hour.x) * lerp(1, 0.76, max(weather.x, weather.y * 0.3)) : 1;
-    return clamp(pow((meant * 1.08 * dim + 2) / (now + 2), 1.7), 0.72 * dim, 2.6);
+    return clamp(pow((meant * 1.08 * dim + 2) / (now + 2), 1.7), 0.72 * dim, 2.6 / mood_here().exposure);
 }
 
 float4 final_main(Input input) : SV_Target {
