@@ -165,9 +165,10 @@ Picture play(int frames) {
 }
 
 int compare(const std::string& folder) {
+    const char* renderer = wp::gx::render::api_name(); // Waits until the renderer is chosen.
     wp::settings::store("video.effects", "0");
     Picture plain = play(3);
-    std::printf("%s, better graphics %s\n", wp::gx::render::api_name(), wp::gx::render::has_effects() ? "possible" : "NOT possible");
+    std::printf("%s, better graphics %s\n", renderer, wp::gx::render::has_effects() ? "possible" : "NOT possible");
     if (!wp::gx::render::has_effects()) {
         return 1;
     }
