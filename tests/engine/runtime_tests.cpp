@@ -19,6 +19,7 @@
 
 #include "wp/fast_clock.h"
 #include "../../game/achievement_rules.h"
+#include "../../game/coop_rules.h"
 #include "wp/fiber.h"
 #include "wp/touch.h"
 #include "wp/attraction.h"
@@ -46,6 +47,7 @@
 #include "wp/options_window.h"
 #include "wp/disc.h"
 #include "wp/chat.h"
+#include "wp/text_entry.h"
 #include "wp/ghosts.h"
 #include "wp/online.h"
 #include "wp/presence.h"
@@ -359,6 +361,63 @@ void test_presence() {
         cleaned = cleaned || peer.name == "Second?";
     }
     CHECK(cleaned);
+    wp::presence::Pose waiting;
+    waiting.waiting = wp::presence::kWaitingAttraction;
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.2);
+    bool saw_waiting = false;
+    for (const auto& peer : second.peers()) {
+        saw_waiting = saw_waiting || (peer.name == "First" && peer.pose.waiting == wp::presence::kWaitingAttraction);
+    }
+    CHECK(saw_waiting);
+    waiting.waiting = wp::presence::kAloneAtAttraction;
+    waiting.story = 3070;
+    waiting.sent_ms = 5000;
+    waiting.npcs = {{0x10150000, {82.375f, -9.5f, -2010.125f}, -90.0f, 7, 0xbeef, 9}};
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.21);
+    waiting.npcs = {{0x10160000, {1.0f, 2.0f, 3.0f}, 179.0f, 1}};
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.22);
+    bool saw_npcs = false;
+    for (const auto& peer : second.peers()) {
+        if (peer.name != "First" || peer.pose.npcs.size() != 2) {
+            continue;
+        }
+        const wp::presence::Npc& kept = peer.pose.npcs[1];
+        saw_npcs = peer.pose.waiting == wp::presence::kAloneAtAttraction && peer.pose.npcs[0].number == 0x10160000 && kept.number == 0x10150000 && kept.position[0] == 82.375f &&
+                   kept.position[2] == -2010.125f && std::fabs(kept.heading + 90.0f) < 0.1f && kept.term == 7 && kept.motion == 0xbeef && kept.motion_serial == 9 && kept.sent_ms == 5000;
+    }
+    CHECK(saw_npcs);
+    CHECK(!wp::presence::npc_in_reach({1, {5000.0f, 0.0f, 0.0f}, 0.0f}));
+    waiting.waiting = wp::presence::kWaitingAttraction;
+    waiting.npcs.clear();
+    first.send({1.5f, 2.0f, 3.0f}, 0, waiting);
+    settle(1.23);
+    bool host_saw_waiting = false;
+    for (const auto& peer : host.peers()) {
+        host_saw_waiting = host_saw_waiting || (peer.name == "First" && peer.pose.waiting == wp::presence::kWaitingAttraction);
+    }
+    CHECK(host_saw_waiting);
+    wp::presence::Pose chunked;
+    chunked.progress_index = 3;
+    chunked.progress_total = 5;
+    chunked.progress_hash = 77;
+    chunked.talk = 0x1234567A;
+    chunked.boxes_read = 3;
+    chunked.answer = 0x33;
+    chunked.progress_chunk[0] = 9;
+    chunked.progress_chunk[63] = 8;
+    chunked.chat_serial = 4;
+    chunked.chat_quick = 1;
+    first.send({1.5f, 2.0f, 3.0f}, 0, chunked);
+    settle(1.3);
+    bool saw_chunk = false;
+    for (const auto& peer : host.peers()) {
+        saw_chunk = saw_chunk || (peer.name == "First" && peer.pose.progress_index == 3 && peer.pose.progress_total == 5 && peer.pose.progress_hash == 77 && peer.pose.progress_chunk[0] == 9 &&
+                                  peer.pose.progress_chunk[63] == 8 && peer.pose.chat_serial == 4 && peer.pose.talk == 0x1234567A && peer.pose.boxes_read == 3 && peer.pose.answer == 0x33);
+    }
+    CHECK(saw_chunk);
     wp::presence::Pose pose;
     wp::presence::Event sent;
     sent.serial = 9;
@@ -499,6 +558,68 @@ void test_chat() {
     CHECK(!wp::chat::holds_key('T'));
 }
 
+void test_text_entry() {
+    namespace entry = wp::entry;
+    std::string out;
+    entry::begin("ab-c d\xC3\xA9", 21, true);
+    CHECK(entry::active());
+    CHECK(entry::shown() == "ABCD_");
+    entry::text("127.0.0.1");
+    CHECK(entry::shown() == "ABCD127.0.0.1_");
+    entry::key(0x08, false);
+    CHECK(entry::take(out) == entry::Result::Editing && out == "ABCD127.0.0.");
+    entry::key(0x0D, false);
+    CHECK(entry::take(out) == entry::Result::Done && out == "ABCD127.0.0.");
+    CHECK(!entry::active() && entry::take(out) == entry::Result::Idle);
+    entry::begin("Melio", 6, false);
+    entry::text("\xC3\xA9t\xC3\xA9");
+    CHECK(entry::take(out) == entry::Result::Editing && out == "Melio\xC3\xA9");
+    entry::erase();
+    entry::pick(1);
+    CHECK(entry::shown() == "Melio[A]");
+    entry::pick(-1);
+    CHECK(entry::shown() == "Melio[ ]");
+    entry::pick(2);
+    entry::add_picked();
+    entry::add_picked();
+    CHECK(entry::shown() == "MelioB_");
+    entry::key(0x1B, false);
+    CHECK(entry::take(out) == entry::Result::Cancelled);
+    entry::begin("", 21, true);
+    entry::pick(1);
+    entry::pick(1);
+    CHECK(entry::shown() == "[1]");
+    entry::paste(" wb-k7m q2x ");
+    entry::finish();
+    CHECK(entry::take(out) == entry::Result::Done && out == "WBK7MQ2X");
+}
+
+void test_presence_relay() {
+    using wp::presence::Link;
+    Link host;
+    CHECK(host.open_room(true, 0, "Host"));
+    int sent = 0;
+    std::vector<std::vector<uint8_t>> packets;
+    host.use_relay([&](const uint8_t*, size_t) { sent++; });
+    std::vector<std::unique_ptr<Link>> guests;
+    for (const char* name : {"One", "Two", "Three"}) {
+        guests.push_back(std::make_unique<Link>());
+        CHECK(guests.back()->open_room(false, 0, name));
+        guests.back()->use_relay([&](const uint8_t* data, size_t size) { packets.emplace_back(data, data + size); });
+        guests.back()->send({1.0f, 0.0f, 0.0f});
+    }
+    for (const auto& packet : packets) {
+        host.relay_packet(packet.data(), packet.size());
+    }
+    CHECK(host.peers().size() == 3);
+    sent = 0;
+    host.send({2.0f, 0.0f, 0.0f});
+    CHECK(sent == 1);
+    sent = 0;
+    host.goodbye();
+    CHECK(sent == 1);
+}
+
 void test_presence_rejoin() {
     using wp::presence::Link;
     Link host;
@@ -533,7 +654,7 @@ void test_presence_rejoin() {
         host.pump(now);
         other.pump(now);
     }
-    now += 1.0;
+    now += 3.5;
     Link again;
     CHECK(again.join("127.0.0.1", host.port(), "Guest"));
     exchange(&again, 10);
@@ -563,6 +684,14 @@ void test_presence_rejoin() {
         again.pump(now);
         twin.pump(now);
     }
+    CHECK(guests(host.peers(), seen_id) == 2);
+    twin.goodbye();
+    now += 1.0;
+    Link slow;
+    CHECK(slow.join("127.0.0.1", host.port(), "Guest"));
+    slow.send({5.0f, 0.0f, 0.0f});
+    std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    host.pump(now);
     CHECK(guests(host.peers(), seen_id) == 2);
 }
 
@@ -634,6 +763,134 @@ void test_presence_session() {
     std::vector<uint8_t> message;
     int opcode = 0;
     CHECK(wp::relay::unframe(huge, message, opcode) && opcode == 8);
+}
+
+void test_npc_leads() {
+    wp::game::NpcLeads one;
+    wp::game::NpcLeads two;
+    CHECK(!one.decide(5, 1, true, 2.0f, 2.0f, 60, 100) && !two.decide(5, 2, false, 2.0f, 2.0f, 90, 100));
+    CHECK(one.decide(5, 1, true, 2.0f, 2.0f, 60, 160) && one.term(5) == 1);
+    two.heard(5, 1, one.term(5), 165);
+    CHECK(!two.decide(5, 2, false, 9.0f, 8.0f, 90, 200) && two.leader(5) == 1);
+    CHECK(!two.decide(5, 2, true, 8.0f, 9.0f, 90, 210));
+    two.heard(5, 1, one.term(5), 210);
+    CHECK(two.decide(5, 2, true, 2.0f, 30.0f, 90, 220) && two.term(5) == 2);
+    one.heard(5, 2, two.term(5), 221);
+    CHECK(!one.decide(5, 1, false, 30.0f, 2.0f, 60, 222) && one.leader(5) == 2);
+    two.heard(5, 1, 1, 223);
+    CHECK(two.leader(5) == 2);
+    CHECK(!one.decide(5, 1, false, 30.0f, 2.0f, 60, 370) && one.decide(5, 1, false, 30.0f, 2.0f, 60, 371) && one.term(5) == 3);
+    wp::game::NpcLeads three;
+    three.decide(5, 3, true, 0.0f, 0.0f, 0, 0);
+    three.heard(5, 1, 1, 1);
+    CHECK(three.leader(5) == 1);
+    three.heard(5, 2, 1, 2);
+    CHECK(three.leader(5) == 1);
+    three.take(5, 3, 3);
+    CHECK(three.leader(5) == 3 && three.term(5) == 2 && three.decide(5, 3, false, 50.0f, 1.0f, 60, 4));
+    one.heard(6, 2, 1, 400);
+    CHECK(!one.decide(6, 1, true, 2.0f, 2.3f, 60, 440) && one.decide(6, 1, true, 2.0f, 2.6f, 60, 440));
+    wp::game::NpcLeads wrapped;
+    wrapped.heard(5, 1, 0xffff, 1);
+    wrapped.heard(5, 2, 0, 2);
+    CHECK(wrapped.leader(5) == 2);
+    std::vector<wp::presence::Npc> moving;
+    std::vector<wp::presence::Npc> still;
+    for (uint32_t i = 0; i < 16; i++) {
+        moving.push_back({100 + i, {}, 0.0f});
+        still.push_back({200 + i, {}, 0.0f});
+    }
+    std::map<uint32_t, uint32_t> sent;
+    std::map<uint32_t, int> times;
+    for (uint32_t turn = 1; turn <= 32; turn++) {
+        std::vector<wp::presence::Npc> picked = wp::presence::pick_npcs(moving, still, sent, turn);
+        CHECK(picked.size() == wp::presence::kMostNpcs);
+        for (const wp::presence::Npc& npc : picked) {
+            times[npc.number]++;
+        }
+    }
+    CHECK(times.size() == 32);
+    for (const auto& [number, count] : times) {
+        CHECK(number < 200 ? count >= 8 && count <= 11 : count == 4);
+    }
+    sent.clear();
+    CHECK(wp::presence::pick_npcs({moving[0]}, still, sent, 1).size() == wp::presence::kMostNpcs);
+    CHECK(wp::presence::pick_npcs(moving, {}, sent, 2).size() == wp::presence::kMostNpcs);
+    CHECK(wp::presence::pick_npcs({}, {}, sent, 3).empty());
+}
+
+void test_coop_rules() {
+    std::vector<uint8_t> mine(0x14c0, 0);
+    std::vector<uint8_t> theirs(0x14c0, 0);
+    mine[0] = 0x0b;
+    mine[1] = 0xfe;
+    theirs[0] = 0x0c;
+    theirs[1] = 0x00;
+    mine[0x28 + 8 * 3 + 1] = 100;
+    theirs[0x28 + 8 * 3 + 1] = 40;
+    theirs[0x500] = 7;
+    mine[0x1474] = 0x55;
+    theirs[0x1474] = 0x11;
+    mine[0x14a8] = 3;
+    theirs[0x14a8] = 5;
+    mine[0x1200] = 9;
+    CHECK(wp::game::merge_progress(mine.data(), theirs.data()));
+    CHECK(wp::game::save_chapter(mine.data()) == 0x0c00);
+    CHECK(mine[0x500] == 7);
+    CHECK(mine[0x28 + 8 * 3 + 1] == 100);
+    CHECK(mine[0x1474] == 0x55 && mine[0x1200] == 9);
+    CHECK(mine[0x14a8] == 7);
+    CHECK(!wp::game::merge_progress(mine.data(), theirs.data()));
+    std::vector<uint8_t> behind(0x14c0, 0);
+    behind[0x28 + 8 * 5 + 1] = 100;
+    behind[0x10c0] = 0x80;
+    behind[0x1071 + 2 * 4 + 1] = 1;
+    behind[0x700] = 1;
+    CHECK(wp::game::merge_progress(mine.data(), behind.data()));
+    CHECK(mine[0x28 + 8 * 5 + 1] == 100 && mine[0x10c0] == 0x80 && mine[0x1071 + 2 * 4 + 1] == 1);
+    CHECK(mine[0x700] == 0 && wp::game::save_chapter(mine.data()) == 0x0c00);
+    CHECK(wp::game::plausible_save(mine.data()));
+    behind[0x14a6] = 6;
+    behind[0x14a7] = 1;
+    behind[0x148d] = 4;
+    behind[0x14aa] = 5;
+    CHECK(wp::game::arrival_in(behind.data(), 601).point == 4 && wp::game::arrival_in(behind.data(), 601).kind == 5);
+    CHECK(wp::game::arrival_in(behind.data(), 101).point == 0 && wp::game::arrival_in(behind.data(), 101).kind == 0);
+    std::vector<uint8_t> absurd(0x14c0, 0xff);
+    CHECK(!wp::game::plausible_save(absurd.data()));
+    std::vector<uint8_t> same = mine;
+    CHECK(!wp::game::won_beyond(mine.data(), same.data()));
+    same[0x28 + 8 * 9 + 1] = 99;
+    CHECK(!wp::game::won_beyond(mine.data(), same.data()));
+    same[0x28 + 8 * 9 + 1] = 100;
+    CHECK(wp::game::won_beyond(mine.data(), same.data()));
+    CHECK(!wp::game::won_beyond(same.data(), mine.data()));
+    same = mine;
+    same[1] = 0x01;
+    CHECK(wp::game::won_beyond(mine.data(), same.data()));
+    std::vector<wp::presence::Event> events(3);
+    events[0].kind = wp::game::kSharedHit;
+    events[1].kind = wp::game::kAttractionResult;
+    events[2].kind = 1;
+    CHECK(wp::game::event_to_drop(events) == 2);
+    events[2].kind = wp::game::kSharedWin;
+    CHECK(wp::game::event_to_drop(events) == 0);
+    events[2].kind = wp::game::kSharedStep;
+    events[1].kind = 1;
+    CHECK(wp::game::event_to_drop(events) == 1);
+    CHECK(wp::game::vote_result({{0, 1}, {1, 0}}) == 1);
+    CHECK(wp::game::vote_result({{1, 1}, {0, 0}}) == 0);
+    CHECK(wp::game::vote_result({{0, 1}, {1, 0}, {2, 0}}) == 0);
+    CHECK(wp::game::vote_result({{3, 1}, {2, 1}, {1, 0}, {0, 0}}) == 0);
+    CHECK(wp::game::vote_result({{0, -1}}) == -1);
+    CHECK(wp::game::shared_step(1, "Chapter0530"));
+    CHECK(wp::game::step_of_arrival(0) && wp::game::step_of_arrival(3) && !wp::game::step_of_arrival(1) && !wp::game::shared_step(0, "Chapter0530"));
+    CHECK(wp::game::shared_step(7, "Chapter0540"));
+    CHECK(wp::game::shared_step(2, "TkPochama00"));
+    CHECK(!wp::game::shared_step(0, "Chapter0100"));
+    CHECK(!wp::game::shared_step(1, "ChapterDemo"));
+    CHECK(!wp::game::shared_step(1, "TkPochama00"));
+    CHECK(!wp::game::shared_step(2, "GkTreasure"));
 }
 
 void test_achievement_rules() {
@@ -796,7 +1053,7 @@ void test_online_menu() {
     wp::options::Menu menu;
     menu.set_open(true);
     menu.select_tab(8);
-    CHECK((wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.name", "online.address", "online.host", "online.join", "online.color", "online.names", "online.volume"}));
+    CHECK((wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.name", "online.address", "online.host", "online.join", "online.color", "online.hero", "online.names", "online.volume"}));
     menu.select(1);
     menu.handle(wp::options::Action::Accept);
     CHECK(wp::options::code_entry_open() && wp::options::take_keyboard_request());
@@ -835,7 +1092,7 @@ void test_online_menu() {
     wp::options::take_keyboard_request();
     CHECK(wp::online::clean_code("k7-pol") == "K7P01" && !wp::online::valid_code("K7P01") && wp::online::valid_code("K7P01Z"));
     CHECK(wp::online::host("Host", 0, false));
-    CHECK(wp::online::running() && (wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.local", "online.players", "online.leave", "online.color", "online.names", "online.volume"}));
+    CHECK(wp::online::running() && (wp::options::tab_keys(8) == std::vector<std::string>{"online.status", "online.local", "online.players", "online.leave", "online.color", "online.hero", "online.names", "online.volume"}));
     wp::online::leave();
     CHECK(!wp::online::running() && wp::online::state() == wp::online::State::Off);
     CHECK(!wp::online::join("nope", "Guest", 1) && wp::online::state() == wp::online::State::Failed);
@@ -2611,7 +2868,7 @@ void test_options_menu() {
     CHECK(wp::options::shown_value("video.effects", "0") == "Off" && wp::options::shown_value("video.effects", "2") == "High");
     CHECK(std::strcmp(wp::ui::label("video.colors_reset", wp::ui::Language::French), "Couleurs d'origine") == 0);
     CHECK(std::strcmp(wp::ui::label("video.brightness", wp::ui::Language::French), "Luminosité") == 0);
-    CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.photo_mode", "game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", "stats.play_time"}));
+    CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.photo_mode", "game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "game.all_swim", "system.discord", "stats.play_time"}));
     CHECK((wp::options::tab_keys(7) == std::vector<std::string>{"saves.cloud_status", "saves.cloud_create", "saves.cloud_enter", "saves.backups"}));
     CHECK((wp::options::tab_keys(2) == std::vector<std::string>{"audio.volume", "audio.mute", "audio.wiimote_speaker"}));
     CHECK((wp::options::tab_keys(6) == std::vector<std::string>{"cheats.fly_camera", "cheats.need_save"}));
@@ -2718,9 +2975,11 @@ void test_options_menu() {
     CHECK(wp::settings::flag("game.save_photos", nullptr));
     CHECK(rows[5].key == "game.hard_mode" && rows[5].kind == wp::options::Kind::Toggle && rows[5].live);
     CHECK(!wp::settings::flag("game.hard_mode", nullptr));
-    menu.select(7);
+    CHECK(rows[6].key == "game.all_swim" && rows[6].kind == wp::options::Kind::Toggle && rows[6].live);
+    CHECK(wp::settings::flag("game.all_swim", nullptr));
+    menu.select(8);
     rows = menu.rows();
-    CHECK(rows[7].kind == wp::options::Kind::Info && !rows[7].value.empty() && rows[7].live);
+    CHECK(rows[8].kind == wp::options::Kind::Info && !rows[8].value.empty() && rows[8].live);
     CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.handle(wp::options::Action::Next).empty());
     CHECK(menu.handle(wp::options::Action::Previous).empty() && !menu.capturing());
 
@@ -3531,6 +3790,8 @@ void test_options_render() {
         CHECK(wp::hint::key_preview("hint.skip_movie", "Tab", 0.5, height).width > wp::hint::key_preview("hint.skip_movie", "", 0.5, height).width);
         CHECK(wp::hint::note_preview({"HD", "1", "2"}, 0.5, height).width > 0);
         CHECK(wp::hint::player_preview("Nina", "a rejoint", 0x4CB050, 2, false, height).width > 0);
+        CHECK(wp::hint::scores_preview("Scores", {{"1. Nina", "12 500"}, {"2. Sacha", "9 000"}}, height).width > 0);
+        CHECK(wp::hint::players_preview({{0, true}, {3, false}}, height).width > 0);
     }
     if (prefix) {
         std::vector<uint8_t> save(wp::game::kSaveDataSize, 0);
@@ -3589,6 +3850,7 @@ void test_options_render() {
         save_menu_png(wp::hint::key_preview("hint.hold_skip_scene", "Tab", 0.6, 1080), std::string(prefix) + "_touche_fr.png");
         save_menu_png(wp::hint::key_preview("hint.open_settings", "F1", -1.0, 1080), std::string(prefix) + "_reglages_fr.png");
         save_menu_png(wp::hint::note_preview({"Textures HD \xC2\xB7 Agrandissement", "1240 sur 2015 \xC2\xB7 environ 6 min"}, 0.61, 1080), std::string(prefix) + "_hd_fr.png");
+        save_menu_png(wp::hint::scores_preview("Scores de l'attraction", {{"1. Nina", "12 500"}, {"2. Sacha", "9 000"}}, 1080), std::string(prefix) + "_scores.png");
         save_menu_png(wp::hint::player_preview("Nina", "a rejoint la partie", 0x4CB050, 2, false, 1080), std::string(prefix) + "_joueur_fr.png");
         save_menu_png(wp::hint::player_preview("Sacha", "a quitt\xC3\xA9 la partie", 0xFFD83D, 0, true, 1080), std::string(prefix) + "_parti_fr.png");
         save_menu_png(wp::hint::player_preview("", "Reconnexion...", 0xFFFFFF, -1, false, 1080), std::string(prefix) + "_etat_fr.png");
@@ -3862,7 +4124,11 @@ int main() {
     test_disc_drive();
     test_save_backups();
     test_presence();
+    test_npc_leads();
+    test_coop_rules();
     test_chat();
+    test_text_entry();
+    test_presence_relay();
     test_presence_rejoin();
     test_presence_session();
     test_discord_invite();

@@ -46,6 +46,12 @@ bool read_file(const std::string& path, std::vector<uint8_t>& data) {
     return true;
 }
 
+uint32_t g_host_block = 0;
+
+}
+
+uint32_t host_block() {
+    return g_host_block;
 }
 
 bool init_boot_memory(const std::string& extracted_directory) {
@@ -59,6 +65,7 @@ bool init_boot_memory(const std::string& extracted_directory) {
     }
     const uint32_t fst_address = (kMem1End - static_cast<uint32_t>(fst.size())) & ~0x1Fu;
     const uint32_t bi2_address = fst_address - kBi2Size;
+    g_host_block = (bi2_address - kHostBlockSize) & ~0x1Fu;
     std::memcpy(host(0x80000000), header.data(), kHeaderSize);
     std::memcpy(host(bi2_address), bi2.data(), bi2.size());
     std::memcpy(host(fst_address), fst.data(), fst.size());
@@ -67,7 +74,7 @@ bool init_boot_memory(const std::string& extracted_directory) {
     wr32(0x80000024, 1);
     wr32(0x80000028, kMem1Size);
     wr32(0x8000002C, 0x00000023);
-    wr32(0x80000034, fst_address);
+    wr32(0x80000034, g_host_block);
     wr32(0x80000038, fst_address);
     wr32(0x8000003C, static_cast<uint32_t>(fst.size()));
     char region = static_cast<char>(header[3]);
@@ -94,7 +101,7 @@ bool init_boot_memory(const std::string& extracted_directory) {
     wr32(0x80003100, kMem1Size);
     wr32(0x80003104, kMem1Size);
     wr32(0x80003108, kMem1End);
-    wr32(0x80003110, fst_address);
+    wr32(0x80003110, g_host_block);
     wr32(0x80003114, 0xDEADBEEF);
     wr32(0x80003118, kMem2Size);
     wr32(0x8000311C, kMem2Size);

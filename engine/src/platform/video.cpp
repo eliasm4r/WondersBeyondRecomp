@@ -20,11 +20,14 @@
 #include <vector>
 
 #include "wp/chat.h"
+#include "wp/text_entry.h"
 #include "wp/dsp.h"
 #include "wp/free_camera.h"
 #include "wp/game.h"
 #include "wp/gx.h"
 #include "wp/ghosts.h"
+#include "wp/gamepad.h"
+#include "wp/hint.h"
 #include "wp/gx_render.h"
 #include "wp/input.h"
 #include "wp/keymap.h"
@@ -240,6 +243,7 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     case WM_KEYDOWN: {
         bool repeat = (lparam & (1 << 30)) != 0;
+        gamepad::note_keyboard();
         if (wparam == VK_F11 && !repeat) {
             set_fullscreen(window, !g_fullscreen);
             settings::store("video.fullscreen", g_fullscreen ? "1" : "0");
@@ -250,6 +254,17 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             if (!repeat) {
                 options::toggle_menu(window);
             }
+            return 0;
+        }
+        if (entry::active()) {
+            if (wparam == 'V' && GetKeyState(VK_CONTROL) < 0) {
+                entry::paste(clipboard());
+            } else {
+                entry::key(static_cast<int>(wparam), repeat);
+            }
+            return 0;
+        }
+        if (wparam == 'M' && !repeat && options::open_online_from_title(window)) {
             return 0;
         }
         if (toggle_overlay(window, wparam, lparam)) {
@@ -278,6 +293,20 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
         return DefWindowProc(window, message, wparam, lparam);
     }
     case WM_CHAR:
+        if (entry::active()) {
+            if (wparam >= 0x20 && GetKeyState(VK_CONTROL) >= 0) {
+                char ansi = static_cast<char>(wparam);
+                wchar_t wide = 0;
+                char utf8[8] = {};
+                if (MultiByteToWideChar(CP_ACP, 0, &ansi, 1, &wide, 1) == 1) {
+                    int size = WideCharToMultiByte(CP_UTF8, 0, &wide, 1, utf8, sizeof utf8 - 1, nullptr, nullptr);
+                    if (size > 0) {
+                        entry::text(std::string(utf8, static_cast<size_t>(size)));
+                    }
+                }
+            }
+            return 0;
+        }
         if (!options::menu_open() && chat::open()) {
             std::string typed = typed_text(wparam);
             if (!typed.empty()) {
@@ -333,9 +362,21 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
             apply_option(window, options::menu_click(window, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), message == WM_RBUTTONDOWN));
             return 0;
         }
+        if (message == WM_LBUTTONDOWN && options::title_screen()) {
+            RECT client{};
+            GetClientRect(window, &client);
+            if (hint::hit(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), client.right, client.bottom) && options::open_online_from_title(window)) {
+                return 0;
+            }
+        }
         note_press(message == WM_LBUTTONDOWN ? VK_LBUTTON : VK_RBUTTON);
         return DefWindowProc(window, message, wparam, lparam);
     case WM_MOUSEMOVE:
+        if (!options::menu_open() && options::title_screen()) {
+            RECT client{};
+            GetClientRect(window, &client);
+            hint::hover_sign(hint::hit(GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam), client.right, client.bottom));
+        }
         if (options::menu_open()) {
             options::menu_hover(window, GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam));
             if (wparam & MK_LBUTTON) {

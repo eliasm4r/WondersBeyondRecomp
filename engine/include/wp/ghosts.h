@@ -28,6 +28,7 @@ struct Marker {
     std::array<float, 3> position{};
     std::string name;
     uint32_t color = 0xFFFFFF;
+    bool waiting = false;
 };
 
 bool to_picture(const Projection& projection, const View& view, const std::array<float, 3>& point, float& u, float& v);

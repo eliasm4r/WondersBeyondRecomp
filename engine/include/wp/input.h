@@ -62,6 +62,10 @@ uint32_t keyboard_buttons(const keymap::Bindings& keys, const std::function<bool
 void upgrade_bindings();
 void set_blocked(bool blocked);
 void set_chat_blocked(bool blocked);
+void set_masked_buttons(uint32_t buttons);
+void set_injected_buttons(uint32_t buttons);
+void set_seats(uint32_t own, uint32_t count);
+void set_seat_buttons(uint32_t seat, uint32_t buttons);
 bool gamepad_in_use();
 /// For a mode that reads the devices itself, while the game gets nothing from them.
 void note_gamepad(bool used);

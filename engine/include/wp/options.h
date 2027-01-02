@@ -54,6 +54,7 @@ constexpr bool tab_shown(size_t) { return true; }
 #endif
 
 const char* tab_label(size_t tab);
+size_t tab_of(const char* label_key);
 std::vector<std::string> tab_keys(size_t tab, Device device = Device::Keyboard);
 Kind kind(const std::string& key);
 bool live(const std::string& key);
@@ -64,6 +65,8 @@ bool code_entry_key(unsigned key);
 bool type_code(const char* text);
 bool code_entry_open();
 bool text_field_open();
+std::string online_status_line();
+bool take_coop_asked();
 bool name_field_open();
 // by_key: the key that opened it also types its letter, which is not part of the search.
 void open_search(bool by_key = false);

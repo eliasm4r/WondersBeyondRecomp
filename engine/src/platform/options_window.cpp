@@ -1,6 +1,7 @@
 #include "wp/options_window.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <string>
@@ -169,6 +170,8 @@ bool menu_capturing() {
     return g_menu.open() && g_menu.capturing();
 }
 
+std::atomic<bool> g_title_screen{false};
+
 void toggle_menu(void* window) {
     if (!g_menu.open() && !menu_enabled()) {
         return;
@@ -176,6 +179,28 @@ void toggle_menu(void* window) {
     g_menu.set_open(!g_menu.open());
     sync(window);
     log::write("options", "menu %s", g_menu.open() ? "opened" : "closed");
+}
+
+void set_title_screen(bool on) {
+    g_title_screen = on;
+}
+
+bool title_screen() {
+    return g_title_screen;
+}
+
+std::atomic<bool> g_coop_asked{false};
+
+bool open_online_from_title(void*) {
+    if (!g_title_screen || g_menu.open() || !menu_enabled()) {
+        return false;
+    }
+    g_coop_asked = true;
+    return true;
+}
+
+bool take_coop_asked() {
+    return g_coop_asked.exchange(false);
 }
 
 std::string menu_key(void* window, unsigned key, bool repeat) {
@@ -379,6 +404,9 @@ std::string poll_gamepads(void* window) {
     uint32_t fired = repeat.update(focused ? gamepad::menu_buttons() : 0, now);
     if (fired & gamepad::kMenuToggle) {
         toggle_menu(window);
+        return "";
+    }
+    if ((fired & gamepad::kMenuSync) && open_online_from_title(window)) {
         return "";
     }
     if (!g_menu.open() || fired == 0) {

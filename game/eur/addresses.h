@@ -18,6 +18,14 @@ constexpr uint32_t kAddSceneParameter = 0x80207730;
 constexpr uint32_t kAttractionIdName = 0x8045394c;
 constexpr uint32_t kMovieName = 0x804b0360;
 constexpr uint32_t kHudLayoutReturn = 0x80143248;
+constexpr uint32_t kChallengeName = 0x80453940;
+constexpr uint32_t kPlayerNumName = 0x8045395c;
+constexpr uint32_t kOsGetTime = 0x802979c0;
+constexpr uint32_t kMultiName = 0x804b03e0;
+constexpr uint32_t kSingleName = 0x804b03d8;
+constexpr uint32_t kLobbyAttractionName = 0x80453a94;
+constexpr uint32_t kLobbySkipName = 0x80453ad0;
+constexpr uint32_t kLobbyHeroName = 0x80453ae0;
 
 // game.cpp
 constexpr uint32_t kSaveReady = 0x801313e0;
@@ -38,6 +46,7 @@ constexpr uint32_t kMoviePlayer = 0x804cf758;
 constexpr uint32_t kVoices = 0x804b1b10;
 constexpr uint32_t kVoiceCount = 0x804b1b1c;
 constexpr uint32_t kResumeCallback = 0x802b7060;
+constexpr uint32_t kActionPressed = 0x800f19e8;
 
 // matrix.cpp
 constexpr uint32_t kMatrixUnit = 0x804b0768;
@@ -64,8 +73,6 @@ constexpr uint32_t kPlayMotion = 0x800c6c50;
 constexpr uint32_t kUnregister = 0x800d8040;
 constexpr uint32_t kDestroy = 0x800d3d30;
 constexpr uint32_t kPokemonTable = 0x8044f740;
-constexpr uint32_t kWait = 0x804af8b8;
-constexpr uint32_t kRun = 0x804ada48;
 constexpr uint32_t kSceneManager = 0x804bae98;
 constexpr uint32_t kModelNames = 0x800fcef0;
 constexpr uint32_t kResources = 0x80072700;
@@ -82,11 +89,64 @@ constexpr uint32_t kArrayNew = 0x803ff560;
 constexpr uint32_t kBeamMake = 0x80063d10;
 constexpr uint32_t kBeamUnmake = 0x80063d50;
 constexpr uint32_t kGroupMatches = 0x80062570;
+constexpr uint32_t kDestroyReturnFirst = 0x800c3590;
+constexpr uint32_t kDestroyReturnSecond = 0x800c35b0;
 
 // reverb.cpp
 constexpr uint32_t kReverbZero = 0xFFFFADCC;
 constexpr uint32_t kReverbOne = 0xFFFFADD0;
 constexpr uint32_t kLateScale = 0xFFFFADD4;
 constexpr uint32_t kCrosstalkScale = 0xFFFFADD8;
+
+// coop_menu.cpp
+constexpr uint32_t kPageVtable = 0x80458614;
+constexpr uint32_t kStartFile = 0x801840e0;
+constexpr uint32_t kListInput = 0x80157630;
+constexpr uint32_t kListOpen = 0x80157ff0;
+constexpr uint32_t kLoaderStart = 0x80184300;
+constexpr uint32_t kLoaderStep = 0x80184370;
+constexpr uint32_t kFileMenuOpenReturn = 0x8015723c;
+constexpr uint32_t kConfirmMaskOffset = 0x6ab0;
+constexpr uint32_t kBackMaskOffset = 0x6aac;
+
+// coop_steps.cpp
+constexpr uint32_t kDispatch = 0x80050ba0;
+
+// coop_world.cpp
+constexpr uint32_t kObjectTables = 0x80076750;
+constexpr uint32_t kNumberOf = 0x800b4150;
+constexpr uint32_t kHitTaken = 0x8009c810;
+constexpr uint32_t kFirstChallengeTable = 0x80436000;
+constexpr uint32_t kPastChallengeTables = 0x80440000;
+constexpr uint32_t kHitCode = 0x8009d030;
+constexpr uint32_t kHitCodeEnd = 0x8009d100;
+
+// puppets.cpp
+constexpr uint32_t kLoadFile = 0x800169f0;
+constexpr uint32_t kFileReady = 0x80017290;
+constexpr uint32_t kReleaseFile = 0x80017a30;
+constexpr uint32_t kAllocate = 0x8000dc00;
+
+// modifiers.cpp
+constexpr uint32_t kPlayMode = 0x804bb280;
+constexpr uint32_t kEffectPlaced = 0x800a10a0;
+constexpr uint32_t kWaterWallReturn = 0x800dfe30;
+constexpr uint32_t kMotionStart = 0x800912a0;
+
+// attractions.cpp
+constexpr uint32_t kExitEndSceneReturn = 0x80204684;
+constexpr uint32_t kSelectAnswer = 0x8016ffe0;
+constexpr uint32_t kWindowInput = 0x8016f110;
+constexpr uint32_t kFindSceneParameter = 0x80207970;
+constexpr uint32_t kRandState = 0x804b0d40;
+constexpr uint32_t kSceneSetupRand = 0x80133860;
+constexpr uint32_t kInputManager = 0x800725b0;
+constexpr uint32_t kInputStart = 0x802d3180;
+constexpr uint32_t kRemoteManager = 0x800768d0;
+constexpr uint32_t kRemoteAdd = 0x80065f10;
+constexpr uint32_t kLoopBegin = 0x8002cc90;
+constexpr uint32_t kLoopEnd = 0x8002d164;
+constexpr uint32_t kLoopMode = 0x804ac6e8;
+constexpr uint32_t kLoopPhase = 0x804ac6e0;
 
 }

@@ -7,9 +7,13 @@
 
 #include "addresses.h"
 #include "attractions.h"
+#include "coop_menu.h"
+#include "coop_steps.h"
+#include "coop_world.h"
 #include "modifiers.h"
 #include "prompts.h"
 #include "puppets.h"
+#include "swim_animations.h"
 #include "wp/audio.h"
 #include "wp/control_names.h"
 #include "wp/cpu.h"
@@ -167,6 +171,10 @@ const Description& description() {
 // 30 Hz, and it runs one logic step per input tick. Giving the frame alarm the input period renders every step.
 // The loop applies a pending period by itself (0x8000efa0). Movies advance one picture per rendered frame, so they
 // keep 30 fps while their file is being streamed.
+void disc_mounted() {
+    swim::build();
+}
+
 void retrace() {
     next_lookup_retrace();
     constexpr uint32_t kPeriod = 0x38;
@@ -193,7 +201,11 @@ void retrace() {
 }
 
 void keep_remote_connected(Cpu& c) {
-    log::write("input", "kept Wii Remote %u connected when the game asked to drop it", c.r[3] + 1);
+    static uint32_t told = 0;
+    if (c.r[3] < 32 && !(told & (1u << c.r[3]))) {
+        told |= 1u << c.r[3];
+        log::write("input", "kept Wii Remote %u connected when the game asked to drop it", c.r[3] + 1);
+    }
     c.r[3] = 0;
 }
 
@@ -515,9 +527,38 @@ void frame_step(Cpu& c, HleFunction original) {
     original(c);
 }
 
-void kpad_read(Cpu& c, HleFunction original) {
-    uint32_t channel = c.r[3];
+// A story script can call a Pokemon the zone did not load; the game would use the missing one and crash.
+void pokemon_appear(Cpu& c, HleFunction original) {
+    constexpr uint32_t kNoPokemon = 0xffffffffu;
+    if (c.r[4] == kNoPokemon) {
+        log::write("game", "a story script calls a Pokemon that is not in the zone");
+        return;
+    }
     original(c);
+}
+
+void pad_pressed(Cpu& c, HleFunction original) {
+    constexpr uint32_t kActionTalk = 1;
+    bool talk = c.lr == kActionPressed && c.r[30] == kActionTalk;
+    uint32_t target = c.r[31];
+    original(c);
+    if (talk) {
+        constexpr uint32_t kObjectManager = 0xffffc9d0;
+        constexpr uint32_t kObjectSpecies = 0xa;
+        bool pressed = c.r[3] != 0;
+        Cpu kept = c;
+        c.r[3] = rd32(c.r[13] + kObjectManager);
+        c.r[4] = target;
+        call(c, kFindObject);
+        uint32_t species = c.r[3] != 0 ? rd16(c.r[3] + kObjectSpecies) : 0;
+        c = kept;
+        c.r[3] = coop_talk_pressed(target, species, pressed);
+    }
+}
+
+void kpad_read_counted(Cpu& c, HleFunction original) {
+    uint32_t channel = c.r[3];
+    kpad_read(c, original);
     wiimote::game_read(channel);
 }
 
@@ -852,8 +893,10 @@ constexpr uint8_t kMovieEnded = 5;
 constexpr uint32_t kMovieSceneStarted = 0x1c;
 constexpr uint32_t kSkipButtons = input::kButtonA | input::kButtonPlus;
 constexpr int64_t kSkipHoldMs = 800;
+constexpr int64_t kSkipSharedMs = 1000;
 constexpr float kChargeVeil = 0.35f;
 constexpr double kVeilOut = 0.35;
+constexpr double kMenuVeilOut = 0.15;
 constexpr double kVeilIn = 0.6;
 constexpr double kVeilRelease = 0.2;
 constexpr int64_t kMovieVeilLongestMs = 4000;
@@ -863,9 +906,11 @@ struct MovieSkip {
     bool armed = false;
     int64_t since = 0;
     bool charging = false;
+    bool wanted = false;
 };
 
 MovieSkip g_movie_skip;
+int64_t g_movie_skipped = 0;
 int64_t g_movie_veiled = 0;
 
 void lift_movie_veil(double delay) {
@@ -907,10 +952,28 @@ bool movie_skip_step(uint32_t owner, bool playing) {
     if (!held) {
         skip.armed = true;
         skip.since = 0;
-    } else if (skip.armed && skip.since == 0) {
+    } else if (skip.armed && skip.since == 0 && !skip.wanted) {
         skip.since = steady_ms();
     }
     int64_t held_for = skip.since != 0 ? steady_ms() - skip.since : 0;
+    skip.wanted = playing && (skip.wanted || (enabled() && held_for >= kSkipHoldMs));
+    if (coop_skip_ready(skip.wanted, g_movie_skipped != 0 && steady_ms() - g_movie_skipped < kSkipSharedMs)) {
+        log::write("game", "movie skipped");
+        wr8(kMoviePlayer + kMovieState, kMovieEnded);
+        skip.armed = false;
+        skip.since = 0;
+        skip.charging = false;
+        skip.wanted = false;
+        gx::set_veil(1.0f, kVeilOut);
+        g_movie_veiled = steady_ms();
+        g_movie_skipped = g_movie_veiled;
+        hint::hide();
+        return true;
+    }
+    if (skip.wanted) {
+        skip.armed = false;
+        skip.since = 0;
+    }
     if (!enabled() || !playing || skip.since == 0) {
         if (skip.charging) {
             skip.charging = false;
@@ -918,17 +981,6 @@ bool movie_skip_step(uint32_t owner, bool playing) {
         }
         hint::hide();
         return false;
-    }
-    if (held_for >= kSkipHoldMs) {
-        log::write("game", "movie skipped");
-        wr8(kMoviePlayer + kMovieState, kMovieEnded);
-        skip.armed = false;
-        skip.since = 0;
-        skip.charging = false;
-        gx::set_veil(1.0f, kVeilOut);
-        g_movie_veiled = steady_ms();
-        hint::hide();
-        return true;
     }
     if (!skip.charging) {
         skip.charging = true;
@@ -970,6 +1022,7 @@ struct SceneSkip {
     int64_t started = 0;
     bool hinted = false;
     bool confirming = false;
+    bool wanted = false;
     uint64_t normal = 0;
     uint64_t step = 0;
     uint64_t message_waits = 0;
@@ -987,6 +1040,7 @@ void set_input_period(Cpu& c, uint64_t period) {
 
 void message_update(Cpu& c, HleFunction original) {
     uint32_t message = c.r[3];
+    coop_message_window(message);
     uint32_t state = rd32(message + kMessageState);
     if (g_scene_skip.active && state == kMessageWaiting) {
         wr8(message + kMessageFlags, static_cast<uint8_t>(rd8(message + kMessageFlags) | kMessageConfirmed));
@@ -1022,6 +1076,36 @@ void temp_pool_alloc(Cpu& c, HleFunction original) {
 
 }
 
+void rush_menus(Cpu& c, bool active) {
+    static bool rushing = false;
+    static uint64_t normal = 0;
+    if (active != rushing) {
+        rushing = active;
+        gx::set_veil(active ? 1.0f : 0.0f, active ? kMenuVeilOut : kVeilOut);
+        set_retrace_speed(active ? kSkipRetraceSpeed : 1);
+        audio::set_silenced(active);
+        log::write("coop", active ? "menus hidden while they change" : "menus shown again");
+    }
+    uint64_t period = read_u64(kInputAlarm + kAlarmPeriod);
+    if (active && normal == 0) {
+        normal = period;
+    }
+    if (normal != 0 && period != (active ? normal / kSkipSpeed : normal)) {
+        set_input_period(c, active ? normal / kSkipSpeed : normal);
+    }
+    if (!active) {
+        normal = 0;
+    }
+}
+
+bool scene_skipping() {
+    return g_scene_skip.active;
+}
+
+bool movie_playing() {
+    return g_lone_movie || (g_movie_scene_seen != 0 && steady_ms() - g_movie_scene_seen <= kLoneMovieMs);
+}
+
 bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     static const settings::LiveFlag enabled("game.skip_movies", "WP_SKIP_MOVIES");
     SceneSkip& state = g_scene_skip;
@@ -1055,15 +1139,23 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
     if (!held) {
         state.armed = usable;
         state.since = 0;
-    } else if (state.armed && state.since == 0) {
+    } else if (state.armed && state.since == 0 && !state.wanted) {
         state.since = now;
     }
     int64_t held_for = state.since != 0 ? now - state.since : 0;
     if (state.since != 0 && held_for >= kSkipHoldMs) {
-        active = true;
-        state.started = now;
+        state.wanted = true;
         state.since = 0;
         state.armed = false;
+    }
+    if (!scene || active) {
+        state.wanted = false;
+    }
+    bool movie_shown = movie_playing() || (g_movie_skipped != 0 && now - g_movie_skipped < kSkipSharedMs);
+    if (!movie_shown && coop_skip_ready(state.wanted, active)) {
+        active = true;
+        state.started = now;
+        state.wanted = false;
     }
     bool charging = !active && state.since != 0;
     if (charging != state.charging) {
@@ -1188,13 +1280,13 @@ HookFunction hook(const char* name) {
                    {"FindResourceByName", find_resource_by_name},
                    {"FindResourceByNameOther", find_resource_by_name},
                    {"FindResourceByNumber", find_resource_by_number},
-                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"PickScene", pick_scene}, {"SceneManagerRunBegin", scene_manager_run_begin},
+                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"PokemonAppear", pokemon_appear}, {"FileMenuInput", file_menu_input}, {"FileListStep", file_list_step}, {"SceneManagerRunBegin", scene_manager_run_begin}, {"LoopPhaseRun", loop_phase_run},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
-                   {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
-                   {"DanceJudge", dance_judge}, {"KPADRead", kpad_read}, {"FrameStep", frame_step}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
+                   {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step}, {"CharacterStop", puppets_character_stop},
+                   {"DanceJudge", dance_judge}, {"BashStep", bash_step}, {"FlightScore", flight_score}, {"CakeScore", cake_score}, {"KPADRead", kpad_read_counted}, {"FrameStep", frame_step}, {"PokemonChoiceInput", pokemon_choice_input}, {"Rand", rand_hook}, {"MessageTextByIndex", message_text_by_index}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
-                   {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
-                   {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},
+                   {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"MessageBubbleStep", message_bubble_step}, {"LayoutDraw", layout_draw}, {"MusicPlay", music_play}, {"PadPressed", pad_pressed},
+                   {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage}, {"HitTaken", hit_taken}, {"HitStep", hit_step}, {"StepStart", step_start}, {"ChallengeStatus", challenge_status}, {"BattleStep", battle_step},
                    {"AudioSystemInit", audio_hardware_setup}, {"AudioRateConverterInit", audio_hardware_setup}, {"MixerDspInit", audio_hardware_setup},
                    {"DspCheckMailToDsp", dsp_mail_taken}, {"AuxAInput", aux_buffer<0, false>}, {"AuxAOutput", aux_buffer<0, true>},
                    {"AuxBInput", aux_buffer<1, false>}, {"AuxBOutput", aux_buffer<1, true>}, {"AuxCInput", aux_buffer<2, false>},

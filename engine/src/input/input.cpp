@@ -38,6 +38,7 @@ std::atomic<int64_t> g_wheel_down{0};
 std::atomic<bool> g_blocked{false};
 std::atomic<bool> g_chat_blocked{false};
 std::atomic<bool> g_auto_confirm{false};
+std::atomic<uint32_t> g_injected_buttons{0};
 std::atomic<uint32_t> g_auto_confirm_buttons{kButtonA};
 #ifdef __SWITCH__
 // There is no keyboard, so the prompts name controller buttons from the start.
@@ -45,6 +46,7 @@ std::atomic<bool> g_gamepad_in_use{true};
 #else
 std::atomic<bool> g_gamepad_in_use{false};
 #endif
+std::atomic<uint32_t> g_masked_buttons{0};
 constexpr float kPadAimMove = 0.03f;
 constexpr float kStickAim = 0.2f;
 constexpr int64_t kConfirmPeriod = 500;
@@ -282,7 +284,14 @@ uint32_t mouse_motion(MouseMotionState& state, bool active, long x, long y, int6
     return now < state.until ? state.held : 0;
 }
 
+std::atomic<uint32_t> g_seats{0};
+std::atomic<uint32_t> g_own_seat{0};
+std::atomic<uint32_t> g_seat_buttons[4];
+
 bool wakes_remote(uint32_t channel) {
+    if (channel != 0 && channel < g_seats.load()) {
+        return true;
+    }
     Sample current = sample(channel);
     if ((current.buttons & ~kMotionSideways) != 0) {
         return true;
@@ -301,7 +310,22 @@ bool wakes_remote(uint32_t channel) {
     return moved;
 }
 
+
+void set_seats(uint32_t own, uint32_t count) {
+    g_own_seat = own;
+    g_seats = count;
+}
+
+void set_seat_buttons(uint32_t seat, uint32_t buttons) {
+    if (seat < 4) {
+        g_seat_buttons[seat] = buttons;
+    }
+}
+
 bool connected(uint32_t channel) {
+    if (channel < g_seats.load()) {
+        return true;
+    }
     return channel == 0 || gamepad::connected(channel);
 }
 
@@ -449,6 +473,10 @@ Sample device_sample(uint32_t channel) {
     return result;
 }
 
+void set_injected_buttons(uint32_t buttons) {
+    g_injected_buttons = buttons;
+}
+
 void set_auto_confirm(bool enabled, uint32_t buttons) {
     g_auto_confirm_buttons = buttons;
     g_auto_confirm = enabled;
@@ -495,8 +523,24 @@ void set_chat_blocked(bool blocked) {
     g_chat_blocked = blocked;
 }
 
+void set_masked_buttons(uint32_t buttons) {
+    g_masked_buttons = buttons;
+}
+
 Sample sample(uint32_t channel) {
+    uint32_t seats = g_seats.load();
+    if (seats > 0 && channel < seats && channel != g_own_seat.load()) {
+        Sample remote;
+        remote.buttons = g_seat_buttons[channel].load() | kMotionSideways;
+        return remote;
+    }
+    if (seats > 0 && channel < seats) {
+        channel = 0;
+    }
     Sample result = device_sample(channel);
+    if (attraction::mode() == attraction::Mode::None) {
+        result.buttons &= ~g_masked_buttons.load();
+    }
     uint32_t held = result.buttons & ~kMotionSideways;
     bool waiting = channel < 4 && g_release_wait[channel].load();
     if (blocked() || (waiting && held != 0)) {
@@ -505,6 +549,9 @@ Sample sample(uint32_t channel) {
     }
     if (waiting) {
         g_release_wait[channel] = false;
+    }
+    if (channel == 0) {
+        result.buttons |= g_injected_buttons.load();
     }
     if (channel == 0 && g_auto_confirm.load() && now_ms() % kConfirmPeriod < kConfirmLength) {
         result.buttons |= g_auto_confirm_buttons.load();

@@ -1,23 +1,35 @@
 #include "addresses.h"
 #include "modifiers.h"
+#include "coop_menu.h"
 
+#include "attractions.h"
 #include "puppets.h"
+#include "coop.h"
+#include "coop_rules.h"
+#include "coop_world.h"
+#include "swim_animations.h"
 
 #include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <iterator>
 #include <cstring>
+#include <functional>
+#include <map>
 #include <string>
 #include <vector>
 
+#include "wp/cpu.h"
 #include "wp/disc.h"
 #include "wp/ghosts.h"
+#include "wp/input.h"
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/online.h"
 #include "wp/settings.h"
+#include "wp/ui_text.h"
 
 namespace wp::game {
 
@@ -26,6 +38,14 @@ namespace {
 using namespace address;
 constexpr uint32_t kSaveData = 0x48;
 constexpr uint32_t kSaveBerries = 0x1474;
+constexpr uint32_t kSaveHero = 0x14a9;
+constexpr uint32_t kSaveHeroes = 0x14a8;
+constexpr int kSwitchMenuFrames = 30;
+constexpr uint32_t kPlayModeFree = 1;
+constexpr uint32_t kSaveChapter = 0;
+constexpr uint16_t kFirstChapter = 90;
+constexpr uint16_t kNewGameChapter = 90;
+constexpr const char* kHeroNames[] = {"pikachu", "oshawott", "snivy", "tepig"};
 constexpr int32_t kMaxBerries = 99999;
 constexpr uint32_t kTopSpeed = 0x30;
 constexpr std::array<uint32_t, 5> kSpeedFields = {0x28, 0x2c, 0x30, 0x38, 0x3c};
@@ -38,6 +58,8 @@ constexpr uint32_t kOtherLife = 0x64;
 constexpr float kHardSpeed = 1.25f;
 constexpr float kHardDamage = 1.5f;
 constexpr float kHardLife = 1.5f;
+constexpr float kChasePerPlayer = 0.2f;
+constexpr float kChaseMost = 1.4f;
 constexpr int kFighterFrames = 1800;
 constexpr uint32_t kPastPointers = 0x81800000;
 constexpr uint32_t kMoveFrame = 0x20;
@@ -67,6 +89,33 @@ constexpr uint32_t kCameraFollowed = 0xb8;
 constexpr uint32_t kObjectHandle = 0x4;
 uint32_t g_controlled_accessor = 0;
 constexpr uint32_t kWholeBody = 0xffffffff;
+constexpr uint32_t kOshawott = 1;
+constexpr uint32_t kFieldCollisionModule = 0x2c;
+constexpr uint32_t kSwimFrame = 0x200;
+constexpr uint32_t kSwimVectors = 0x100;
+constexpr uint32_t kModelSlot = 0x2c;
+constexpr uint32_t kPlaySoundSlot = 0x60;
+constexpr uint32_t kEffectStopSlot = 0xa4;
+constexpr uint32_t kWaterEffectFlags = 0x1f;
+constexpr uint32_t kIdleRipple = 0x6001002b;
+constexpr uint32_t kSwimWake = 0x6001002c;
+constexpr uint32_t kSplash = 0x6001002d;
+constexpr uint32_t kSplashRing = 0x6001002e;
+constexpr uint32_t kSplashSound = 0x407;
+constexpr uint32_t kJumpSound = 0x408;
+constexpr uint32_t kStrokeSound = 0x409;
+constexpr float kJumpSplashScale = 0.9f;
+constexpr uint32_t kFloorPolygon = 0x60;
+constexpr uint32_t kPolygonGroups = 0x32;
+constexpr uint32_t kNoEffect = 0xffffffff;
+constexpr uint32_t kFireEffects = 0x20020000;
+constexpr uint32_t kFireCharge = 0x2002001d;
+constexpr uint32_t kSwimmerCollision = 0x40;
+constexpr uint32_t kWaterCollision = 0x80;
+constexpr uint32_t kJumpCollision = 0x1e;
+constexpr uint32_t kStatusModule = 0x18;
+constexpr uint32_t kStatusNow = 0x8;
+constexpr uint32_t kStatusJump = 13;
 constexpr uint32_t kLongestMotion = 16;
 std::string g_motion;
 uint32_t g_motion_flags = 0;
@@ -78,6 +127,7 @@ constexpr uint32_t kShotAge = 0x20;
 constexpr uint32_t kShotEffectAge = 4;
 constexpr uint32_t kSoundOwner = 0x8;
 constexpr int kEventFrames = 20;
+constexpr int kStoryEventFrames = 150;
 uint32_t g_sound_module = 0;
 uint32_t g_effect_module = 0;
 std::array<float, 3> g_controlled_position{};
@@ -110,10 +160,14 @@ std::array<float, 3> vector_at(uint32_t address) {
     return {rdf32(address), rdf32(address + 4), rdf32(address + 8)};
 }
 
+}
+
 void record(presence::Event event) {
     event.serial = ++g_event_serial;
     g_recent.push_back({g_event_frame, event});
 }
+
+namespace {
 
 std::array<float, 3> from_player(const std::array<float, 3>& point) {
     return {point[0] - g_controlled_position[0], point[1] - g_controlled_position[1], point[2] - g_controlled_position[2]};
@@ -202,22 +256,37 @@ bool chased(uint32_t accessor) {
 
 }
 
+std::array<float, 3> keep_publishing() {
+    g_shown.valid = g_shown.character != 0 || g_shown.position != std::array<float, 3>{};
+    return g_shown.position;
+}
+
+std::array<float, 3> hero_position() {
+    return g_shown.position;
+}
+
+std::vector<presence::Event> fresh_events() {
+    g_event_frame++;
+    g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return g_event_frame - recent.frame > (recent.event.kind == kSharedStep || recent.event.kind == kSharedWin ? kStoryEventFrames : kEventFrames); }), g_recent.end());
+    std::vector<presence::Event> events;
+    for (const RecentEvent& recent : g_recent) {
+        events.push_back(recent.event);
+    }
+    while (events.size() > presence::kMostEvents) {
+        auto dropped = static_cast<std::ptrdiff_t>(event_to_drop(events));
+        events.erase(events.begin() + dropped);
+        g_recent.erase(g_recent.begin() + dropped);
+    }
+    return events;
+}
+
 void publish_player() {
     if (!g_shown.valid || !online::running()) {
         g_shown.valid = false;
         return;
     }
     uint32_t zone = disc::current_field();
-    g_event_frame++;
-    g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return g_event_frame - recent.frame > kEventFrames; }), g_recent.end());
-    if (g_recent.size() > presence::kMostEvents) {
-        g_recent.erase(g_recent.begin(), g_recent.end() - presence::kMostEvents);
-    }
-    std::vector<presence::Event> events;
-    for (const RecentEvent& recent : g_recent) {
-        events.push_back(recent.event);
-    }
-    online::update(g_shown.position, zone, {g_shown.rotation, g_shown.character, g_motion, g_motion_flags, g_motion_serial, 0, std::move(events)});
+    online::update(g_shown.position, zone, {g_shown.rotation, g_shown.character, g_motion, g_motion_flags, g_motion_serial, 0, fresh_events()});
     g_shown.valid = false;
     uint32_t camera = g_render_camera ? g_render_camera : g_field_camera;
     if (!camera) {
@@ -228,9 +297,14 @@ void publish_player() {
     for (const presence::Peer& peer : online::peers()) {
         if (names() && peer.zone != 0 && peer.zone == zone) {
             std::array<float, 3> at = peer.position;
-            puppets_position(peer.id, at);
-            markers.push_back({{at[0], at[1] + kMarkerHeight, at[2]}, peer.name, online::player_color(peer.id)});
+            if (!puppets_position(peer.id, at) && at == std::array<float, 3>{}) {
+                continue;
+            }
+            markers.push_back({{at[0], at[1] + kMarkerHeight, at[2]}, peer.name, online::player_color(peer.id), peer.pose.holds});
         }
+    }
+    if (online::holds()) {
+        markers.push_back({{g_controlled_position[0], g_controlled_position[1] + kMarkerHeight, g_controlled_position[2]}, "", 0, true});
     }
     ghosts::View view;
     for (uint32_t i = 0; i < view.size(); i++) {
@@ -316,8 +390,102 @@ uint32_t save_data(Cpu& c) {
     return manager ? rd32(manager + kSaveData) : 0;
 }
 
+bool g_hero_forced = false;
+bool g_story_started = false;
+
+void start_online_once() {
+    static const bool started = (online::start_from_environment(), true);
+    (void)started;
+}
+
+void force_hero(Cpu& c) {
+    uint32_t data = save_data(c);
+    if (!data) {
+        return;
+    }
+    start_online_once();
+    if (rd16(data + kSaveChapter) < kNewGameChapter) {
+        return;
+    }
+    std::string chosen = settings::text("online.hero", "WP_ONLINE_HERO");
+    int wanted = -1;
+    for (int i = 0; i < static_cast<int>(std::size(kHeroNames)); i++) {
+        if (chosen == kHeroNames[i]) {
+            wanted = i;
+        }
+    }
+    std::string kept = settings::text("online.saved_hero", nullptr);
+    uint8_t now = rd8(data + kSaveHero);
+    g_hero_forced = online::synced() && wanted >= 0;
+    if (g_hero_forced) {
+        if (kept.empty()) {
+            settings::store("online.saved_hero", std::to_string(now));
+        }
+        if (now != wanted) {
+            wr8(data + kSaveHero, static_cast<uint8_t>(wanted));
+            log::write("online", "playing %s instead of hero %u from the save", kHeroNames[wanted], now);
+        }
+    } else if (!kept.empty()) {
+        uint8_t saved = static_cast<uint8_t>(std::atoi(kept.c_str()));
+        wr8(data + kSaveHero, saved);
+        settings::store("online.saved_hero", "");
+        log::write("online", "back to hero %u from the save", saved);
+    }
+}
+
+bool coop_on() {
+    return g_story_started && online::synced();
+}
+
+void swim_frame(Cpu& c, bool active);
+
+constexpr uint32_t kSaveZone = 0x14a6;
+constexpr int kArrivingFrames = 300;
+uint32_t g_arriving = 0;
+int g_arriving_frames = 0;
+
 void modifiers_frame(Cpu& c, bool park) {
+    start_online_once();
+    if (uint32_t data = save_data(c)) {
+        g_story_started = rd16(data + kSaveChapter) >= kFirstChapter;
+    }
     g_in_park = park;
+    if (scene_changing()) {
+        g_controlled_accessor = 0;
+    }
+    uint32_t playing = park && g_hero_forced && coop_on() ? save_data(c) : 0;
+    uint8_t hero = playing ? rd8(playing + kSaveHero) : 0;
+    std::vector<presence::Peer> others = online::peers();
+    uint8_t taken = 0;
+    for (const presence::Peer& peer : others) {
+        taken |= peer.pose.character < std::size(kHeroNames) ? 1u << peer.pose.character : 0;
+    }
+    uint8_t offered = static_cast<uint8_t>(((1u << std::size(kHeroNames)) - 1) & ~taken);
+    bool hosting = std::none_of(others.begin(), others.end(), [](const presence::Peer& peer) { return peer.hosting; });
+    bool may_switch = playing && (hosting || others.size() == 1) && (offered & ~(1u << hero)) != 0;
+    input::set_masked_buttons((playing && !may_switch ? input::kButtonA : 0) | (coop_waiting() || coop_in_scene() ? input::kButtonPlus : 0) | coop_menu_mask());
+    static int switch_frames = -1;
+    static uint8_t unlocked = 0;
+    if (may_switch && switch_frames < 0 && (input::held(0) & input::kButtonA) != 0) {
+        unlocked = rd8(playing + kSaveHeroes);
+        wr8(playing + kSaveHeroes, static_cast<uint8_t>(offered | 1u << hero));
+        switch_frames = 0;
+    } else if (switch_frames >= 0 && ++switch_frames > kSwitchMenuFrames && rd32(kPlayMode) == kPlayModeFree) {
+        if (uint32_t data = save_data(c)) {
+            wr8(data + kSaveHeroes, unlocked);
+        }
+        switch_frames = -1;
+    }
+    static int seen_hero = -1;
+    if (!playing) {
+        seen_hero = -1;
+    } else if (hero != seen_hero) {
+        if (seen_hero >= 0 && hero < std::size(kHeroNames)) {
+            settings::store("online.hero", kHeroNames[hero]);
+            log::write("online", "switched to %s with the game's menu", kHeroNames[hero]);
+        }
+        seen_hero = hero;
+    }
     g_park_frame++;
     g_render_camera = park ? screen_camera(c) : 0;
     if (!park) {
@@ -325,16 +493,33 @@ void modifiers_frame(Cpu& c, bool park) {
         g_effect_module = 0;
         g_own_beam = 0xffffffffu;
         g_playing.clear();
-        g_recent.clear();
+        g_recent.erase(std::remove_if(g_recent.begin(), g_recent.end(), [](const RecentEvent& recent) { return recent.event.kind != kAttractionResult; }), g_recent.end());
         g_shown.valid = false;
         if (online::running()) {
-            online::update({}, 0, {});
+            presence::Pose pose;
+            pose.events = fresh_events();
+            for (uint32_t i = 0; i < std::size(kHeroNames); i++) {
+                pose.character = settings::text("online.hero", nullptr) == kHeroNames[i] ? i : pose.character;
+            }
+            uint32_t data = save_data(c);
+            g_arriving = data && coop_going_to_park() ? rd8(data + kSaveZone) * 100u + rd8(data + kSaveZone + 1) : g_arriving;
+            g_arriving_frames = 0;
+            online::update({}, movie_playing() ? disc::current_field() : coop_going_to_park() ? g_arriving : 0, pose);
             ghosts::set_view({}, {});
         }
     }
     report_ended_sounds(c);
+    if (park && online::running()) {
+        uint32_t zone = disc::current_field();
+        if (g_arriving == zone || ++g_arriving_frames > kArrivingFrames) {
+            g_arriving = 0;
+        }
+        online::set_zone(g_arriving != 0 ? g_arriving : zone);
+    }
     publish_player();
-    puppets_frame(c, park, g_player && rd32(g_player) == kPlayerTable && g_frames_since_move < kPlayerActiveFrames);
+    bool active = g_player && rd32(g_player) == kPlayerTable && g_frames_since_move < kPlayerActiveFrames;
+    puppets_frame(c, park, active);
+    swim_frame(c, park && active);
     g_frames_since_move++;
     static const settings::LiveNumber gained("cheats.berries", "WP_CHEAT_BERRIES");
     static const settings::LiveNumber prices("cheats.prices", "WP_CHEAT_PRICES");
@@ -370,6 +555,7 @@ void modifiers_frame(Cpu& c, bool park) {
 }
 
 void chase_step(Cpu& c, HleFunction original) {
+    coop_challenge_step();
     uint32_t accessor = c.r[4];
     Chased* slot = &g_chased[0];
     for (Chased& entry : g_chased) {
@@ -393,8 +579,265 @@ void note_field_camera(uint32_t camera) {
     g_field_camera = camera;
 }
 
+bool ground_axes(std::array<float, 3>& right, std::array<float, 3>& back) {
+    uint32_t camera = g_render_camera ? g_render_camera : g_field_camera;
+    if (!camera) {
+        return false;
+    }
+    for (auto [axis, row] : {std::pair{&right, 0u}, std::pair{&back, 2u}}) {
+        float x = rdf32(camera + kCameraView + 4 * (4 * row));
+        float z = rdf32(camera + kCameraView + 4 * (4 * row + 2));
+        float length = std::sqrt(x * x + z * z);
+        if (!(length > 0.0f)) {
+            return false;
+        }
+        *axis = {x / length, 0.0f, z / length};
+    }
+    return true;
+}
+
 uint32_t shown_camera(Cpu& c) {
     return find_screen_camera(c);
+}
+
+uint32_t status_now(uint32_t player) {
+    return rd32(rd32(rd32(player + kPlayerAccessor) + kStatusModule) + kStatusNow);
+}
+
+bool in_water(uint32_t player) {
+    uint32_t floor = rd32(rd32(rd32(player + kPlayerAccessor) + kFieldCollisionModule) + kFloorPolygon);
+    return floor >= 0x80000000u && floor < 0x81800000u && (rd16(floor + kPolygonGroups) & kSwimmerCollision);
+}
+
+bool all_swim() {
+    static const settings::LiveFlag on("game.all_swim", "WP_ALL_SWIM");
+    return on();
+}
+
+uint32_t guest_text(const std::string& text) {
+    static std::map<std::string, uint32_t> found;
+    uint32_t& at = found[text];
+    if (at && std::memcmp(g_memory + (at & 0x1fffffff), text.c_str(), text.size() + 1) == 0) {
+        return at;
+    }
+    std::string needle = '\0' + text + '\0';
+    std::boyer_moore_horspool_searcher finder(needle.begin(), needle.end());
+    at = 0;
+    for (auto [from, to] : {std::pair{0x00000000u, 0x01800000u}, std::pair{0x10000000u, 0x14000000u}}) {
+        uint8_t* hit = std::search(g_memory + from, g_memory + to, finder);
+        if (hit != g_memory + to) {
+            at = (static_cast<uint32_t>(hit - g_memory) + 1) | 0x80000000u;
+            break;
+        }
+    }
+    return at;
+}
+
+std::string swim_motion(const std::string& motion) {
+    bool made = swim::built();
+    if (motion == "Walk0" || motion == "Walk1" || motion == "Run0") {
+        return made ? "AquaSwim0" : "Dash0";
+    }
+    if (motion == "Dash0" && made) {
+        return "AquaDash0";
+    }
+    if (motion == "NorIdle0" || motion.rfind("Random", 0) == 0) {
+        return made ? "AquaIdle0" : "ItmIdle0";
+    }
+    if (made && (motion == "Brake0" || motion == "Brake1")) {
+        return "Aqua" + motion;
+    }
+    if (made && motion.size() == 7 && motion.rfind("Jump", 0) == 0 && (motion.substr(5) == "_1" || motion.substr(5) == "_2")) {
+        return "AquaJump1" + motion.substr(5);
+    }
+    return {};
+}
+
+uint32_t lasting_effect(const std::string& shown) {
+    if (shown == "AquaIdle0" || shown == "ItmIdle0") {
+        return kIdleRipple;
+    }
+    return shown == "AquaSwim0" || shown == "AquaDash0" || shown == "Dash0" ? kSwimWake : 0;
+}
+
+void with_guest_frame(Cpu& c, const std::function<void(uint32_t)>& work) {
+    Cpu saved = c;
+    uint32_t frame = c.r[1] - kSwimFrame;
+    wr32(frame, c.r[1]);
+    c.r[1] = frame;
+    work(frame);
+    std::memcpy(c.r, saved.r, sizeof c.r);
+    std::memcpy(c.f, saved.f, sizeof c.f);
+    std::memcpy(c.ps1, saved.ps1, sizeof c.ps1);
+    std::memcpy(c.cr, saved.cr, sizeof c.cr);
+    c.lr = saved.lr;
+    c.ctr = saved.ctr;
+}
+
+void water_effect(Cpu& c, uint32_t frame, uint32_t accessor, uint32_t id, uint32_t joint, bool lasting, float scale) {
+    uint32_t sizes = frame + kSwimVectors;
+    for (uint32_t i = 0; i < 3; i++) {
+        wrf32(sizes + 4 * i, scale);
+        wrf32(sizes + 0x10 + 4 * i, 0.0f);
+        wrf32(sizes + 0x20 + 4 * i, 0.0f);
+    }
+    wr32(frame + kPlacedFlag - 3, lasting);
+    wr32(frame + kPlacedExtra, 1);
+    c.r[3] = module_at(accessor, kEffectSlot);
+    c.r[4] = id;
+    c.r[5] = module_at(accessor, kModelSlot);
+    c.r[6] = joint;
+    c.r[7] = sizes;
+    c.r[8] = sizes + 0x10;
+    c.r[9] = sizes + 0x20;
+    c.r[10] = kWaterEffectFlags;
+    call(c, kEffectPlaced);
+}
+
+void water_sound(Cpu& c, uint32_t accessor, uint32_t id) {
+    uint32_t sounds = module_at(accessor, kSoundSlot);
+    c.r[3] = sounds;
+    c.r[4] = accessor;
+    c.r[5] = id;
+    c.r[6] = 0xffffffffu;
+    c.r[7] = 0;
+    c.r[8] = 0;
+    c.f[1] = 1.0;
+    c.f[2] = 1.0;
+    call(c, rd32(rd32(sounds) + kPlaySoundSlot));
+}
+
+void water_effect_stop(Cpu& c, uint32_t accessor, uint32_t id, bool now) {
+    uint32_t effects = module_at(accessor, kEffectSlot);
+    c.r[3] = effects;
+    c.r[4] = id;
+    c.r[5] = now;
+    call(c, rd32(rd32(effects) + kEffectStopSlot));
+}
+
+struct Swimmer {
+    uint32_t player = 0;
+    uint32_t accessor = 0;
+    uint32_t lasting = 0;
+    bool was_wet = false;
+    uint32_t dive_left = 0;
+    uint32_t dive_owner = 0;
+    uint32_t dive_handle[2] = {};
+    uint32_t dive_name = 0;
+    uint32_t dive_flags = 0;
+};
+Swimmer g_swimmer;
+
+void swim_like_oshawott(Cpu& c) {
+    Swimmer& s = g_swimmer;
+    if (!g_player || c.r[4] != rd32(g_player + kPlayerAccessor) || !c.r[6] || c.r[8] != kWholeBody ||
+        rd16(g_player + kPlayerCharacter) == kOshawott || !all_swim()) {
+        return;
+    }
+    if (s.player != g_player) {
+        s = {};
+        s.player = g_player;
+    }
+    s.accessor = c.r[4];
+    std::string motion;
+    for (uint32_t i = 0; i < 16 && rd8(c.r[6] + i); i++) {
+        motion.push_back(static_cast<char>(rd8(c.r[6] + i)));
+    }
+    bool wet = in_water(g_player);
+    std::string swim = wet ? swim_motion(motion) : "";
+    if (s.dive_left && wet && motion.rfind("Jump", 0) != 0) {
+        if (uint32_t then = guest_text(swim.empty() ? motion : swim)) {
+            s.dive_name = then;
+            s.dive_flags = c.r[7];
+        }
+        c.r[8] = 0;
+        return;
+    }
+    s.dive_left = 0;
+    bool jump = wet && motion.rfind("Jump", 0) == 0 && motion.size() > 2 && motion.substr(motion.size() - 2) == "_1";
+    bool splash = wet && (!s.was_wet || motion == "Fall3");
+    uint32_t dive_length = swim::length("AquaIn0");
+    if (splash && !jump && motion.rfind("Jump", 0) != 0 && dive_length) {
+        uint32_t then = guest_text(swim.empty() ? "AquaIdle0" : swim);
+        if (uint32_t dive = guest_text("AquaIn0"); dive && then) {
+            s.dive_left = dive_length;
+            s.dive_owner = c.r[3];
+            s.dive_handle[0] = rd32(c.r[5]);
+            s.dive_handle[1] = rd32(c.r[5] + 4);
+            s.dive_name = then;
+            s.dive_flags = c.r[7];
+            swim = "AquaIn0";
+        }
+    }
+    s.was_wet = wet;
+    uint32_t accessor = c.r[4];
+    uint32_t stopping = s.lasting;
+    uint32_t lasting = s.lasting = lasting_effect(swim.empty() ? motion : swim);
+    if (stopping || lasting || jump || splash) {
+        with_guest_frame(c, [&](uint32_t frame) {
+            if (stopping) {
+                water_effect_stop(c, accessor, stopping, jump);
+            }
+            if (splash) {
+                water_effect(c, frame, accessor, kSplash, 1, false, 1.0f);
+                water_effect(c, frame, accessor, kSplashRing, 2, false, 1.0f);
+                water_sound(c, accessor, kSplashSound);
+            }
+            if (jump) {
+                water_effect(c, frame, accessor, kSplash, 1, false, kJumpSplashScale);
+                water_sound(c, accessor, kJumpSound);
+            }
+            if (lasting) {
+                water_effect(c, frame, accessor, lasting, 1, true, 1.0f);
+                if (lasting == kSwimWake) {
+                    water_sound(c, accessor, kStrokeSound);
+                }
+            }
+        });
+    }
+    if (!swim.empty()) {
+        if (uint32_t name = guest_text(swim)) {
+            c.r[6] = name;
+        }
+    }
+}
+
+void swim_frame(Cpu& c, bool active) {
+    Swimmer& s = g_swimmer;
+    if (!s.player) {
+        return;
+    }
+    if (s.player != g_player) {
+        s = {};
+        return;
+    }
+    if (!active) {
+        return;
+    }
+    if (rd32(s.accessor) < kFirstPointer || module_at(s.accessor, kEffectSlot) < kFirstPointer) {
+        s = {};
+        return;
+    }
+    if (s.lasting && !in_water(s.player)) {
+        uint32_t lasting = s.lasting;
+        s.lasting = 0;
+        with_guest_frame(c, [&](uint32_t) { water_effect_stop(c, s.accessor, lasting, true); });
+    }
+    if (s.dive_left && --s.dive_left == 0 && in_water(s.player)) {
+        with_guest_frame(c, [&](uint32_t frame) {
+            uint32_t handle = frame + kSwimVectors;
+            wr32(handle, s.dive_handle[0]);
+            wr32(handle + 4, s.dive_handle[1]);
+            c.r[3] = s.dive_owner;
+            c.r[4] = s.accessor;
+            c.r[5] = handle;
+            c.r[6] = s.dive_name;
+            c.r[7] = s.dive_flags;
+            c.r[8] = kWholeBody;
+            c.f[1] = 0.0;
+            call(c, kMotionStart);
+        });
+    }
 }
 
 void player_move(Cpu& c, HleFunction original) {
@@ -410,9 +853,12 @@ void player_move(Cpu& c, HleFunction original) {
     }
     g_player = player;
     g_frames_since_move = 0;
+    if (c.lr == kWaterWallReturn && c.r[5] && all_swim()) {
+        c.r[5] |= kSwimmerCollision;
+        c.r[6] = status_now(player) == kStatusJump ? kJumpCollision : c.r[6] & ~kWaterCollision;
+    }
     uint32_t now = body + kBodyPosition;
-    static const bool from_environment = (online::start_from_environment(), true);
-    (void)from_environment;
+    start_online_once();
     static uint32_t last_followed = 0;
     if (online::running() && !puppets_owns(rd32(player + kPlayerAccessor))) {
         float distance = 0.0f;
@@ -424,12 +870,18 @@ void player_move(Cpu& c, HleFunction original) {
             g_sound_module = module_at(g_controlled_accessor, kSoundSlot);
             g_effect_module = module_at(g_controlled_accessor, kEffectSlot);
             g_controlled_position = vector_at(now);
+            std::array<float, 2> push = puppets_push(g_controlled_position[0], g_controlled_position[1], g_controlled_position[2]);
+            if (push[0] != 0.0f || push[1] != 0.0f) {
+                wrf32(c.r[4], rdf32(c.r[4]) + push[0]);
+                wrf32(c.r[4] + 8, rdf32(c.r[4] + 8) + push[1]);
+            }
             uint32_t model = puppets_model_object(c, g_controlled_accessor);
             g_drawn_valid = model >= kFirstPointer;
             for (uint32_t i = 0; g_drawn_valid && i < 3; i++) {
                 g_drawn[i] = rdf32(model + kDrawnPosition + 4 * kDrawnRow * i);
                 g_drawn_valid = std::fabs(g_drawn[i] - g_controlled_position[i]) < kDrawnReach;
             }
+            g_drawn_valid = g_drawn_valid && g_drawn != std::array<float, 3>{};
             if (g_drawn_valid && std::fabs(g_drawn[1] - g_controlled_position[1]) < kLiftReach) {
                 g_drawn_lift = g_drawn[1] - g_controlled_position[1];
             }
@@ -483,17 +935,23 @@ void player_move(Cpu& c, HleFunction original) {
 }
 
 void motion_start(Cpu& c, HleFunction original) {
+    puppets_scene_motion(c, c.r[4], c.r[6]);
+    swim_like_oshawott(c);
     if (c.r[8] == kWholeBody && puppets_blocks_motion(c.r[4])) {
         c.r[8] = 0;
     }
-    if (c.r[4] == g_controlled_accessor && c.r[6] && c.r[8] == kWholeBody) {
+    if (c.r[6] && c.r[8] == kWholeBody) {
         std::string name;
         for (uint32_t i = 0; i < kLongestMotion && rd8(c.r[6] + i); i++) {
             name.push_back(static_cast<char>(rd8(c.r[6] + i)));
         }
-        g_motion = name;
-        g_motion_flags = c.r[7];
-        g_motion_serial++;
+        if (c.r[4] == g_controlled_accessor) {
+            g_motion = name;
+            g_motion_flags = c.r[7];
+            g_motion_serial++;
+        } else if (pokemon_motion(c.r[4], name, c.r[7])) {
+            c.r[8] = 0;
+        }
     }
     original(c);
 }
@@ -663,6 +1121,13 @@ void sound_stop_all(Cpu& c, HleFunction original) {
     original(c);
 }
 
+void hide_fire_in_water(Cpu& c) {
+    if ((c.r[4] - kFireEffects <= 2 || c.r[4] == kFireCharge) && g_player && all_swim() && c.r[3] == module_at(rd32(g_player + kPlayerAccessor), kEffectSlot) &&
+        in_water(g_player)) {
+        c.r[4] = kNoEffect;
+    }
+}
+
 void effect_at(Cpu& c, HleFunction original) {
     if (c.r[3] == g_effect_module && online::running()) {
         presence::Event event;
@@ -688,6 +1153,7 @@ void note_effect_stop(Cpu& c, uint32_t slot) {
 }
 
 void effect_on(Cpu& c, HleFunction original) {
+    hide_fire_in_water(c);
     if (c.r[3] == g_effect_module && online::running()) {
         presence::Event event;
         event.kind = 2;
@@ -703,6 +1169,7 @@ void effect_on(Cpu& c, HleFunction original) {
 }
 
 void effect_placed(Cpu& c, HleFunction original) {
+    hide_fire_in_water(c);
     if (c.r[3] == g_effect_module && online::running()) {
         std::array<float, 3> scale = vector_at(c.r[9]);
         presence::Event event;
@@ -744,6 +1211,23 @@ void shot_effect_at(Cpu& c, HleFunction original) {
     wr32(age, 1);
 }
 
+
+uint32_t controlled_accessor() {
+    return g_in_park && !scene_changing() && g_frames_since_move < kPlayerActiveFrames * 60 ? g_controlled_accessor : 0;
+}
+
+void show_player_at(const std::array<float, 3>& position) {
+    online::set_position(position);
+}
+
+void send_attraction_result(uint32_t attraction, uint32_t score) {
+    presence::Event event;
+    event.kind = kAttractionResult;
+    event.a = attraction;
+    event.b = score;
+    record(event);
+}
+
 void life_damage(Cpu& c, HleFunction original) {
     static const settings::LiveNumber dealt("cheats.damage_dealt", "WP_CHEAT_DAMAGE_DEALT");
     static const settings::LiveNumber taken("cheats.damage_taken", "WP_CHEAT_DAMAGE_TAKEN");
@@ -756,6 +1240,10 @@ void life_damage(Cpu& c, HleFunction original) {
         if (!hurt) {
             note_fighter(c.r[3]);
         }
+    }
+    int players = g_in_park && !hurt && !coop_alone() && hits_pokemon(c) ? coop_players_here() : 1;
+    if (players > 1) {
+        scale /= players;
     }
     if (scale != 1.0) {
         c.f[1] = static_cast<float>(damage * scale);
@@ -770,6 +1258,10 @@ void kinetic_energy_update(Cpu& c, HleFunction original) {
     uint32_t energy = c.r[3];
     bool chasing = chased(c.r[4]);
     float k = chasing && percent > 0 ? percent / 100.0f : 1.0f;
+    int players = chasing && g_in_park && !coop_alone() ? coop_players_here() : 1;
+    if (players > 1) {
+        k *= std::min(kChaseMost, 1.0f + kChasePerPlayer * static_cast<float>(players - 1));
+    }
     if (hard_mode() && g_in_park && (chasing || fighting(c.r[4]))) {
         k *= kHardSpeed;
         static uint32_t last_sped = 0;

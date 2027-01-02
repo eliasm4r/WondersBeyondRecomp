@@ -41,8 +41,8 @@ ADDRESS = re.compile(r"\b(0x|f_)(8[0-9a-fA-F]{7})(?![0-9a-fA-F])")
 # What native functions reach by its distance from one of the two registers that point to the small data areas.
 DISTANCE = re.compile(r"(c\.r\[(?P<register>2|13)\] \+ |\b(?P<name>k\w+) = |\blayout\.(?P<field>aux_return)\[\d\] = )(?P<number>-?0x[0-9a-fA-F]+)")
 DISTANCES = {"kMatrixZero": 2, "kMatrixOne": 2, "kLightWritten": 2, "kReverbZero": 2, "kReverbOne": 2, "kLateScale": 2, "kCrosstalkScale": 2,
-             "kObjectManager": 13, "kClampTable": 13, "aux_return": 13}
-DISTANCES_BACK = {"kManagerOffset": 13, "kReactionSystem": 13}
+             "kObjectManager": 13, "kManager": 13, "kClampTable": 13, "aux_return": 13}
+DISTANCES_BACK = {"kManagerOffset": 13, "kReactionSystem": 13, "kRemoteConnected": 13, "kBackMaskOffset": 2, "kConfirmMaskOffset": 2}
 ADDRESSES = """// Where the American version of the game (S2LE01) has what this project's own code uses: all that differs between the versions.
 // Made from game/eur/addresses.h by tools/carry_version.py; do not change it by hand.
 """

@@ -47,7 +47,7 @@ constexpr const char* kLiveKeys[] = {
     "video.brightness",     "video.contrast",       "video.saturation",      "video.gamma",        "video.colors_reset",
     "camera.free",          "camera.mouse_speed",   "camera.stick_speed",    "camera.invert_y",    "video.bug_recorder",
     "system.check_updates", "system.update",        "video.aspect",          "game.text_speed",
-    "game.skip_movies",     "game.button_icons",    "game.hard_mode",    "video.hd_textures",   "game.save_photos",     "cheats.berries",       "cheats.prices",        "cheats.chase_speed",   "cheats.damage_dealt",  "cheats.damage_taken",  "cheats.run_speed",     "cheats.jump",
+    "game.skip_movies",     "game.button_icons",    "game.hard_mode",    "game.all_swim",    "video.hd_textures",   "game.save_photos",     "cheats.berries",       "cheats.prices",        "cheats.chase_speed",   "cheats.damage_dealt",  "cheats.damage_taken",  "cheats.run_speed",     "cheats.jump",
     "cheats.unlock",        "cheats.need_save",     "cheats.warning",       "cheats.confirm",       "cheats.cancel",
     "video.hour",           "video.weather",
     "input.touch",          "input.touch_size",     "input.touch_opacity",   "input.phone_shake",  "camera.touch_speed",
@@ -333,6 +333,7 @@ constexpr const char* kOnlinePlayers = "online.players";
 constexpr const char* kOnlineNames = "online.names";
 constexpr const char* kOnlineVolume = "online.volume";
 constexpr const char* kOnlineColor = "online.color";
+constexpr const char* kOnlineHero = "online.hero";
 constexpr size_t kNameLength = 12;
 constexpr size_t kAddressLength = 15;
 
@@ -371,6 +372,7 @@ std::vector<std::string> online_keys() {
         keys.insert(keys.end(), {kOnlineName, kOnlineAddress, kOnlineHost, kOnlineJoin});
     }
     keys.push_back(kOnlineColor);
+    keys.push_back(kOnlineHero);
     keys.push_back(kOnlineNames);
     keys.push_back(kOnlineVolume);
     return keys;
@@ -481,6 +483,7 @@ bool online_action(const std::string& key, Action action) {
         g_field_letter = 0;
         g_keyboard_wanted = true;
     } else if (key == kOnlineHost) {
+        online::set_synced(false);
         online::host(settings::text(kOnlineName, nullptr));
     } else if (key == kOnlineJoin) {
         std::string target = settings::text(kOnlineAddress, nullptr);
@@ -490,6 +493,7 @@ bool online_action(const std::string& key, Action action) {
             g_field_letter = 0;
             g_keyboard_wanted = true;
         } else {
+            online::set_synced(false);
             online::join(target, settings::text(kOnlineName, nullptr));
         }
     } else if (key == kOnlineLeave) {
@@ -719,6 +723,15 @@ const char* tab_label(size_t tab) {
     return ui::label(kTabLabels[tab < kTabCount ? tab : 0]);
 }
 
+size_t tab_of(const char* label_key) {
+    for (size_t tab = 0; tab < kTabCount; tab++) {
+        if (std::strcmp(kTabLabels[tab], label_key) == 0) {
+            return tab;
+        }
+    }
+    return 0;
+}
+
 /// On a Mac they need the other renderer, which the next start picks.
 bool effects_offered() {
 #if defined(__APPLE__) && defined(WP_VULKAN)
@@ -758,7 +771,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
         return keys;
     }
     case 1: {
-        std::vector<std::string> keys = {kPhotoMode, "game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", kPlayTime};
+        std::vector<std::string> keys = {kPhotoMode, "game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "game.all_swim", "system.discord", kPlayTime};
         if (kPhone || kConsole) {
             keys.erase(std::find(keys.begin(), keys.end(), "system.discord"));
         }
@@ -991,6 +1004,9 @@ std::vector<std::string> choices(const std::string& key) {
     if (key == "online.color") {
         return std::vector<std::string>(std::begin(online::kColorNames), std::end(online::kColorNames));
     }
+    if (key == kOnlineHero) {
+        return {"save", "pikachu", "oshawott", "snivy", "tepig"};
+    }
     if (key == kDevice) {
         return std::vector<std::string>(std::begin(kDeviceNames), std::end(kDeviceNames));
     }
@@ -1079,8 +1095,8 @@ std::string shown_value(const std::string& key, const std::string& value) {
     if (key == "game.text_speed") {
         return value == "1" ? ui::label("menu.text_speed.original") : value == "0" ? ui::label("menu.text_speed.instant") : value + "x";
     }
-    if (key == "overlay.level" || key == "overlay.corner" || key == kDevice || key == "online.color") {
-        std::string prefix = key == "overlay.level" ? "menu.level." : key == "overlay.corner" ? "menu.corner." : key == "online.color" ? "menu.color." : "menu.device.";
+    if (key == "overlay.level" || key == "overlay.corner" || key == kDevice || key == "online.color" || key == kOnlineHero) {
+        std::string prefix = key == "overlay.level" ? "menu.level." : key == "overlay.corner" ? "menu.corner." : key == "online.color" ? "menu.color." : key == kOnlineHero ? "menu.hero." : "menu.device.";
         return ui::label((prefix + value).c_str());
     }
     if (key == kPlayTime) {
@@ -1988,6 +2004,10 @@ bool take_overlay(uint64_t& version, Image& image, bool& visible) {
     image = std::move(g_overlay);
     g_overlay = Image{};
     return true;
+}
+
+std::string online_status_line() {
+    return online_status_text();
 }
 
 }

@@ -4,6 +4,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "wp/presence.h"
@@ -42,6 +43,8 @@ std::vector<presence::Peer> peers();
 State state();
 Problem problem();
 bool running();
+void set_synced(bool synced);
+bool synced();
 size_t others();
 std::string room_code();
 std::string local_address();
@@ -52,6 +55,20 @@ std::vector<Chat> take_chat();
 std::string other_version();
 bool reconnecting();
 void say_goodbye();
+void set_waiting(uint8_t waiting);
+void set_skip(bool skip);
+void set_holds(bool holds);
+bool holds();
+void set_zone(uint32_t zone);
+void set_talk(uint32_t talk, uint32_t boxes_read, uint32_t answer = 0);
+void set_npcs(uint32_t story, const std::vector<presence::Npc>& moving, const std::vector<presence::Npc>& still);
+void set_position(const std::array<float, 3>& position);
+void set_lobby(bool ready, bool launch);
+void set_buttons(uint32_t held);
+void set_input(uint32_t frame, const presence::Input& input);
+bool peer_input(uint32_t id, uint32_t frame, presence::Input& input);
+void set_progress(const std::vector<uint8_t>& data);
+std::vector<std::pair<uint32_t, std::vector<uint8_t>>> take_progress();
 inline constexpr const char* kColorNames[] = {"auto", "yellow", "blue", "green", "red", "purple", "orange", "pink", "white"};
 
 uint32_t player_color(uint32_t id);

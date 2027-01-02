@@ -1,6 +1,7 @@
 #include "wp/online.h"
 
 #include <algorithm>
+#include <map>
 #include <atomic>
 #include <cctype>
 #include <chrono>
@@ -23,7 +24,29 @@ namespace {
 using Clock = std::chrono::steady_clock;
 
 constexpr auto kPumpEvery = std::chrono::milliseconds(16);
+constexpr auto kLockstepPumpEvery = std::chrono::milliseconds(1);
 constexpr auto kSendEvery = std::chrono::milliseconds(33);
+std::atomic<uint32_t> g_buttons_held{0};
+std::atomic<uint32_t> g_buttons_pressed{0};
+std::atomic<bool> g_input_sent{true};
+uint32_t g_input_frame = 0;
+std::array<presence::Input, presence::kInputFrames> g_inputs{};
+std::map<uint32_t, std::map<uint32_t, presence::Input>> g_peer_inputs;
+
+void note_inputs(const std::vector<presence::Peer>& seen) {
+    for (const presence::Peer& peer : seen) {
+        if (peer.pose.input_frame == 0) {
+            continue;
+        }
+        std::map<uint32_t, presence::Input>& known = g_peer_inputs[peer.id];
+        for (uint32_t i = 0; i < presence::kInputFrames && i < peer.pose.input_frame; i++) {
+            known[peer.pose.input_frame - i] = peer.pose.inputs[i];
+        }
+        while (!known.empty() && known.begin()->first + 600 < peer.pose.input_frame) {
+            known.erase(known.begin());
+        }
+    }
+}
 constexpr auto kQuietAfter = std::chrono::minutes(10);
 constexpr auto kStunEvery = std::chrono::milliseconds(300);
 constexpr auto kStunPatience = std::chrono::seconds(4);
@@ -110,6 +133,63 @@ void current_chat(presence::Pose& pose, Clock::time_point now) {
     pose.chat_text = g_chat_out.front().text;
 }
 
+struct Progress {
+    uint32_t id = 0;
+    uint32_t hash = 0;
+    std::vector<uint8_t> data;
+    std::vector<bool> got;
+    uint32_t delivered = 0;
+};
+
+std::vector<uint8_t> g_progress_out;
+uint32_t g_progress_hash = 0;
+uint16_t g_progress_next = 0;
+std::vector<Progress> g_progress_in;
+std::vector<std::pair<uint32_t, std::vector<uint8_t>>> g_progress_ready;
+
+void next_progress_chunk(presence::Pose& pose) {
+    if (g_progress_out.empty()) {
+        return;
+    }
+    size_t total = (g_progress_out.size() + presence::kProgressChunk - 1) / presence::kProgressChunk;
+    uint16_t index = static_cast<uint16_t>(g_progress_next++ % total);
+    size_t at = static_cast<size_t>(index) * presence::kProgressChunk;
+    size_t count = std::min(presence::kProgressChunk, g_progress_out.size() - at);
+    pose.progress_index = index;
+    pose.progress_total = static_cast<uint16_t>(total);
+    pose.progress_hash = g_progress_hash;
+    pose.progress_chunk.fill(0);
+    std::memcpy(pose.progress_chunk.data(), g_progress_out.data() + at, count);
+}
+
+void note_progress(const std::vector<presence::Peer>& peers) {
+    g_progress_in.erase(std::remove_if(g_progress_in.begin(), g_progress_in.end(), [&](const Progress& entry) {
+        return std::none_of(peers.begin(), peers.end(), [&](const presence::Peer& peer) { return peer.id == entry.id; });
+    }), g_progress_in.end());
+    for (const presence::Peer& peer : peers) {
+        if (peer.pose.progress_total == 0) {
+            continue;
+        }
+        auto entry = std::find_if(g_progress_in.begin(), g_progress_in.end(), [&](const Progress& known) { return known.id == peer.id; });
+        if (entry == g_progress_in.end()) {
+            g_progress_in.push_back({peer.id});
+            entry = g_progress_in.end() - 1;
+        }
+        size_t total = peer.pose.progress_total;
+        if (entry->hash != peer.pose.progress_hash || entry->got.size() != total) {
+            entry->hash = peer.pose.progress_hash;
+            entry->data.assign(total * presence::kProgressChunk, 0);
+            entry->got.assign(total, false);
+        }
+        std::memcpy(entry->data.data() + static_cast<size_t>(peer.pose.progress_index) * presence::kProgressChunk, peer.pose.progress_chunk.data(), presence::kProgressChunk);
+        entry->got[peer.pose.progress_index] = true;
+        if (entry->delivered != entry->hash && std::all_of(entry->got.begin(), entry->got.end(), [](bool got) { return got; })) {
+            entry->delivered = entry->hash;
+            g_progress_ready.push_back({entry->id, entry->data});
+        }
+    }
+}
+
 void note_chat(const std::vector<presence::Peer>& peers) {
     std::vector<std::pair<uint32_t, uint32_t>> seen;
     for (const presence::Peer& peer : peers) {
@@ -191,6 +271,11 @@ void note_changes(const std::vector<presence::Peer>& before, const std::vector<p
     }
 }
 
+std::vector<presence::Npc> g_npcs_moving;
+std::vector<presence::Npc> g_npcs_still;
+std::map<uint32_t, uint32_t> g_npcs_sent;
+uint32_t g_npcs_turn = 0;
+
 void pump_loop(std::shared_ptr<Session> session) {
     const Clock::time_point started = Clock::now();
     Clock::time_point next_send = started;
@@ -206,6 +291,13 @@ void pump_loop(std::shared_ptr<Session> session) {
             zone = g_zone;
             updated = g_updated;
             current_chat(pose, Clock::now());
+            if (Clock::now() >= next_send) {
+                next_progress_chunk(pose);
+                pose.npcs = presence::pick_npcs(g_npcs_moving, g_npcs_still, g_npcs_sent, ++g_npcs_turn);
+                pose.buttons = g_buttons_held | g_buttons_pressed.exchange(0);
+            }
+            pose.input_frame = g_input_frame;
+            pose.inputs = g_inputs;
         }
         std::vector<presence::Peer> seen;
         std::string other;
@@ -218,7 +310,7 @@ void pump_loop(std::shared_ptr<Session> session) {
                     session->link.relay_packet(packet.data(), packet.size());
                 }
             }
-            if (now >= next_send) {
+            if (now >= next_send || g_input_sent.exchange(true) == false) {
                 session->link.send(position, now - updated < kQuietAfter ? zone : 0, pose);
                 next_send = now + kSendEvery;
             }
@@ -245,13 +337,15 @@ void pump_loop(std::shared_ptr<Session> session) {
             }
             note_changes(g_peers, seen);
             note_chat(seen);
+            note_progress(seen);
             if (seen.size() != g_peers.size()) {
                 log::write("online", "%zu other player(s) connected", seen.size());
                 g_version++;
             }
+            note_inputs(seen);
             g_peers = std::move(seen);
         }
-        std::this_thread::sleep_for(kPumpEvery);
+        std::this_thread::sleep_for(g_input_frame != 0 ? kLockstepPumpEvery : kPumpEvery);
     }
 }
 
@@ -677,6 +771,7 @@ void start_from_environment() {
     if (!given) {
         return;
     }
+    set_synced(true);
     const char* named = std::getenv("WP_ONLINE_NAME");
     const std::string name = named ? named : "Player";
     const std::string text = given;
@@ -695,10 +790,133 @@ void start_from_environment() {
 
 std::vector<std::pair<uint32_t, uint32_t>> given_colors(uint32_t extra);
 
+std::atomic<uint8_t> g_waiting{presence::kNotWaiting};
+
+void set_waiting(uint8_t waiting) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_waiting = waiting;
+    g_pose.waiting = waiting;
+}
+
+std::atomic<bool> g_skip{false};
+
+void set_skip(bool skip) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_skip = skip;
+    g_pose.skip = skip;
+}
+
+std::atomic<bool> g_holds{false};
+
+void set_holds(bool holds) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_holds = holds;
+    g_pose.holds = holds;
+}
+
+bool holds() {
+    return g_holds;
+}
+
+std::atomic<bool> g_ready{false};
+std::atomic<bool> g_launch{false};
+
+void set_input(uint32_t frame, const presence::Input& input) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (frame == 0) {
+        g_input_frame = 0;
+        g_inputs = {};
+        g_peer_inputs.clear();
+        return;
+    }
+    if (frame <= g_input_frame) {
+        return;
+    }
+    if (frame - g_input_frame > g_inputs.size()) {
+        g_input_frame = frame - static_cast<uint32_t>(g_inputs.size());
+        g_inputs = {};
+    }
+    for (uint32_t step = g_input_frame + 1; step <= frame; step++) {
+        std::copy_backward(g_inputs.begin(), g_inputs.end() - 1, g_inputs.end());
+        g_inputs[0] = step == frame ? input : g_inputs[1];
+    }
+    g_input_frame = frame;
+    g_input_sent = false;
+}
+
+bool peer_input(uint32_t id, uint32_t frame, presence::Input& input) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    auto peer = g_peer_inputs.find(id);
+    if (peer == g_peer_inputs.end()) {
+        return false;
+    }
+    auto found = peer->second.find(frame);
+    if (found == peer->second.end()) {
+        return false;
+    }
+    input = found->second;
+    return true;
+}
+
+void set_buttons(uint32_t held) {
+    g_buttons_held = held;
+    g_buttons_pressed |= held;
+}
+
+uint32_t g_talk = 0;
+uint32_t g_boxes_read = 0;
+uint32_t g_answer = 0;
+
+void set_talk(uint32_t talk, uint32_t boxes_read, uint32_t answer) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_talk = talk;
+    g_boxes_read = boxes_read;
+    g_answer = answer;
+    g_pose.talk = talk;
+    g_pose.boxes_read = boxes_read;
+    g_pose.answer = answer;
+}
+
+uint32_t g_story = 0;
+
+void set_npcs(uint32_t story, const std::vector<presence::Npc>& moving, const std::vector<presence::Npc>& still) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_story = story;
+    g_npcs_moving = moving;
+    g_npcs_still = still;
+    if (moving.empty() && still.empty()) {
+        g_npcs_sent.clear();
+    }
+    g_pose.story = story;
+}
+
+void set_position(const std::array<float, 3>& position) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_position = position;
+    g_pose.sent_ms = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
+}
+
+void set_lobby(bool ready, bool launch) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_ready = ready;
+    g_launch = launch;
+    g_pose.ready = ready;
+    g_pose.launch = launch;
+}
+
 void update(const std::array<float, 3>& position, uint32_t zone, const presence::Pose& pose) {
     std::lock_guard<std::mutex> lock(g_mutex);
     g_position = position;
     g_pose = pose;
+    g_pose.waiting = g_waiting;
+    g_pose.skip = g_skip;
+    g_pose.holds = g_holds;
+    g_pose.ready = g_ready;
+    g_pose.launch = g_launch;
+    g_pose.talk = g_talk;
+    g_pose.boxes_read = g_boxes_read;
+    g_pose.answer = g_answer;
+    g_pose.story = g_story;
     g_pose.color = own_color_index();
     if (g_pose.color != 0 && g_session) {
         for (const auto& player : given_colors(0)) {
@@ -711,6 +929,14 @@ void update(const std::array<float, 3>& position, uint32_t zone, const presence:
     g_pose.sent_ms = static_cast<uint32_t>(std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now().time_since_epoch()).count());
     g_zone = zone;
     g_updated = Clock::now();
+}
+
+void set_zone(uint32_t zone) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    if (zone != g_zone) {
+        g_position = {};
+        g_zone = zone;
+    }
 }
 
 std::vector<presence::Peer> peers() {
@@ -729,6 +955,16 @@ Problem problem() {
 bool running() {
     State now = state();
     return now == State::Connecting || now == State::Hosting || now == State::Joined;
+}
+
+std::atomic<bool> g_synced{false};
+
+void set_synced(bool synced) {
+    g_synced = synced;
+}
+
+bool synced() {
+    return g_synced && running();
 }
 
 size_t others() {
@@ -771,6 +1007,26 @@ bool send_chat(uint32_t quick, const std::string& text) {
     }
     g_chat_out.push_back({g_chat_serial, quick, quick != 0 ? "" : clean});
     return true;
+}
+
+void set_progress(const std::vector<uint8_t>& data) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    uint32_t hash = 2166136261u;
+    for (uint8_t byte : data) {
+        hash = (hash ^ byte) * 16777619u;
+    }
+    if (hash == 0) {
+        hash = 1;
+    }
+    g_progress_out = data;
+    g_progress_hash = hash;
+}
+
+std::vector<std::pair<uint32_t, std::vector<uint8_t>>> take_progress() {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> ready;
+    ready.swap(g_progress_ready);
+    return ready;
 }
 
 std::vector<Chat> take_chat() {

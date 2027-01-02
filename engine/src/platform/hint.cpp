@@ -10,6 +10,7 @@
 
 #include "wp/audio.h"
 #include "wp/canvas.h"
+#include "wp/coop_sign.h"
 #include "wp/menu_art.h"
 #include "wp/touch.h"
 #include "wp/ui_text.h"
@@ -35,8 +36,15 @@ constexpr double kPlayerSeconds = 4.5;
 constexpr double kEnterSeconds = 0.26;
 constexpr double kLeaveSeconds = 0.2;
 constexpr double kSlide = 46.0;
+constexpr double kOvershoot = 1.70158;
+constexpr double kSignEnterSeconds = 0.45;
+constexpr double kSignLeaveSeconds = 0.3;
 
-enum class Look { Key, Keys, Textures, Achievement, Player };
+constexpr uint32_t kPortraitReady = 0xFFFFFFFF;
+constexpr uint32_t kPortraitAway = 0xB0707880;
+constexpr uint32_t kPortraitDark = 0xC0202428;
+
+enum class Look { Key, Keys, Textures, Achievement, Player, Players, Scores, Sign };
 enum class Motion { Still, Timed, Busy };
 
 using Time = std::chrono::steady_clock::time_point;
@@ -55,6 +63,7 @@ struct Entry {
     uint32_t color = 0;
     int hero = -1;
     bool gone = false;
+    bool hovered = false;
 
     bool operator==(const Entry&) const = default;
 };
@@ -71,6 +80,9 @@ uint64_t g_version = 0;
 Entry g_hint;
 Entry g_tip;
 Entry g_note;
+Entry g_sign;
+Entry g_players;
+std::vector<options::Image> g_portraits;
 Entry g_toast;
 std::deque<Entry> g_toasts;
 Entry g_drawn;
@@ -327,6 +339,98 @@ options::Image render_player(const Entry& entry, float scale) {
     return finished(sheet);
 }
 
+options::Image render_players(const Entry& entry, int client_height) {
+    int size = std::max(28, client_height / 11);
+    int border = std::max(2, size / 18);
+    int gap = size / 6;
+    int count = static_cast<int>(entry.lines[0].size()) / 2;
+    int width = count * size + (count - 1) * gap;
+    canvas::Canvas canvas{width, size, std::vector<uint32_t>(static_cast<size_t>(width) * size, 0)};
+    std::vector<options::Image> portraits;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        portraits = g_portraits;
+    }
+    for (int i = 0; i < count; i++) {
+        size_t hero = static_cast<size_t>(entry.lines[0][2 * i] - '0');
+        bool ready = entry.lines[0][2 * i + 1] == '1';
+        int left = i * (size + gap);
+        canvas.fill_round(left, 0, left + size, size, size / 4, ready ? kPortraitReady : kPortraitAway);
+        canvas.fill_round(left + border, border, left + size - border, size - border, size / 4 - border, kPortraitDark);
+        if (hero >= portraits.size()) {
+            continue;
+        }
+        const options::Image& portrait = portraits[hero];
+        int inner = size - 2 * border;
+        float round = static_cast<float>(size / 4 - border);
+        int scale_w = static_cast<int>(portrait.width);
+        int scale_h = static_cast<int>(portrait.height);
+        for (int y = 0; y < inner; y++) {
+            for (int x = 0; x < inner; x++) {
+                float corner_x = std::max({round - x - 0.5f, x + 0.5f - (inner - round), 0.0f});
+                float corner_y = std::max({round - y - 0.5f, y + 0.5f - (inner - round), 0.0f});
+                float inside = std::clamp(round + 0.5f - std::hypot(corner_x, corner_y), 0.0f, 1.0f);
+                float at_x = (x + 0.5f) * scale_w / inner - 0.5f;
+                float at_y = (y + 0.5f) * scale_h / inner - 0.5f;
+                float sum[4] = {};
+                for (int corner = 0; corner < 4; corner++) {
+                    int px = static_cast<int>(std::floor(at_x)) + (corner & 1);
+                    int py = static_cast<int>(std::floor(at_y)) + (corner >> 1);
+                    float weight = (1.0f - std::fabs(at_x - px)) * (1.0f - std::fabs(at_y - py));
+                    uint32_t color = portrait.pixels[static_cast<size_t>(std::clamp(py, 0, scale_h - 1)) * scale_w + std::clamp(px, 0, scale_w - 1)];
+                    float alpha = weight * (color >> 24);
+                    sum[0] += alpha;
+                    sum[1] += alpha * (color >> 16 & 0xFF);
+                    sum[2] += alpha * (color >> 8 & 0xFF);
+                    sum[3] += alpha * (color & 0xFF);
+                }
+                if (sum[0] < 1.0f) {
+                    continue;
+                }
+                uint32_t r = static_cast<uint32_t>(sum[1] / sum[0]);
+                uint32_t g = static_cast<uint32_t>(sum[2] / sum[0]);
+                uint32_t b = static_cast<uint32_t>(sum[3] / sum[0]);
+                if (!ready) {
+                    r = g = b = (r * 3 + g * 6 + b) / 10 * 45 / 100;
+                }
+                canvas.blend(left + border + x, border + y, 0xFF000000u | r << 16 | g << 8 | b, static_cast<unsigned>(std::min(255.0f, sum[0]) * inside));
+            }
+        }
+    }
+    options::Image image;
+    image.width = static_cast<uint32_t>(width);
+    image.height = static_cast<uint32_t>(size);
+    image.pixels = std::move(canvas.pixels);
+    return image;
+}
+
+options::Image render_scores(const Entry& entry, float scale) {
+    auto px = [&](double size) { return static_cast<int>(std::lround(size * scale)); };
+    canvas::Face title = canvas::make_face(FontId::Heavy, px(24));
+    canvas::Face face = canvas::make_face(FontId::Heavy, px(21));
+    int line = px(34);
+    int width = width_of(title, entry.lines[0]);
+    for (size_t i = 1; i + 1 < entry.lines.size(); i += 2) {
+        width = std::max(width, width_of(face, entry.lines[i]) + px(36) + width_of(face, entry.lines[i + 1]));
+    }
+    width += px(48);
+    int height = px(36) + line * static_cast<int>(1 + entry.lines.size() / 2);
+    Sheet sheet = hint::sheet(scale, width, height);
+    Canvas& canvas = sheet.canvas;
+    int air = px(kAir);
+    menu_art::panel(canvas, air, air, air + width, air + height, px(22), px(4));
+    int left = air + px(24);
+    int right = air + width - px(24);
+    int top = air + px(16);
+    canvas.text(title, menu_art::kTitle, entry.lines[0], left, top, right + 1, top + line, Align::Left, false);
+    for (size_t i = 1; i + 1 < entry.lines.size(); i += 2) {
+        top += line;
+        canvas.text(face, menu_art::kInk, entry.lines[i], left, top, right, top + line, Align::Left, false);
+        canvas.text(face, menu_art::kInk, entry.lines[i + 1], left, top, right, top + line, Align::Right, false);
+    }
+    return finished(sheet);
+}
+
 options::Image render(const Entry& entry, int client_height) {
     if (!canvas::font_ok(FontId::Heavy) || !canvas::font_ok(FontId::Body) || entry.lines.empty() || client_height <= 0) {
         return {};
@@ -341,13 +445,19 @@ options::Image render(const Entry& entry, int client_height) {
         return render_achievement(entry, scale);
     case Look::Player:
         return render_player(entry, scale);
+    case Look::Players:
+        return render_players(entry, client_height);
+    case Look::Scores:
+        return render_scores(entry, scale);
+    case Look::Sign:
+        return coop_sign::render(client_height, entry.hovered, entry.button, entry.lines[0], entry.lines[1]);
     default:
         return render_key(entry, scale);
     }
 }
 
 const Entry& shown() {
-    return g_hint.on ? g_hint : g_toast.on ? g_toast : g_note.on ? g_note : g_tip;
+    return g_hint.on ? g_hint : g_toast.on ? g_toast : g_sign.on ? g_sign : g_players.on ? g_players : g_note.on ? g_note : g_tip;
 }
 
 double seconds_since(Time time) {
@@ -418,11 +528,15 @@ double arrived() {
     return 1.0 - t * t * t;
 }
 
+double leaving() {
+    return g_leaving ? std::clamp(seconds_since(g_left) / (g_drawn.look == Look::Sign ? kSignLeaveSeconds : kLeaveSeconds), 0.0, 1.0) : 0.0;
+}
+
 void fade() {
     if (!g_visible) {
         return;
     }
-    double left = g_leaving ? std::clamp(seconds_since(g_left) / kLeaveSeconds, 0.0, 1.0) : 0.0;
+    double left = leaving();
     if (left >= 1.0) {
         g_visible = false;
         g_leaving = false;
@@ -431,7 +545,8 @@ void fade() {
         g_version++;
         return;
     }
-    int level = std::max(1, static_cast<int>(std::lround(arrived() * (1.0 - left) * kFadeSteps)));
+    // The sign only moves.
+    int level = g_drawn.look == Look::Sign ? kFadeSteps : std::max(1, static_cast<int>(std::lround(arrived() * (1.0 - left) * kFadeSteps)));
     if (level != g_fade || g_changed) {
         g_fade = level;
         g_changed = false;
@@ -533,6 +648,31 @@ Entry textures_entry(const std::vector<std::string>& lines, double progress) {
     return entry;
 }
 
+Entry players_entry(const std::vector<Player>& players) {
+    Entry entry;
+    entry.on = !players.empty();
+    entry.look = Look::Players;
+    std::string line;
+    for (const Player& player : players) {
+        line += static_cast<char>('0' + std::min<uint32_t>(player.hero, 9));
+        line += player.ready ? '1' : '0';
+    }
+    entry.lines = {line};
+    return entry;
+}
+
+Entry scores_entry(const std::string& title, const std::vector<std::pair<std::string, std::string>>& list) {
+    Entry entry;
+    entry.on = true;
+    entry.look = Look::Scores;
+    entry.lines = {title};
+    for (const auto& [name, score] : list) {
+        entry.lines.push_back(name);
+        entry.lines.push_back(score);
+    }
+    return entry;
+}
+
 void clear(Entry& entry) {
     std::unique_lock<std::mutex> lock(g_mutex);
     if (entry.on) {
@@ -587,8 +727,63 @@ void note(const std::vector<std::string>& lines, double progress) {
     refresh(lock);
 }
 
+void scores(const std::string& title, const std::vector<std::pair<std::string, std::string>>& list) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    g_note = scores_entry(title, list);
+    refresh(lock);
+}
+
+options::Image scores_preview(const std::string& title, const std::vector<std::pair<std::string, std::string>>& list, int client_height) {
+    return render(scores_entry(title, list), client_height);
+}
+
 void clear_note() {
     clear(g_note);
+}
+
+void sign(const std::string& title, const std::string& action, const std::string& pad) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    Entry entry;
+    entry.on = true;
+    entry.look = Look::Sign;
+    entry.lines = {title, action};
+    entry.button = pad;
+    entry.hovered = g_sign.hovered;
+    if (!(entry == g_sign)) {
+        g_sign = std::move(entry);
+        refresh(lock);
+    }
+}
+
+void hover_sign(bool over) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    if (g_sign.on && g_sign.hovered != over) {
+        g_sign.hovered = over;
+        refresh(lock);
+    }
+}
+
+void clear_sign() {
+    clear(g_sign);
+}
+
+void set_portraits(std::vector<options::Image> portraits) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    g_portraits = std::move(portraits);
+}
+
+void players(const std::vector<Player>& players) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    Entry entry = players_entry(players);
+    if (entry == g_players || (!entry.on && !g_players.on)) {
+        return;
+    }
+    g_players = std::move(entry);
+    refresh(lock);
+}
+
+options::Image players_preview(const std::vector<Player>& players, int client_height) {
+    return render_players(players_entry(players), client_height);
 }
 
 void toast(const std::string& title, const std::string& text, int tier, int earned, int total) {
@@ -655,15 +850,43 @@ options::Rect place(int client_width, int client_height, int width, int height) 
     result.x = client_width - margin - result.width;
     result.y = client_height - margin - result.height;
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_visible) {
-#ifdef __ANDROID__
-        if (g_drawn.look == Look::Achievement || g_drawn.look == Look::Player) {
-            result.y = margin;
-        }
-#endif
-        result.x += static_cast<int>(std::lround(kSlide * scale_for(client_height) * (1.0 - arrived())));
+    if (!g_visible) {
+        return result;
     }
+    if (g_drawn.look == Look::Sign) {
+        double enter = std::clamp(seconds_since(g_entered) / kSignEnterSeconds, 0.0, 1.0) - 1.0;
+        double left = leaving();
+        double shown = std::min(1.0 + (kOvershoot + 1.0) * enter * enter * enter + kOvershoot * enter * enter, left > 0.0 ? 1.0 - left * left : 2.0);
+        result.y = client_height - result.height * 4 / 5 + static_cast<int>(std::lround(result.height * (1.0 - shown)));
+        return result;
+    }
+    int slide = static_cast<int>(std::lround(kSlide * scale_for(client_height) * (1.0 - arrived())));
+    if (g_drawn.look == Look::Players) {
+        result.x = margin + air - slide;
+        return result;
+    }
+#ifdef __ANDROID__
+    if (g_drawn.look == Look::Achievement || g_drawn.look == Look::Player) {
+        result.y = margin;
+    }
+#endif
+    result.x += slide;
     return result;
+}
+
+bool hit(int x, int y, int client_width, int client_height) {
+    int width = 0;
+    int height = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_mutex);
+        if (!g_visible || g_leaving || g_drawn.look != Look::Sign) {
+            return false;
+        }
+        width = static_cast<int>(g_picture.width);
+        height = static_cast<int>(g_picture.height);
+    }
+    options::Rect rect = place(client_width, client_height, width, height);
+    return rect.width > 0 && x >= rect.x && x < rect.x + rect.width && y >= rect.y && y < rect.y + rect.height;
 }
 
 }

@@ -5,6 +5,7 @@
 #endif
 
 #include <algorithm>
+#include <atomic>
 #include <cerrno>
 #include <chrono>
 #include <cstdio>
@@ -13,6 +14,7 @@
 #include <ctime>
 #include <cwctype>
 #include <filesystem>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <vector>
@@ -104,12 +106,23 @@ bool g_backup_pending = false;
 bool g_backed_up = false;
 std::chrono::steady_clock::time_point g_last_backup;
 
+std::atomic<bool> g_coop_saves{false};
+
+bool game_save_file(const fs::path& relative) {
+    std::string name = relative.filename().string();
+    return relative.begin() != relative.end() && *relative.begin() == "title" && relative.parent_path().filename() == "data" &&
+           (name.rfind("GD", 0) == 0 || name.rfind("Pic", 0) == 0);
+}
+
 fs::path host_path(const std::string& path) {
     fs::path relative;
     for (const auto& part : fs::path(path).relative_path()) {
         if (part != "." && part != "..") {
             relative /= part;
         }
+    }
+    if (g_coop_saves && game_save_file(relative)) {
+        relative = relative.parent_path() / "coop" / relative.filename();
     }
     return g_root / relative;
 }
@@ -495,6 +508,83 @@ bool widescreen() {
         }
     }
     return false;
+}
+
+std::string language_code() {
+    static const std::pair<uint8_t, const char*> kCodes[] = {{kLanguageGerman, "de"}, {kLanguageFrench, "fr"}, {kLanguageSpanish, "es"}, {kLanguageItalian, "it"}, {kLanguageDutch, "nl"}};
+    uint8_t language = console_language();
+    for (const auto& [value, code] : kCodes) {
+        if (value == language) {
+            return code;
+        }
+    }
+    return "en";
+}
+
+static std::vector<uint8_t> fresh_save() {
+    std::vector<uint8_t> save(0x14E0);
+    auto put = [&save](size_t at, uint32_t value) {
+        for (int i = 0; i < 4; i++) {
+            save[at + static_cast<size_t>(i)] = static_cast<uint8_t>(value >> (24 - 8 * i));
+        }
+    };
+    put(0x0, 0x005A0000);
+    for (size_t at = 0x2C; at <= 0x106C; at += 8) {
+        put(at, 0xFFFFFFFF);
+    }
+    put(0x1184, 0xFFFFFFFF);
+    put(0x1188, 0xFFFFFFFF);
+    constexpr uint32_t kRecords[] = {0xE290, 0xCF08, 0xC350, 0xBB80, 0xAFC8, 0xFDE8, 0xEA60, 0xC350, 0x9C40, 0x88B8,
+                                     0xD6D8, 0xCF08, 0xC350, 0x9C40, 0x88B8, 0x9C40, 0x9470, 0x88B8, 0x7530, 0x61A8};
+    for (size_t i = 0; i < std::size(kRecords); i++) {
+        put(0x10E0 + 8 * i, 4);
+        put(0x10E4 + 8 * i, kRecords[i]);
+    }
+    put(0x1488, 0x00050003);
+    put(0x14A4, 0x00000701);
+    put(0x14A8, 0x01000000);
+    return save;
+}
+
+void set_coop_saves(bool on) {
+    if (g_coop_saves.exchange(on) == on) {
+        return;
+    }
+    log::write("nand", on ? "synced co-op uses its own save files" : "back to the usual save files");
+    if (!on || g_save.empty()) {
+        return;
+    }
+    constexpr size_t kSlotData = 0x14C0;
+    constexpr size_t kSlotFile = 0x14E0;
+    fs::path folder = g_root / g_save / "coop";
+    std::error_code error;
+    fs::create_directories(folder, error);
+    std::vector<uint8_t> fresh = fresh_save();
+    uint32_t crc = 0xFFFFFFFFu;
+    for (size_t i = 0; i < kSlotData; i++) {
+        crc ^= fresh[i];
+        for (int bit = 0; bit < 8; bit++) {
+            crc = (crc >> 1) ^ (0xEDB88320u & (0u - (crc & 1u)));
+        }
+    }
+    crc = ~crc;
+    for (int i = 0; i < 4; i++) {
+        fresh[kSlotData + static_cast<size_t>(i)] = static_cast<uint8_t>(crc >> (24 - 8 * i));
+    }
+    for (const char* name : {"GD0", "GD0M", "GD1", "GD1M"}) {
+        std::vector<uint8_t> old(kSlotFile);
+        if (std::FILE* file = std::fopen((folder / name).string().c_str(), "rb")) {
+            old.resize(std::fread(old.data(), 1, old.size(), file));
+            std::fclose(file);
+            if (std::any_of(old.begin(), old.begin() + static_cast<std::ptrdiff_t>(std::min(old.size(), kSlotData)), [](uint8_t b) { return b != 0; })) {
+                continue;
+            }
+        }
+        if (std::FILE* file = std::fopen((folder / name).string().c_str(), "wb")) {
+            std::fwrite(fresh.data(), 1, fresh.size(), file);
+            std::fclose(file);
+        }
+    }
 }
 
 bool exists(const std::string& path) {

@@ -28,11 +28,14 @@
 #include <vector>
 
 #include "wp/chat.h"
+#include "wp/text_entry.h"
 #include "wp/dsp.h"
 #include "wp/free_camera.h"
 #include "wp/game.h"
 #include "wp/gx.h"
 #include "wp/ghosts.h"
+#include "wp/gamepad.h"
+#include "wp/hint.h"
 #include "wp/gx_render.h"
 #include "wp/host_stacks.h"
 #include "wp/input.h"
@@ -427,6 +430,9 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         return;
     }
     case SDL_EVENT_TEXT_INPUT:
+        if (entry::text(event.text.text)) {
+            return;
+        }
         if (!options::menu_open() && chat::text(event.text.text)) {
             return;
         }
@@ -435,6 +441,7 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         }
         return;
     case SDL_EVENT_KEY_DOWN: {
+        gamepad::note_keyboard();
         if (event.key.scancode == SDL_SCANCODE_AC_BACK) {
             if (!event.key.repeat) {
                 if (chat::open()) {
@@ -466,6 +473,17 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
             if (!repeat) {
                 options::toggle_menu(window);
             }
+            return;
+        }
+        if (entry::active()) {
+            if (vk == 'V' && (event.key.mod & SDL_KMOD_CTRL) != 0) {
+                entry::paste(clipboard());
+            } else {
+                entry::key(vk, repeat);
+            }
+            return;
+        }
+        if (vk == 'M' && !repeat && options::open_online_from_title(window)) {
             return;
         }
         if (!repeat && !options::menu_capturing() && input::bindings().has(keymap::Action::Overlay, vk)) {
@@ -507,6 +525,15 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
             chat::tap(static_cast<int>(event.button.x * density), static_cast<int>(event.button.y * density));
             return;
         }
+        if (vk == kLeftButton && !options::menu_open() && options::title_screen()) {
+            float density = SDL_GetWindowPixelDensity(window);
+            int width = 0;
+            int height = 0;
+            SDL_GetWindowSizeInPixels(window, &width, &height);
+            if (hint::hit(static_cast<int>(event.button.x * density), static_cast<int>(event.button.y * density), width, height) && options::open_online_from_title(window)) {
+                return;
+            }
+        }
         if (options::menu_open()) {
             if (vk == kLeftButton || vk == kRightButton) {
                 float density = SDL_GetWindowPixelDensity(window);
@@ -522,6 +549,13 @@ void handle_event(SDL_Window* window, const SDL_Event& event) {
         if (SDL_GetWindowRelativeMouseMode(window)) {
             free_camera::add_mouse(event.motion.xrel, event.motion.yrel);
             return;
+        }
+        if (!options::menu_open() && options::title_screen()) {
+            float density = SDL_GetWindowPixelDensity(window);
+            int width = 0;
+            int height = 0;
+            SDL_GetWindowSizeInPixels(window, &width, &height);
+            hint::hover_sign(hint::hit(static_cast<int>(event.motion.x * density), static_cast<int>(event.motion.y * density), width, height));
         }
         if (options::menu_open()) {
             float density = SDL_GetWindowPixelDensity(window);
@@ -715,7 +749,7 @@ void window_thread(bool visible) {
         chat::poll();
         {
             static int typing = 0;
-            int wanted = options::menu_open() && options::code_entry_open() ? 1 : chat::wants_text() ? 2 : 0;
+            int wanted = entry::active() || (options::menu_open() && options::code_entry_open()) ? 1 : chat::wants_text() ? 2 : 0;
             bool asked = options::take_keyboard_request();
             if (wanted != 0 && ((asked && wanted == 1) || typing != wanted)) {
                 SDL_StopTextInput(window);
