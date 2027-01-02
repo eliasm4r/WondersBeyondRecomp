@@ -84,7 +84,7 @@ constexpr double kPi = 3.14159265358979323846;
 constexpr double kGravity = 9.80665;
 constexpr double kMaxTilt = kPi / 3.0;
 constexpr double kTiltSpeed = 2.0 * kPi;
-constexpr double kShakeFrequency = 6.0;
+constexpr double kShakeFrequency = 7.5;
 constexpr double kShakeTravel = 0.10;
 constexpr double kSwingSeconds = 0.2;
 constexpr double kStepSeconds = 1.0 / 60.0;
@@ -300,6 +300,12 @@ std::array<Point, 2> camera_points(const input::Sample& sample) {
     return points;
 }
 
+}
+
+double shake_wave(double seconds) {
+    double omega = 2.0 * kPi * kShakeFrequency;
+    double amplitude = omega * omega * (kShakeTravel / 2.0) / kGravity;
+    return amplitude * std::sin(omega * seconds);
 }
 
 void camera_objects(uint8_t mode, const input::Sample& sample, uint8_t* data) {
@@ -521,9 +527,7 @@ void update_motion(State& state, uint32_t index, const input::Sample& sample, Fa
     }
     state.shake_held = shaking;
     if (shaking) {
-        double omega = 2.0 * kPi * kShakeFrequency;
-        double amplitude = omega * omega * (kShakeTravel / 2.0) / kGravity;
-        double value = amplitude * std::sin(omega * (time - state.shake_start));
+        double value = shake_wave(time - state.shake_start);
         accel[0] += value;
         accel[1] += value;
         accel[2] += value;

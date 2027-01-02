@@ -3549,6 +3549,22 @@ void test_wiimote_speaker_decoder() {
     CHECK(out[2] == 0);
     CHECK(wp::wiimote::speaker_rate(false, 2000) == 6000);
     CHECK(wp::wiimote::speaker_rate(true, 6000) == 4000);
+    int portal_state = 0;
+    int portal_shakes = 0;
+    bool swung_up = false;
+    bool swung_down = false;
+    for (int step = 0; step < 900; step++) {
+        double y = wp::wiimote::shake_wave(step / 60.0);
+        swung_up = swung_up || y > 0.1;
+        swung_down = swung_down || y < -1.1;
+        bool& wanted = portal_state == 0 || portal_state == 3 ? swung_up : swung_down;
+        if (wanted) {
+            wanted = false;
+            portal_state = (portal_state + 1) % 4;
+            portal_shakes += portal_state == 0;
+        }
+    }
+    CHECK(portal_shakes >= 105);
     CHECK(wp::wiimote::speaker_rate(false, 0) == 0);
 }
 

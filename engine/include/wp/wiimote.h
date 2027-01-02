@@ -18,6 +18,7 @@ void reset(uint32_t index);
 void output_report(uint32_t index, const uint8_t* data, uint32_t size, const Sender& send);
 void update(uint32_t index, const Sender& send);
 void game_read(uint32_t index);
+double shake_wave(double seconds);
 void camera_objects(uint8_t mode, const input::Sample& sample, uint8_t* data);
 
 struct SpeakerDecoder {
