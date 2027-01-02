@@ -7,17 +7,21 @@
 #include <vector>
 
 #include "wp/cloud_sync.h"
+#include "wp/control_names.h"
 #include "wp/online.h"
 #include "wp/game.h"
 #include "wp/gamepad.h"
 #include "wp/hd_textures.h"
 #include "wp/input.h"
+#include "wp/hint.h"
 #include "wp/keymap.h"
 #include "wp/log.h"
+#include "wp/menu_art.h"
 #include "wp/nand.h"
 #include "wp/padmap.h"
 #include "wp/runtime.h"
 #include "wp/settings.h"
+#include "wp/touch.h"
 #include "wp/ui_text.h"
 #include "wp/video.h"
 
@@ -52,23 +56,12 @@ constexpr unsigned kKeyUp = 0x26;
 constexpr unsigned kKeyRight = 0x27;
 constexpr unsigned kKeyDown = 0x28;
 constexpr unsigned kKeyE = 'E';
+constexpr unsigned kKeyF = 'F';
 constexpr unsigned kKeyQ = 'Q';
-
-Layout current_layout(int client_height) {
-    Layout frame = layout(client_height, g_menu.rows().size(), g_menu.scroll(), g_menu.visible_rows());
-    frame.popup = g_menu.popup();
-    return frame;
-}
-
-int client_height() {
-    int width = 0;
-    int height = 0;
-    return video::client_size(width, height) ? height : 0;
-}
 
 void sync(void*) {
     if (g_menu.open()) {
-        show_overlay(render(g_menu, client_height()));
+        show_overlay(render(g_menu, client_area()));
         if (!g_shown) {
             g_shown = true;
             input::set_blocked(true);
@@ -95,21 +88,54 @@ std::string capture(void* window, const std::string& name) {
 
 bool hit(void* window, int x, int y, Layout& frame, Rect& placed, Hover& result) {
     (void)window;
-    int width = 0;
-    int height = 0;
-    if (!video::client_size(width, height)) {
+    Client client = client_area();
+    if (client.width <= 0) {
         return false;
     }
-    frame = current_layout(height);
-    placed = place(width, height, frame.width, frame.height);
+    frame = layout(client, g_menu, g_menu.rows());
+    placed = place(client.width, client.height, frame.width, frame.height);
     result = hit_test(frame, placed, x, y);
     return true;
 }
 
 }
 
+// Says how to open this menu until the player has opened it once.
+void show_menu_tip() {
+    constexpr double kFrom = 8.0;
+    constexpr double kUntil = 23.0;
+    static const auto started = std::chrono::steady_clock::now();
+    static bool over = settings::flag("system.menu_found", nullptr);
+    static bool told = false;
+    if (over) {
+        return;
+    }
+    double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
+    if (g_menu.open()) {
+        settings::store("system.menu_found", "1");
+    }
+    if (g_menu.open() || age >= kUntil || !menu_enabled()) {
+        over = true;
+        hint::clear_tip();
+    } else if (age >= kFrom && !told && !touch::in_use()) {
+        told = true;
+        padmap::Family family = gamepad::shown_family();
+        hint::tip("hint.open_settings", input::gamepad_in_use() ? control_names::pad_button(padmap::kStart, family) + " + " + control_names::pad_button(padmap::kBack, family) : "F1");
+    }
+}
+
 bool menu_open() {
     return g_menu.open();
+}
+
+Client client_area() {
+    Client client;
+    if (!video::client_size(client.width, client.height)) {
+        return Client{};
+    }
+    touch::insets(client.left, client.right);
+    client.top = video::content_top();
+    return client;
 }
 
 bool menu_covers(void* window, int x, int y) {
@@ -119,7 +145,14 @@ bool menu_covers(void* window, int x, int y) {
     if (!g_menu.open() || !hit(window, x, y, frame, placed, target)) {
         return false;
     }
-    return x >= placed.x && y >= placed.y && x < placed.x + placed.width && y < placed.y + placed.height;
+    int bx = static_cast<int>(static_cast<int64_t>(x - placed.x) * frame.width / placed.width);
+    int by = static_cast<int>(static_cast<int64_t>(y - placed.y) * frame.height / placed.height);
+    for (const Rect& rect : {frame.bar, frame.card, frame.help, frame.foot}) {
+        if (bx >= rect.x && by >= rect.y && bx < rect.x + rect.width && by < rect.y + rect.height) {
+            return true;
+        }
+    }
+    return frame.popup;
 }
 
 bool menu_slider_at(void* window, int x, int y) {
@@ -182,6 +215,10 @@ std::string menu_key(void* window, unsigned key, bool repeat) {
     case kKeyPageDown:
     case kKeyTab:
         return repeat ? "" : act(window, Action::TabNext);
+    case kKeyF:
+        open_search(true);
+        sync(window);
+        return "";
     case kKeyReturn:
     case kKeySpace:
         return repeat ? "" : act(window, Action::Accept);
@@ -224,6 +261,12 @@ std::string menu_click(void* window, int x, int y, bool right) {
         cancel_text_field();
         return act(window, Action::Close);
     }
+    if (target.part == Part::Search) {
+        open_search();
+        g_menu.select(0);
+        sync(window);
+        return "";
+    }
     if (target.part == Part::Tab) {
         g_menu.select_tab(static_cast<size_t>(target.tab));
         sync(window);
@@ -236,7 +279,7 @@ std::string menu_click(void* window, int x, int y, bool right) {
     g_menu.select(row);
     Kind type = g_menu.rows()[row].kind;
     if (type == Kind::Slider && target.part != Part::Label) {
-        std::string changed = g_menu.set_fraction(row, slider_fraction(frame, placed, row - g_menu.scroll(), x));
+        std::string changed = g_menu.set_fraction(row, slider_fraction(frame, placed, row, x));
         sync(window);
         return changed;
     }
@@ -251,14 +294,12 @@ std::string menu_click(void* window, int x, int y, bool right) {
         return act(window, Action::Accept);
     }
     if (type == Kind::Swatches) {
-        std::string changed = g_menu.set_swatch(row, control_fraction(frame, placed, row - g_menu.scroll(), x));
+        std::string changed = g_menu.set_swatch(row, control_fraction(frame, placed, row, x));
         sync(window);
         return changed;
     }
     if (type == Kind::Toggle) {
-        std::string changed = g_menu.set_toggle(row, control_fraction(frame, placed, row - g_menu.scroll(), x) < 0.5);
-        sync(window);
-        return changed;
+        return act(window, Action::Accept);
     }
     return act(window, target.part == Part::Previous ? Action::Previous : Action::Next);
 }
@@ -277,7 +318,7 @@ std::string menu_drag(void* window, int x, int y) {
     if (g_menu.rows()[row].kind != Kind::Slider) {
         return "";
     }
-    std::string changed = g_menu.set_fraction(row, slider_fraction(frame, placed, row - g_menu.scroll(), x));
+    std::string changed = g_menu.set_fraction(row, slider_fraction(frame, placed, row, x));
     sync(window);
     return changed;
 }
@@ -300,6 +341,13 @@ std::string poll_gamepads(void* window) {
     static hd_textures::Progress shown;
     static uint64_t cloud_shown = 0;
     static uint64_t online_shown = 0;
+    static uint32_t art_shown = 0;
+    menu_art::prepare();
+    show_menu_tip();
+    if (g_menu.open() && menu_art::version() != art_shown) {
+        art_shown = menu_art::version();
+        sync(window);
+    }
     if (g_menu.open() && cloud::version() != cloud_shown) {
         cloud_shown = cloud::version();
         sync(window);

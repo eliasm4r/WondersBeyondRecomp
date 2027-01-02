@@ -18,6 +18,8 @@ void save_png_rgba(const char* path, const std::vector<uint32_t>& pixels, uint32
 bool image_point(long x, long y, long client_width, long client_height, float& out_x, float& out_y);
 bool window_focused();
 bool client_size(int& width, int& height);
+// The height of the title bar drawn inside the window, if there is one.
+int content_top();
 bool key_down(int key);
 void set_clipboard(const std::string& text);
 std::string clipboard();

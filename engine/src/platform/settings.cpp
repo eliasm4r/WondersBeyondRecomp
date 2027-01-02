@@ -111,9 +111,7 @@ const Option kBaseOptions[] = {
     {"cheats.run_speed", "100"},
     {"cheats.jump", "100"},
     {"system.options_menu", "1"},
-#ifdef __SWITCH__
     {"system.menu_found", "0"},
-#endif
     {"system.discord", "1"},
     {"system.check_updates", "1"},
     {"system.idle_sleep", "1"},
@@ -419,6 +417,10 @@ bool flag(const char* key, const char* variable) {
 
 int number(const char* key, const char* variable) {
     return std::atoi(value_of(key, variable).c_str());
+}
+
+std::string default_of(const char* key) {
+    return fallback_of(key);
 }
 
 std::string text(const char* key, const char* variable) {

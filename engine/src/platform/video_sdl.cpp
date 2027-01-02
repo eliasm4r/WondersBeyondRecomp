@@ -955,6 +955,10 @@ bool window_focused() {
     return window != nullptr && (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }
 
+int content_top() {
+    return g_window ? titlebar::height(g_window) : 0;
+}
+
 bool client_size(int& width, int& height) {
     SDL_Window* window = g_window;
     return window && SDL_GetWindowSizeInPixels(window, &width, &height);

@@ -89,7 +89,7 @@ if(WIN32 AND WP_OPENGL)
     target_compile_definitions(wp_engine PUBLIC WP_OPENGL)
 endif()
 include(cmake/vulkan.cmake)
-target_sources(wp_engine PRIVATE src/platform/options_render_stb.cpp src/platform/canvas.cpp src/platform/embedded_fonts.cpp)
+target_sources(wp_engine PRIVATE src/platform/options_render_stb.cpp src/platform/menu_art.cpp src/platform/canvas.cpp src/platform/embedded_fonts.cpp)
 set(WP_FONT_DIR "${CMAKE_SOURCE_DIR}/third_party/fonts/nunito")
 set_source_files_properties(src/platform/embedded_fonts.cpp PROPERTIES
     COMPILE_DEFINITIONS "WP_FONT_DIR=\"${WP_FONT_DIR}\""

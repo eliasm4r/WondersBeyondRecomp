@@ -448,6 +448,12 @@ void set_insets(int left, int top, int right, int bottom) {
     }
 }
 
+void insets(int& left, int& right) {
+    std::lock_guard<std::mutex> hold(g_lock);
+    left = g_inset_left;
+    right = g_inset_right;
+}
+
 void finger(int64_t id, Phase phase, float x, float y, int width, int height) {
     std::lock_guard<std::mutex> hold(g_lock);
     if (!active() || width <= 0 || height <= 0) {

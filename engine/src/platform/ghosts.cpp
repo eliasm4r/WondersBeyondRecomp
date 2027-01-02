@@ -6,11 +6,13 @@
 #include <cmath>
 #include <cstdio>
 #include <mutex>
+#include <unordered_map>
 #include <utility>
 
 #include "wp/canvas.h"
 #include "wp/chat.h"
 #include "wp/disc.h"
+#include "wp/hint.h"
 #include "wp/online.h"
 #include "wp/touch.h"
 #include "wp/ui_text.h"
@@ -31,9 +33,7 @@ constexpr uint32_t kHintText = 0xB8C0C8;
 constexpr uint32_t kField = 0xC0222A36;
 constexpr uint32_t kQuickBox = 0xE6101418;
 constexpr auto kStale = std::chrono::milliseconds(500);
-constexpr auto kToastTime = std::chrono::seconds(5);
 constexpr auto kListEvery = std::chrono::milliseconds(250);
-constexpr size_t kMostToasts = 5;
 constexpr const char* kHeroLabels[] = {"online.hero.0", "online.hero.1", "online.hero.2", "online.hero.3"};
 
 struct Label {
@@ -53,9 +53,9 @@ struct Line {
     bool operator==(const Line& other) const { return text == other.text && color == other.color; }
 };
 
-struct Toast {
-    Line line;
-    std::chrono::steady_clock::time_point until;
+struct Known {
+    uint32_t color = kWhite;
+    int hero = -1;
 };
 
 struct PanelBox {
@@ -92,8 +92,7 @@ bool g_shown = false;
 uint64_t g_version = 0;
 bool g_markers_fresh = false;
 std::atomic<bool> g_list_open{false};
-std::vector<Toast> g_toasts;
-std::vector<Line> g_toast_lines;
+std::unordered_map<std::string, Known> g_known;
 std::vector<Line> g_list_lines;
 chat::View g_chat;
 std::vector<options::Rect> g_chat_rows;
@@ -123,37 +122,29 @@ const char* hero_text(uint32_t character) {
     return character < std::size(kHeroLabels) ? game_label(kHeroLabels[character]) : "?";
 }
 
-void add_toast(std::string text, uint32_t color) {
-    g_toasts.push_back({{std::move(text), color}, std::chrono::steady_clock::now() + kToastTime});
-    if (g_toasts.size() > kMostToasts) {
-        g_toasts.erase(g_toasts.begin());
-    }
-}
-
 void read_notices() {
-    std::vector<presence::Peer> peers = online::peers();
-    auto color_of = [&](const std::string& name) {
-        for (const presence::Peer& peer : peers) {
-            if (peer.name == name) {
-                return online::player_color(peer.id);
-            }
-        }
-        return kWhite;
+    for (const presence::Peer& peer : online::peers()) {
+        g_known[peer.name] = {online::player_color(peer.id), peer.pose.character < std::size(kHeroLabels) ? static_cast<int>(peer.pose.character) : -1};
+    }
+    auto tell = [](const std::string& name, const std::string& text, bool gone) {
+        Known known = g_known[name];
+        hint::player(name, text, known.color, known.hero, gone);
     };
+    auto say = [](const std::string& text) { hint::player("", text, kWhite, -1, false); };
     for (const online::Notice& notice : online::take_notices()) {
         switch (notice.kind) {
         case online::Notice::Kind::Joined:
-            add_toast(notice.name + " " + game_label("online.notice.joined"), color_of(notice.name));
+            tell(notice.name, game_label("online.notice.joined"), false);
             break;
         case online::Notice::Kind::Left:
-            add_toast(notice.name + " " + game_label("online.notice.left"), kWhite);
+            tell(notice.name, game_label("online.notice.left"), true);
             break;
         case online::Notice::Kind::Zone:
-            add_toast(notice.name + " : " + zone_text(notice.zone), color_of(notice.name));
+            tell(notice.name, ": " + zone_text(notice.zone), false);
             break;
         case online::Notice::Kind::Version:
             if (!notice.name.empty()) {
-                add_toast(std::string(game_label("online.notice.version")) + " " + notice.name, kWhite);
+                say(std::string(game_label("online.notice.version")) + " " + notice.name);
             }
             break;
         }
@@ -162,18 +153,18 @@ void read_notices() {
     if (problem != g_problem_shown) {
         g_problem_shown = problem;
         if (problem == online::Problem::HostLeft) {
-            add_toast(game_label("online.state.host_left"), kWhite);
+            say(game_label("online.state.host_left"));
         } else if (problem == online::Problem::Lost) {
-            add_toast(game_label("online.state.lost"), kWhite);
+            say(game_label("online.state.lost"));
         } else if (problem == online::Problem::Version) {
-            add_toast(std::string(game_label("online.state.version")) + " (" + online::other_version() + ")", kWhite);
+            say(std::string(game_label("online.state.version")) + " (" + online::other_version() + ")");
         }
     }
     bool reconnecting = online::reconnecting();
     if (reconnecting != g_reconnecting_shown) {
         g_reconnecting_shown = reconnecting;
         if (reconnecting) {
-            add_toast(game_label("online.state.reconnecting"), kWhite);
+            say(game_label("online.state.reconnecting"));
         }
     }
 }
@@ -198,15 +189,6 @@ std::vector<Line> build_list() {
 void refresh_panels() {
     read_notices();
     auto now = std::chrono::steady_clock::now();
-    g_toasts.erase(std::remove_if(g_toasts.begin(), g_toasts.end(), [&](const Toast& toast) { return toast.until <= now; }), g_toasts.end());
-    std::vector<Line> toasts;
-    for (const Toast& toast : g_toasts) {
-        toasts.push_back(toast.line);
-    }
-    if (toasts != g_toast_lines) {
-        g_toast_lines = std::move(toasts);
-        g_dirty = true;
-    }
     chat::View chat_view = chat::view();
     bool chat_changed = chat_view.mode != g_chat.mode || chat_view.selected != g_chat.selected || chat_view.typed != g_chat.typed ||
                         chat_view.opacity != g_chat.opacity || chat_view.choices != g_chat.choices || chat_view.placeholder != g_chat.placeholder || chat_view.history.size() != g_chat.history.size();
@@ -317,7 +299,6 @@ options::Image render(options::Rect& placed, bool show_markers) {
         bottom = std::max(bottom, panel.bottom);
         panels.push_back(panel);
     };
-    add_panel(g_toast_lines, false);
     add_panel(g_list_lines, true);
     struct ChatRow {
         std::string prefix;
@@ -566,7 +547,7 @@ bool take(uint64_t& version, options::Image& image, bool& visible) {
         g_markers_fresh = fresh;
         g_dirty = true;
     }
-    bool live = fresh || !g_toast_lines.empty() || !g_list_lines.empty() || (g_chat.opacity > 0 && (!g_chat.history.empty() || g_chat.mode != chat::Mode::Closed));
+    bool live = fresh || !g_list_lines.empty() || (g_chat.opacity > 0 && (!g_chat.history.empty() || g_chat.mode != chat::Mode::Closed));
     if (!live) {
         g_dirty = false;
         if (g_shown) {

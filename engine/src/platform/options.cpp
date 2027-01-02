@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
 #include <initializer_list>
@@ -10,6 +11,7 @@
 #include <utility>
 
 #include "wp/achievements.h"
+#include "wp/canvas.h"
 #include "wp/cloud_sync.h"
 #include "wp/color.h"
 #include "wp/control_names.h"
@@ -499,6 +501,122 @@ bool online_action(const std::string& key, Action action) {
 
 constexpr const char* kHdTextures = "video.hd_textures";
 
+constexpr int kRowHeight = 52;
+constexpr int kAchievementHeight = 74;
+constexpr int kTotalHeight = 84;
+constexpr int kSectionHeight = 44;
+constexpr float kLeastListHeight = 798.0f;
+constexpr size_t kLongestSearch = 40;
+
+bool g_searching = false;
+bool g_search_letter = false;
+std::string g_search;
+// How much of the list fits, in the sizes of the 1080 lines picture.
+float g_list_height = kLeastListHeight;
+
+void clear_search() {
+    g_searching = false;
+    g_search.clear();
+}
+
+void erase_last(std::string& text) {
+    while (!text.empty() && (static_cast<unsigned char>(text.back()) & 0xC0) == 0x80) {
+        text.pop_back();
+    }
+    if (!text.empty()) {
+        text.pop_back();
+    }
+}
+
+// Lower case without accents, to compare what was typed with the labels.
+std::string plain(const std::string& text) {
+    constexpr const char* kLatin = "aaaaaaaceeeeiiiidnooooo/ouuuuypsaaaaaaaceeeeiiiidnooooo/ouuuuypy";
+    std::string result;
+    for (char32_t letter : canvas::decode(text)) {
+        if (letter < 0x80) {
+            result.push_back(static_cast<char>(std::tolower(static_cast<int>(letter))));
+        } else if (letter >= 0xC0 && letter <= 0xFF) {
+            result.push_back(kLatin[letter - 0xC0]);
+        } else {
+            result.push_back(letter == 0x2019 ? '\'' : ' ');
+        }
+    }
+    return result;
+}
+
+const char* label_of(const std::string& key) {
+    std::string name = key.rfind("pad.", 0) == 0 && key != kResetPad ? "keys." + key.substr(4) : key;
+    return ui::label(name.c_str());
+}
+
+const char* section_of(size_t tab, const std::string& key) {
+    auto any = [&](std::initializer_list<const char*> names) { return std::any_of(names.begin(), names.end(), [&](const char* name) { return key == name; }); };
+    if (tab == 0) {
+        return key == "video.effects"                                      ? "section.graphics"
+               : any({"video.fps", "video.frame_gen", "video.vsync"})      ? "section.smoothness"
+               : any({color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors}) ? "section.colors"
+                                                                           : "section.image";
+    }
+    if (tab == 3 && (key.rfind("keys.", 0) == 0 || key.rfind("pad.", 0) == 0)) {
+        return "section.buttons";
+    }
+    if (tab == 5) {
+        return any({"video.custom_textures", kHdTextures, "video.dump_textures"}) ? "section.textures" : any({"system.check_updates", kUpdate}) ? "section.version" : "";
+    }
+    return "";
+}
+
+struct Found {
+    std::string key;
+    size_t tab;
+};
+
+std::vector<Found> search_results(Device device) {
+    std::vector<Found> found;
+    std::string wanted = plain(g_search);
+    for (size_t tab = 0; tab + 1 < kTabCount; tab++) {
+        if (!tab_shown(tab)) {
+            continue;
+        }
+        for (const std::string& key : tab_keys(tab, device)) {
+            bool dialog = key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel || key == kCheatsNeedSave || key == kDevice;
+            if (!dialog && plain(label_of(key)).find(wanted) != std::string::npos) {
+                found.push_back({key, tab});
+            }
+        }
+    }
+    return found;
+}
+
+// The title above each row, empty for the rows that continue a group.
+std::vector<std::string> sections(size_t tab, Device device, const std::vector<std::string>& keys) {
+    std::vector<std::string> titles(keys.size());
+    std::string last;
+    std::vector<Found> found = g_search.empty() ? std::vector<Found>{} : search_results(device);
+    for (size_t i = 0; i < keys.size(); i++) {
+        std::string title = i < found.size() ? kTabLabels[found[i].tab] : section_of(tab, keys[i]);
+        if (title != last && !title.empty()) {
+            titles[i] = ui::label(title.c_str());
+        }
+        last = title;
+    }
+    return titles;
+}
+
+int height_of(const std::string& key) {
+    return key == kAchievementCount ? kTotalHeight : key.rfind(kAchievementPrefix, 0) == 0 ? kAchievementHeight : kRowHeight;
+}
+
+// The height of each row with the title above it.
+std::vector<int> heights(size_t tab, Device device, const std::vector<std::string>& keys) {
+    std::vector<std::string> titles = sections(tab, device, keys);
+    std::vector<int> result;
+    for (size_t i = 0; i < keys.size(); i++) {
+        result.push_back(height_of(keys[i]) + (titles[i].empty() ? 0 : kSectionHeight));
+    }
+    return result;
+}
+
 const Slider* slider_of(const std::string& key) {
     for (const Slider& slider : kSliders) {
         if (key == slider.key) {
@@ -600,7 +718,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
         if (kConsole) {
             return {"video.scale", color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors};
         }
-        std::vector<std::string> keys = {"video.scale",      "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
+        std::vector<std::string> keys = {"video.scale",      "video.fullscreen", "video.aspect", "system.widescreen", "video.smooth", "video.anisotropy", "video.copy_filter", "video.fps", "video.vsync",
                                          color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors};
         if (kPhone) {
             for (const char* unused : {"video.fullscreen", "video.vsync"}) {
@@ -608,7 +726,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
             }
         }
         if (kDirect3d) {
-            keys.insert(keys.begin() + 1, "video.effects");
+            keys.insert(keys.begin(), "video.effects");
             keys.insert(std::find(keys.begin(), keys.end(), "video.fps") + 1, "video.frame_gen");
         }
         return keys;
@@ -664,13 +782,16 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
         if (kConsole) {
             return {"overlay.show", "overlay.level", "overlay.corner", kUpdate};
         }
-        std::vector<std::string> keys = {"overlay.show", "overlay.level", "overlay.corner", "video.show_fps", "video.custom_textures"};
+        std::vector<std::string> keys = {"overlay.show", "overlay.level", "overlay.corner", "video.show_fps"};
+        if (!kPhone) {
+            keys.push_back("video.bug_recorder");
+        }
+        keys.push_back("video.custom_textures");
         if (hd_textures::available()) {
             keys.push_back(kHdTextures);
         }
         if (!kPhone) {
             keys.push_back("video.dump_textures");
-            keys.push_back("video.bug_recorder");
         }
         if (update::available()) {
             keys.push_back("system.check_updates");
@@ -998,6 +1119,7 @@ std::string step_value(const std::string& key, const std::string& value, int ste
 void Menu::set_open(bool open) {
     open_ = open;
     g_cheat_step = CheatStep::Closed;
+    clear_search();
     capturing_ = false;
     hover_ = Hover{};
     if (open && device_ != Device::Keyboard) {
@@ -1008,7 +1130,14 @@ void Menu::set_open(bool open) {
 }
 
 std::vector<std::string> Menu::keys() const {
-    return tab_keys(tab_, device_);
+    if (g_search.empty()) {
+        return tab_keys(tab_, device_);
+    }
+    std::vector<std::string> keys;
+    for (const Found& found : search_results(device_)) {
+        keys.push_back(found.key);
+    }
+    return keys;
 }
 
 bool Menu::set_hover(const Hover& hover) {
@@ -1020,7 +1149,8 @@ bool Menu::set_hover(const Hover& hover) {
 }
 
 void Menu::select_tab(size_t tab) {
-    if (tab < kTabCount && tab != tab_) {
+    if (tab < kTabCount && (tab != tab_ || !g_search.empty())) {
+        clear_search();
         tab_ = tab;
         selection_ = 0;
         scroll_ = 0;
@@ -1037,26 +1167,31 @@ void Menu::select(size_t index) {
 }
 
 bool Menu::popup() const {
-    return tab_ == 6 && g_cheat_step == CheatStep::Asking && !cheats_open() && achievements::playing();
-}
-
-size_t Menu::visible_rows() const {
-    return tab_ == kTabCount - 1 ? kTallRows : kVisibleRows;
+    return tab_ == 6 && g_search.empty() && g_cheat_step == CheatStep::Asking && !cheats_open() && achievements::playing();
 }
 
 void Menu::scroll_by(int rows) {
-    size_t count = keys().size();
-    size_t visible = visible_rows();
-    int last = count > visible ? static_cast<int>(count - visible) : 0;
-    scroll_ = static_cast<size_t>(std::clamp(static_cast<int>(scroll_) + rows, 0, last));
+    std::vector<int> sizes = heights(tab_, device_, keys());
+    size_t last = sizes.size();
+    float left = g_list_height;
+    while (last > 0 && left >= static_cast<float>(sizes[last - 1])) {
+        left -= static_cast<float>(sizes[--last]);
+    }
+    scroll_ = static_cast<size_t>(std::clamp(static_cast<int>(scroll_) + rows, 0, static_cast<int>(last)));
 }
 
 void Menu::keep_visible() {
-    if (selection_ < scroll_) {
-        scroll_ = selection_;
-    } else if (selection_ >= scroll_ + visible_rows()) {
-        scroll_ = selection_ + 1 - visible_rows();
+    std::vector<int> sizes = heights(tab_, device_, keys());
+    scroll_ = std::min(scroll_, selection_);
+    float used = 0.0f;
+    for (size_t i = selection_ + 1; i-- > scroll_;) {
+        used += i < sizes.size() ? static_cast<float>(sizes[i]) : 0.0f;
+        if (used > g_list_height) {
+            scroll_ = i + 1;
+            break;
+        }
     }
+    scroll_by(0);
 }
 
 Kind Menu::capture_kind() const {
@@ -1066,11 +1201,15 @@ Kind Menu::capture_kind() const {
 
 std::vector<Row> Menu::rows() const {
     std::vector<Row> result;
-    for (const std::string& key : keys()) {
+    std::vector<std::string> keys = this->keys();
+    std::vector<std::string> titles = sections(tab_, device_, keys);
+    for (const std::string& key : keys) {
         Row row;
         row.key = key;
         row.kind = kind(key);
         row.live = live(key);
+        row.section = titles[result.size()];
+        row.height = height_of(key);
         std::string help_key = key == "video.fps" && !between_images() ? "help.video.fps_without_between" : "help." + key;
         if (key == "video.fps" && row.kind == Kind::Info) {
             help_key = "help.video.fps_locked";
@@ -1089,8 +1228,7 @@ std::vector<Row> Menu::rows() const {
                 row.help = job;
             }
         }
-        std::string label_key = row.kind == Kind::Pad ? "keys." + key.substr(4) : key;
-        row.label = ui::label(label_key.c_str());
+        row.label = label_of(key);
         if (key == kDevice) {
             row.value = shown_value(key, kDeviceNames[device_ == Device::Gamepad ? 1 : 0]);
         } else if (key == kPlayTime) {
@@ -1162,6 +1300,7 @@ std::vector<Row> Menu::rows() const {
             std::string value = settings::text(key.c_str(), nullptr);
             row.value = shown_value(key, value);
             row.on = row.kind == Kind::Toggle && enabled_text(value);
+            row.standard = value == settings::default_of(key.c_str());
             if (row.kind == Kind::Swatches) {
                 row.swatches_taken = online::colors_taken();
                 for (uint32_t i = 0; i < std::size(online::kColorNames); i++) {
@@ -1251,6 +1390,26 @@ std::string Menu::set_fraction(size_t row, double fraction) {
 std::string Menu::handle(Action action) {
     std::vector<std::string> keys = this->keys();
     size_t count = keys.size();
+    if (g_searching) {
+        g_searching = false;
+        if (action == Action::Close) {
+            clear_search();
+            selection_ = 0;
+            scroll_ = 0;
+            return "";
+        }
+    } else if (action == Action::Close && !g_search.empty() && !capturing_ && !g_field) {
+        clear_search();
+        selection_ = 0;
+        scroll_ = 0;
+        return "";
+    }
+    if (count == 0) {
+        if (action == Action::TabPrevious || action == Action::TabNext) {
+            select_tab(tab_);
+        }
+        return "";
+    }
     selection_ = std::min(selection_, count - 1);
     if (capturing_) {
         capturing_ = false;
@@ -1374,7 +1533,32 @@ std::string Menu::handle(Action action) {
     return "";
 }
 
+void open_search(bool by_key) {
+    close_field();
+    close_code_entry();
+    g_search_letter = by_key;
+    g_searching = true;
+    g_keyboard_wanted = true;
+}
+
+bool searching() {
+    return g_searching;
+}
+
+const std::string& search_text() {
+    return g_search;
+}
+
 bool type_code(const char* text) {
+    if (g_searching && text) {
+        if (std::exchange(g_search_letter, false) && (*text == 'f' || *text == 'F')) {
+            return true;
+        }
+        if (g_search.size() + std::strlen(text) <= kLongestSearch && !(g_search.empty() && *text == ' ')) {
+            g_search += text;
+        }
+        return true;
+    }
     if (g_field && text) {
         for (; *text; text++) {
             char character = *text;
@@ -1403,15 +1587,15 @@ bool type_code(const char* text) {
 }
 
 bool name_field_open() {
-    return g_field == kOnlineName;
+    return g_field == kOnlineName || g_searching;
 }
 
 bool text_field_open() {
-    return g_field != nullptr || g_code_entry;
+    return g_field != nullptr || g_code_entry || g_searching;
 }
 
 bool code_entry_open() {
-    return g_code_entry || g_field;
+    return g_code_entry || g_field || g_searching;
 }
 
 void paste_text(const std::string& text) {
@@ -1435,6 +1619,18 @@ bool take_keyboard_request() {
 }
 
 bool code_entry_key(unsigned key) {
+    if (g_searching) {
+        if (key == 0x08) {
+            erase_last(g_search);
+        } else if (key == 0x1B) {
+            clear_search();
+        } else if (key == 0x0D) {
+            g_searching = false;
+        } else if (key == 0x09 || key == 0x21 || key == 0x22) {
+            return false;
+        }
+        return true;
+    }
     if (g_field) {
         if (key == 0x08) {
             if (!g_field_text.empty()) {
@@ -1500,29 +1696,85 @@ uint32_t Repeat::update(uint32_t held, int64_t now) {
     return fired;
 }
 
-int rows_height_of(int unit) {
-    return static_cast<int>(kVisibleRows) * unit * 2;
+int Layout::px(double size) const {
+    return static_cast<int>(std::lround(size * scale));
 }
 
-Layout layout(int client_height, size_t total_rows, size_t scroll, size_t visible) {
+Layout layout(const Client& client, const Menu& menu, const std::vector<Row>& rows) {
+    constexpr int kLargest = 2160;
     Layout result;
-    result.unit = std::clamp(client_height / 40, 14, 40);
-    int unit = result.unit;
-    result.edge = std::max(3, unit * 3 / 5);
-    result.padding = unit * 3;
-    result.title_height = unit * 3;
-    result.tabs_width = unit * 11;
-    int tab_gap = unit / 8;
-    int rows_height = rows_height_of(unit) + unit;
-    result.tab_height = std::min(unit * 2, (rows_height - (tabs_shown_before(kTabCount) - 1) * tab_gap) / tabs_shown_before(kTabCount));
-    result.help_height = unit * 3;
-    result.hints_height = unit * 2;
-    result.total = total_rows;
-    result.scroll = scroll;
-    result.visible = visible;
-    result.row_height = rows_height_of(unit) / static_cast<int>(visible);
-    result.width = unit * 60 + result.edge;
-    result.height = result.padding * 2 + result.title_height + rows_rect(result).height + result.help_height + result.hints_height + result.edge;
+    if (client.width <= 0 || client.height <= 0) {
+        return result;
+    }
+    double shrink = std::min(1.0, static_cast<double>(kLargest) / client.height);
+    auto reduced = [&](int size) { return static_cast<int>(std::lround(size * shrink)); };
+    result.width = std::max(1, reduced(client.width));
+    result.height = std::max(1, reduced(client.height));
+    result.popup = menu.popup();
+    int left = reduced(client.left);
+    int top = reduced(client.top);
+    int right = result.width - reduced(client.right);
+    result.scale = std::max(0.2f, std::min(static_cast<float>(right - left) / 1920.0f, static_cast<float>(result.height - top) / 1080.0f));
+    auto px = [&](double size) { return result.px(size); };
+
+    result.bar = {0, top, result.width, px(82)};
+    result.sign = {left + px(24), top + px(-65), px(350), px(135)};
+    result.close = {right - px(24 + 46), top + px(16), px(46), px(46)};
+    result.foot = {0, result.height - px(58), result.width, px(58)};
+    result.card = {left + px(27), top + px(112), px(790), result.foot.y - px(20) - top - px(112)};
+    result.search = {result.card.x + px(22), result.card.y + px(20), result.card.width - px(44), px(46)};
+    int list_top = result.search.y + result.search.height + px(8);
+    result.list = {result.search.x, list_top, result.search.width, result.card.y + result.card.height - px(18) - list_top};
+    result.help = {left + px(837), result.foot.y - px(20 + 200), px(720), px(200)};
+    g_list_height = std::max(static_cast<float>(kRowHeight), static_cast<float>(result.list.height) / result.scale);
+
+    int tabs_left = left + px(390);
+    int room = result.close.x - px(20) - tabs_left;
+    std::vector<size_t> shown;
+    for (size_t tab = 0; tab < kTabCount; tab++) {
+        if (tab_shown(tab)) {
+            shown.push_back(tab);
+        }
+    }
+    int padding = px(20);
+    std::vector<int> widths;
+    int total = 0;
+    for (result.tab_text = std::max(8, px(21)); result.tab_text >= 7; result.tab_text--) {
+        canvas::Face face = canvas::make_face(canvas::FontId::Heavy, result.tab_text);
+        widths.clear();
+        total = 0;
+        for (size_t tab : shown) {
+            widths.push_back(static_cast<int>(std::ceil(canvas::text_width(face, tab_label(tab)))) + padding * 2);
+            total += widths.back();
+        }
+        if (total <= room) {
+            break;
+        }
+        padding = std::max(px(12), padding - 1);
+    }
+    double gap = std::clamp(static_cast<double>(room - total) / std::max<size_t>(1, shown.size() - 1), 0.0, static_cast<double>(px(40)));
+    double x = tabs_left;
+    for (size_t i = 0; i < shown.size(); i++) {
+        result.tabs[shown[i]] = {static_cast<int>(x), top + px(11), widths[i], px(55)};
+        x += widths[i] + gap;
+    }
+
+    result.rows.resize(rows.size());
+    result.sections.resize(rows.size());
+    int y = result.list.y;
+    int end = result.list.y + result.list.height;
+    size_t index = std::min(menu.scroll(), rows.size());
+    for (; index < rows.size(); index++) {
+        int title = rows[index].section.empty() ? 0 : px(kSectionHeight);
+        int height = px(rows[index].height);
+        if (y + title + height > end + px(2)) {
+            break;
+        }
+        result.sections[index] = {result.list.x, y, title ? result.list.width : 0, title};
+        result.rows[index] = {result.list.x, y + title, result.list.width, height};
+        y += title + height;
+    }
+    result.scrolls = menu.scroll() > 0 || index < rows.size();
     return result;
 }
 
@@ -1531,97 +1783,44 @@ Rect place(int client_width, int client_height, int width, int height) {
     if (client_width <= 0 || client_height <= 0 || width <= 0 || height <= 0) {
         return result;
     }
-    double scale = std::min({1.0, static_cast<double>(client_width) / width, static_cast<double>(client_height) / height});
-    result.width = std::max(1, static_cast<int>(width * scale));
-    result.height = std::max(1, static_cast<int>(height * scale));
+    double scale = std::min(static_cast<double>(client_width) / width, static_cast<double>(client_height) / height);
+    result.width = std::max(1, static_cast<int>(std::lround(width * scale)));
+    result.height = std::max(1, static_cast<int>(std::lround(height * scale)));
     result.x = (client_width - result.width) / 2;
     result.y = (client_height - result.height) / 2;
     return result;
 }
 
-Rect tab_rect(const Layout& layout, size_t tab) {
+Rect control_rect(const Layout& layout, size_t row) {
+    Rect r = row < layout.rows.size() ? layout.rows[row] : Rect{};
     Rect result;
-    result.x = layout.padding;
-    result.y = layout.padding + layout.title_height + tabs_shown_before(tab) * (layout.tab_height + layout.unit / 8);
-    result.width = layout.tabs_width;
-    result.height = layout.tab_height;
-    return result;
-}
-
-Rect rows_rect(const Layout& layout) {
-    Rect result;
-    result.x = layout.padding + layout.tabs_width + layout.unit;
-    result.y = layout.padding + layout.title_height;
-    result.width = layout.width - layout.edge - result.x - layout.padding;
-    result.height = rows_height_of(layout.unit) + layout.unit;
-    return result;
-}
-
-Rect help_rect(const Layout& layout) {
-    Rect rows = rows_rect(layout);
-    Rect result;
-    result.x = layout.padding;
-    result.y = rows.y + rows.height;
-    result.width = layout.width - layout.edge - layout.padding * 2;
-    result.height = layout.help_height;
-    return result;
-}
-
-Rect hints_rect(const Layout& layout) {
-    Rect help = help_rect(layout);
-    Rect result = help;
-    result.y = help.y + help.height;
-    result.height = layout.hints_height;
-    return result;
-}
-
-Rect row_rect(const Layout& layout, size_t visible_row) {
-    Rect rows = rows_rect(layout);
-    Rect result;
-    result.x = rows.x + layout.unit / 2;
-    result.y = rows.y + layout.unit / 2 + static_cast<int>(visible_row) * layout.row_height;
-    result.width = rows.width - layout.unit * 2;
-    result.height = layout.row_height;
-    return result;
-}
-
-Rect control_rect(const Layout& layout, size_t visible_row) {
-    Rect row = row_rect(layout, visible_row);
-    Rect result;
-    result.width = layout.unit * 13;
-    result.height = layout.unit * 3 / 2;
-    result.x = row.x + row.width - layout.unit / 2 - result.width;
-    result.y = row.y + (row.height - result.height) / 2;
+    if (r.width <= 0) {
+        return result;
+    }
+    result.width = layout.px(272);
+    result.height = layout.px(38);
+    result.x = r.x + r.width - layout.px(16) - result.width;
+    result.y = r.y + (r.height - result.height) / 2;
     return result;
 }
 
 Rect popup_rect(const Layout& layout) {
     Rect result;
-    result.width = layout.unit * 34;
-    result.height = layout.unit * 16;
-    result.x = (layout.width - layout.edge - result.width) / 2;
-    result.y = (layout.height - layout.edge - result.height) / 2;
+    result.width = layout.px(880);
+    result.height = layout.px(430);
+    result.x = (layout.width - result.width) / 2;
+    result.y = (layout.height - result.height) / 2;
     return result;
 }
 
 Rect popup_button_rect(const Layout& layout, int button) {
     Rect popup = popup_rect(layout);
     Rect result;
-    result.width = layout.unit * 13;
-    result.height = layout.unit * 5 / 2;
-    int gap = layout.unit * 2;
+    result.width = layout.px(340);
+    result.height = layout.px(64);
+    int gap = layout.px(50);
     result.x = popup.x + (popup.width - result.width * 2 - gap) / 2 + button * (result.width + gap);
-    result.y = popup.y + popup.height - layout.unit * 2 - result.height;
-    return result;
-}
-
-Rect close_rect(const Layout& layout) {
-    Rect result;
-    int unit = layout.unit;
-    result.width = unit * 2;
-    result.height = unit * 2;
-    result.x = layout.width - layout.edge - layout.padding - result.width;
-    result.y = layout.padding + (layout.title_height - result.height) / 2;
+    result.y = popup.y + popup.height - layout.px(46) - result.height;
     return result;
 }
 
@@ -1633,9 +1832,9 @@ Hover hit_test(const Layout& layout, const Rect& placed, int x, int y) {
     int bx = static_cast<int>(static_cast<int64_t>(x - placed.x) * layout.width / placed.width);
     int by = static_cast<int>(static_cast<int64_t>(y - placed.y) * layout.height / placed.height);
     auto inside = [&](const Rect& rect, int margin) {
-        return bx >= rect.x - margin && bx < rect.x + rect.width + margin && by >= rect.y - margin && by < rect.y + rect.height + margin;
+        return rect.width > 0 && bx >= rect.x - margin && bx < rect.x + rect.width + margin && by >= rect.y - margin && by < rect.y + rect.height + margin;
     };
-    int margin = layout.unit / 2;
+    int margin = layout.px(12);
     if (layout.popup) {
         for (int button = 0; button < 2; button++) {
             if (inside(popup_button_rect(layout, button), 0)) {
@@ -1645,26 +1844,30 @@ Hover hit_test(const Layout& layout, const Rect& placed, int x, int y) {
         }
         return result;
     }
-    if (inside(close_rect(layout), margin)) {
+    if (inside(layout.close, margin)) {
         result.part = Part::Close;
         return result;
     }
+    if (inside(layout.search, 0)) {
+        result.part = Part::Search;
+        return result;
+    }
     for (size_t tab = 0; tab < kTabCount; tab++) {
-        if (tab_shown(tab) && inside(tab_rect(layout, tab), 0)) {
+        if (inside(layout.tabs[tab], 0)) {
             result.part = Part::Tab;
             result.tab = static_cast<int>(tab);
             return result;
         }
     }
-    for (size_t visible = 0; visible < layout.visible && layout.scroll + visible < layout.total; visible++) {
-        if (!inside(row_rect(layout, visible), 0)) {
+    for (size_t row = 0; row < layout.rows.size(); row++) {
+        if (!inside(layout.rows[row], 0)) {
             continue;
         }
-        result.row = static_cast<int>(layout.scroll + visible);
+        result.row = static_cast<int>(row);
         result.part = Part::Label;
-        Rect control = control_rect(layout, visible);
+        Rect control = control_rect(layout, row);
         if (bx >= control.x - margin && bx < control.x + control.width + margin) {
-            int arrow = layout.unit * 2;
+            int arrow = layout.px(48);
             result.part = bx < control.x + arrow ? Part::Previous : bx >= control.x + control.width - arrow ? Part::Next : Part::Value;
         }
         return result;
@@ -1672,22 +1875,22 @@ Hover hit_test(const Layout& layout, const Rect& placed, int x, int y) {
     return result;
 }
 
-double slider_fraction(const Layout& layout, const Rect& placed, size_t visible_row, int x) {
-    if (placed.width <= 0) {
+double slider_fraction(const Layout& layout, const Rect& placed, size_t row, int x) {
+    Rect control = control_rect(layout, row);
+    if (placed.width <= 0 || control.width <= 0) {
         return 0.0;
     }
-    Rect control = control_rect(layout, visible_row);
     int bx = static_cast<int>(static_cast<int64_t>(x - placed.x) * layout.width / placed.width);
-    int left = control.x + layout.unit / 2;
-    int right = control.x + control.width - layout.unit * 4;
+    int left = control.x + layout.px(11);
+    int right = control.x + control.width - layout.px(90);
     return std::clamp((bx - left) / static_cast<double>(right - left), 0.0, 1.0);
 }
 
-double control_fraction(const Layout& layout, const Rect& placed, size_t visible_row, int x) {
-    if (placed.width <= 0) {
+double control_fraction(const Layout& layout, const Rect& placed, size_t row, int x) {
+    Rect control = control_rect(layout, row);
+    if (placed.width <= 0 || control.width <= 0) {
         return 0.0;
     }
-    Rect control = control_rect(layout, visible_row);
     double bx = static_cast<double>(x - placed.x) * layout.width / placed.width;
     return std::clamp((bx - control.x) / std::max(1, control.width), 0.0, 1.0);
 }

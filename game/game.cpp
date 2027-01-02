@@ -11,6 +11,7 @@
 #include "prompts.h"
 #include "puppets.h"
 #include "wp/audio.h"
+#include "wp/control_names.h"
 #include "wp/cpu.h"
 #include "wp/game.h"
 #include "wp/gx.h"
@@ -25,6 +26,7 @@
 #include "wp/keymap.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/padmap.h"
 #include "wp/runtime.h"
 #include "wp/settings.h"
 #include "wp/touch.h"
@@ -777,6 +779,19 @@ int64_t steady_ms() {
     return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
 
+// The player's own name for the button that skips, empty on a touch screen.
+std::string skip_button() {
+    if (touch::in_use()) {
+        return "";
+    }
+    if (input::gamepad_in_use()) {
+        const padmap::Binding binding = padmap::current_mapping()[static_cast<size_t>(keymap::Action::Plus)];
+        return binding.empty() ? "" : control_names::pad_binding({binding.front()}, gamepad::shown_family());
+    }
+    const std::vector<int>& codes = input::bindings().of(keymap::Action::Plus);
+    return codes.empty() ? "" : control_names::key(codes.front());
+}
+
 bool movie_skip_step(uint32_t owner, bool playing) {
     static const settings::LiveFlag enabled("game.skip_movies", "WP_SKIP_MOVIES");
     MovieSkip& skip = g_movie_skip;
@@ -819,7 +834,7 @@ bool movie_skip_step(uint32_t owner, bool playing) {
         skip.charging = true;
         gx::set_veil(kChargeVeil, (kSkipHoldMs - held_for) / 1000.0);
     }
-    hint::hold("hint.skip_movie", kSkipHoldMs / 1000.0, held_for / 1000.0);
+    hint::hold("hint.skip_movie", skip_button(), kSkipHoldMs / 1000.0, held_for / 1000.0);
     return true;
 }
 
@@ -988,10 +1003,10 @@ bool skip_scene(Cpu& c, bool scene, bool over, bool title) {
         }
     }
     if (active) {
-        hint::busy("hint.skipping_scene");
+        hint::busy("hint.skipping_scene", skip_button());
         state.hinted = true;
     } else if (state.since != 0) {
-        hint::hold("hint.hold_skip_scene", kSkipHoldMs / 1000.0, held_for / 1000.0);
+        hint::hold("hint.hold_skip_scene", skip_button(), kSkipHoldMs / 1000.0, held_for / 1000.0);
         state.hinted = true;
     } else if (state.hinted) {
         hint::hide();

@@ -119,6 +119,10 @@ bool add_files(const std::vector<uint8_t>& fst) {
 
 }
 
+std::string root() {
+    return g_root;
+}
+
 bool mount(const std::string& extracted_directory) {
     g_root = extracted_directory;
     g_files.clear();

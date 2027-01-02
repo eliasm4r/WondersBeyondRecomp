@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -12,7 +13,7 @@ namespace wp::options {
 
 enum class Action { Up, Down, Previous, Next, Accept, Close, TabPrevious, TabNext };
 
-enum class Part { None, Label, Previous, Value, Next, Close, Tab };
+enum class Part { None, Label, Previous, Value, Next, Close, Tab, Search };
 
 enum class Kind { Choice, Toggle, Slider, Key, Pad, Button, Info, Swatches };
 
@@ -39,6 +40,10 @@ struct Row {
     uint32_t swatches_taken = 0;
     int swatch = -1;
     std::string help;
+    // The title above this row, when it starts a group.
+    std::string section;
+    int height = 0;
+    bool standard = false;
 };
 
 constexpr size_t kTabCount = 10;
@@ -47,15 +52,6 @@ constexpr bool tab_shown(size_t tab) { return tab != 7 && tab != 8; }
 #else
 constexpr bool tab_shown(size_t) { return true; }
 #endif
-constexpr int tabs_shown_before(size_t tab) {
-    int count = 0;
-    for (size_t i = 0; i < tab; i++) {
-        count += tab_shown(i) ? 1 : 0;
-    }
-    return count;
-}
-constexpr size_t kVisibleRows = 9;
-constexpr size_t kTallRows = 6;
 
 const char* tab_label(size_t tab);
 std::vector<std::string> tab_keys(size_t tab, Device device = Device::Keyboard);
@@ -69,6 +65,10 @@ bool type_code(const char* text);
 bool code_entry_open();
 bool text_field_open();
 bool name_field_open();
+// by_key: the key that opened it also types its letter, which is not part of the search.
+void open_search(bool by_key = false);
+bool searching();
+const std::string& search_text();
 bool take_keyboard_request();
 void paste_text(const std::string& text);
 void cancel_text_field();
@@ -83,7 +83,6 @@ public:
     size_t selection() const { return selection_; }
     void select(size_t index);
     size_t scroll() const { return scroll_; }
-    size_t visible_rows() const;
     bool popup() const;
     void scroll_by(int rows);
     std::vector<Row> rows() const;
@@ -126,24 +125,6 @@ private:
     int64_t next_ = 0;
 };
 
-struct Layout {
-    int unit = 0;
-    int width = 0;
-    int height = 0;
-    int padding = 0;
-    int edge = 0;
-    int title_height = 0;
-    int tabs_width = 0;
-    int tab_height = 0;
-    int row_height = 0;
-    int help_height = 0;
-    int hints_height = 0;
-    size_t total = 0;
-    size_t scroll = 0;
-    size_t visible = kVisibleRows;
-    bool popup = false;
-};
-
 struct Rect {
     int x = 0;
     int y = 0;
@@ -151,20 +132,47 @@ struct Rect {
     int height = 0;
 };
 
-Layout layout(int client_height, size_t total_rows, size_t scroll, size_t visible = kVisibleRows);
+// The window and the edges that a title bar or a phone's camera covers.
+struct Client {
+    int width = 0;
+    int height = 0;
+    int left = 0;
+    int top = 0;
+    int right = 0;
+};
+
+// The menu is drawn for a picture of 1920 x 1080 and scaled to the window.
+struct Layout {
+    float scale = 0.0f;
+    int width = 0;
+    int height = 0;
+    int tab_text = 0;
+    bool popup = false;
+    Rect sign;
+    Rect bar;
+    Rect close;
+    Rect card;
+    Rect search;
+    Rect list;
+    Rect help;
+    Rect foot;
+    std::array<Rect, kTabCount> tabs;
+    // One of each per row, empty when the row is scrolled away.
+    std::vector<Rect> rows;
+    std::vector<Rect> sections;
+    bool scrolls = false;
+
+    int px(double size) const;
+};
+
+Layout layout(const Client& client, const Menu& menu, const std::vector<Row>& rows);
 Rect popup_rect(const Layout& layout);
 Rect popup_button_rect(const Layout& layout, int button);
 Rect place(int client_width, int client_height, int width, int height);
-Rect tab_rect(const Layout& layout, size_t tab);
-Rect rows_rect(const Layout& layout);
-Rect row_rect(const Layout& layout, size_t visible_row);
-Rect control_rect(const Layout& layout, size_t visible_row);
-Rect close_rect(const Layout& layout);
-Rect help_rect(const Layout& layout);
-Rect hints_rect(const Layout& layout);
+Rect control_rect(const Layout& layout, size_t row);
 Hover hit_test(const Layout& layout, const Rect& placed, int x, int y);
-double slider_fraction(const Layout& layout, const Rect& placed, size_t visible_row, int x);
-double control_fraction(const Layout& layout, const Rect& placed, size_t visible_row, int x);
+double slider_fraction(const Layout& layout, const Rect& placed, size_t row, int x);
+double control_fraction(const Layout& layout, const Rect& placed, size_t row, int x);
 
 struct Image {
     std::vector<uint32_t> pixels;

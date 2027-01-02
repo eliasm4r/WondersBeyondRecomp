@@ -77,36 +77,8 @@ void apply_interface_language() {
 }
 
 // Says how the menu opens, at every start until it has been opened once.
-void show_menu_tip() {
-    constexpr double kFrom = 8.0;
-    constexpr double kUntil = 23.0;
-    constexpr int kSteps = 30;
-    static const auto started = std::chrono::steady_clock::now();
-    static bool over = settings::flag("system.menu_found", nullptr);
-    static int drawn = -1;
-    if (over) {
-        return;
-    }
-    double age = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-    bool found = options::menu_open();
-    if (found) {
-        settings::store("system.menu_found", "1");
-    }
-    if (found || age >= kUntil) {
-        over = true;
-        hint::clear_note();
-        return;
-    }
-    int step = static_cast<int>((age - kFrom) / (kUntil - kFrom) * kSteps);
-    if (age >= kFrom && step != drawn) {
-        drawn = step;
-        hint::note({ui::label("hint.open_menu")}, 1.0 - static_cast<double>(step) / kSteps);
-    }
-}
-
 // The options menu (+ and - together) and the frame rate counter.
 void serve_menu() {
-    show_menu_tip();
     if (options::poll_gamepads(nullptr) == "system.interface_language") {
         apply_interface_language();
         options::refresh_menu(nullptr);
@@ -257,6 +229,10 @@ void* window_handle() {
         return nullptr;
     }
     return g_vulkan ? static_cast<void*>(nwindowGetDefault()) : &g_window;
+}
+
+int content_top() {
+    return 0;
 }
 
 bool client_size(int& width, int& height) {

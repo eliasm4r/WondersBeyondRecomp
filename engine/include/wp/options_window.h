@@ -19,7 +19,8 @@ bool menu_covers(void* window, int x, int y);
 bool menu_slider_at(void* window, int x, int y);
 std::string poll_gamepads(void* window);
 void refresh_menu(void* window);
-Image render(const Menu& menu, int client_height);
+Client client_area();
+Image render(const Menu& menu, const Client& client);
 Image render_titlebar(int width, int height, const std::string& title, int hover, int pressed, bool maximized, bool focused);
 
 }

@@ -199,6 +199,21 @@ void apply_option(HWND window, const std::string& key) {
     }
 }
 
+// The character of a WM_CHAR message, empty for a control key.
+std::string typed_text(WPARAM code) {
+    if (code < 0x20 || code == 0x7F || GetKeyState(VK_CONTROL) < 0) {
+        return "";
+    }
+    char ansi = static_cast<char>(code);
+    wchar_t wide = 0;
+    char utf8[8] = {};
+    if (MultiByteToWideChar(CP_ACP, 0, &ansi, 1, &wide, 1) != 1) {
+        return "";
+    }
+    int size = WideCharToMultiByte(CP_UTF8, 0, &wide, 1, utf8, sizeof utf8 - 1, nullptr, nullptr);
+    return std::string(utf8, static_cast<size_t>(std::max(size, 0)));
+}
+
 LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lparam) {
     switch (message) {
     case WM_CLOSE:
@@ -257,23 +272,18 @@ LRESULT CALLBACK window_proc(HWND window, UINT message, WPARAM wparam, LPARAM lp
     }
     case WM_CHAR:
         if (!options::menu_open() && chat::open()) {
-            if (wparam >= 0x20 && GetKeyState(VK_CONTROL) >= 0) {
-                char ansi = static_cast<char>(wparam);
-                wchar_t wide = 0;
-                char utf8[8] = {};
-                if (MultiByteToWideChar(CP_ACP, 0, &ansi, 1, &wide, 1) == 1) {
-                    int size = WideCharToMultiByte(CP_UTF8, 0, &wide, 1, utf8, sizeof utf8 - 1, nullptr, nullptr);
-                    if (size > 0) {
-                        chat::text(std::string(utf8, static_cast<size_t>(size)));
-                    }
-                }
+            std::string typed = typed_text(wparam);
+            if (!typed.empty()) {
+                chat::text(typed);
             }
             return 0;
         }
-        if (options::menu_open() && options::name_field_open() && wparam >= 0x20 && wparam < 0x7F && GetKeyState(VK_CONTROL) >= 0) {
-            const char typed[2] = {static_cast<char>(wparam), 0};
-            options::type_code(typed);
-            options::refresh_menu(window);
+        if (options::menu_open() && (options::searching() || (options::name_field_open() && wparam < 0x7F))) {
+            std::string typed = typed_text(wparam);
+            if (!typed.empty()) {
+                options::type_code(typed.c_str());
+                options::refresh_menu(window);
+            }
             return 0;
         }
         return DefWindowProc(window, message, wparam, lparam);
@@ -507,6 +517,10 @@ bool image_point(long x, long y, long client_width, long client_height, float& o
 bool window_focused() {
     HWND window = g_window;
     return window != nullptr && GetForegroundWindow() == window;
+}
+
+int content_top() {
+    return 0;
 }
 
 bool client_size(int& width, int& height) {

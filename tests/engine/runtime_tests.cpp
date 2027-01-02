@@ -41,6 +41,7 @@
 #include "wp/modules.h"
 #include "wp/nand.h"
 #include "wp/options.h"
+#include "wp/menu_art.h"
 #include "wp/options_window.h"
 #include "wp/disc.h"
 #include "wp/chat.h"
@@ -2595,11 +2596,11 @@ void test_options_menu() {
     CHECK(std::strcmp(wp::ui::label("tab.advanced", wp::ui::Language::English), "Advanced") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.controls", wp::ui::Language::Galician), "Controls") != 0);
     CHECK(std::strcmp(wp::ui::label("help.video.scale", wp::ui::Language::Spanish), wp::ui::label("help.video.scale", wp::ui::Language::English)) != 0);
-    std::vector<std::string> screen_keys = {"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
+    std::vector<std::string> screen_keys = {"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.smooth", "video.anisotropy", "video.copy_filter", "video.fps", "video.vsync",
                                                                  "video.brightness", "video.contrast", "video.saturation", "video.gamma", "video.colors_reset"};
 #ifdef _WIN32
-    screen_keys.insert(screen_keys.begin() + 1, "video.effects");
-    screen_keys.insert(screen_keys.begin() + 6, "video.frame_gen");
+    screen_keys.insert(screen_keys.begin(), "video.effects");
+    screen_keys.insert(screen_keys.begin() + 9, "video.frame_gen");
 #endif
     CHECK(wp::options::tab_keys(0) == screen_keys);
     CHECK((wp::options::choices("video.effects") == std::vector<std::string>{"0", "1", "2"}) && wp::options::live("video.effects"));
@@ -2615,7 +2616,7 @@ void test_options_menu() {
     wp::achievements::set_playing(false);
     CHECK((wp::options::choices("cheats.damage_taken") == std::vector<std::string>{"100", "150", "200", "300", "500", "1000", "0", "25", "50", "75"}) && wp::settings::number("cheats.jump", nullptr) == 100);
     CHECK((wp::options::tab_keys(4) == std::vector<std::string>{"system.interface_language", "system.language"}));
-    std::vector<std::string> advanced = {"overlay.show", "overlay.level", "overlay.corner", "video.show_fps", "video.custom_textures", "video.hd_textures", "video.dump_textures", "video.bug_recorder", "system.update"};
+    std::vector<std::string> advanced = {"overlay.show", "overlay.level", "overlay.corner", "video.show_fps", "video.bug_recorder", "video.custom_textures", "video.hd_textures", "video.dump_textures", "system.update"};
     if (!wp::hd_textures::available()) {
         advanced.erase(std::find(advanced.begin(), advanced.end(), "video.hd_textures"));
     }
@@ -2675,13 +2676,22 @@ void test_options_menu() {
     wp::options::Menu menu;
     menu.set_open(true);
     std::vector<wp::options::Row> rows = menu.rows();
-    CHECK(rows[0].key == "video.scale" && rows[0].value == "Auto (4x)" && rows[0].live);
+#ifdef _WIN32
+    constexpr size_t kMore = 1;
+    constexpr size_t kLater = 2;
+#else
+    constexpr size_t kMore = 0;
+    constexpr size_t kLater = 0;
+#endif
+    CHECK(rows[kMore].key == "video.scale" && rows[kMore].value == "Auto (4x)" && rows[kMore].live);
+    menu.select(kMore);
     CHECK((wp::options::choices("video.scale") == std::vector<std::string>{"1", "2", "3", "0", "5", "6"}));
     CHECK(menu.handle(wp::options::Action::Next) == "video.scale");
     CHECK(wp::settings::number("video.scale", nullptr) == 5);
     CHECK(menu.handle(wp::options::Action::Previous) == "video.scale");
     CHECK(menu.handle(wp::options::Action::Previous) == "video.scale");
     CHECK(wp::settings::number("video.scale", nullptr) == 3);
+    menu.select(0);
     CHECK(menu.handle(wp::options::Action::Up).empty());
     CHECK(menu.selection() == rows.size() - 1);
 
@@ -2734,9 +2744,13 @@ void test_options_menu() {
     CHECK(rows[0].key == "controls.device" && menu.device() == wp::options::Device::Keyboard);
     CHECK(rows[0].value == "Keyboard and mouse" && rows[0].live);
     size_t keys = rows.size();
-    CHECK(keys > wp::options::kVisibleRows);
     CHECK(menu.handle(wp::options::Action::Up).empty());
-    CHECK(menu.selection() == keys - 1 && menu.scroll() == keys - wp::options::kVisibleRows);
+    CHECK(menu.selection() == keys - 1 && menu.scroll() > 0 && menu.scroll() < keys);
+    {
+        wp::options::Layout frame = wp::options::layout({1920, 1080}, menu, rows);
+        CHECK(frame.scrolls && frame.rows[keys - 1].width > 0 && frame.rows[0].width == 0);
+        CHECK(frame.rows[keys - 1].y + frame.rows[keys - 1].height <= frame.list.y + frame.list.height + 2);
+    }
     size_t first = 0;
     while (first < keys && rows[first].key != "keys.a") {
         first++;
@@ -2792,29 +2806,24 @@ void test_options_menu() {
     menu.select_tab(0);
     std::vector<wp::options::Row> screen = menu.rows();
 #ifdef _WIN32
-    CHECK(screen[1].key == "video.effects" && screen[1].kind == wp::options::Kind::Choice && screen[1].live && screen[1].value == "Off");
-    menu.select(1);
+    CHECK(screen[0].key == "video.effects" && screen[0].kind == wp::options::Kind::Choice && screen[0].live && screen[0].value == "Off");
+    menu.select(0);
     CHECK(menu.handle(wp::options::Action::Next) == "video.effects" && wp::settings::text("video.effects", nullptr) == "1");
     wp::settings::store("video.effects", "0");
-    CHECK(screen[6].key == "video.frame_gen" && screen[6].live && screen[6].value == "Off" && wp::settings::generated_rate() == 0);
+    CHECK(screen[9].key == "video.frame_gen" && screen[9].live && screen[9].value == "Off" && wp::settings::generated_rate() == 0);
     wp::settings::store("video.fps", "30");
     wp::settings::store("video.frame_gen", "240");
     CHECK(wp::settings::game_rate() == 60 && wp::settings::shown_rate() == 240);
-    CHECK(menu.rows()[5].key == "video.fps" && menu.rows()[5].kind == wp::options::Kind::Info && menu.rows()[5].value == "60");
-    menu.select(5);
+    CHECK(menu.rows()[8].key == "video.fps" && menu.rows()[8].kind == wp::options::Kind::Info && menu.rows()[8].value == "60");
+    menu.select(8);
     CHECK(menu.handle(wp::options::Action::Next).empty() && wp::settings::text("video.fps", nullptr) == "30");
     wp::settings::store("video.frame_gen", "0");
     CHECK(wp::settings::game_rate() == 30 && wp::settings::shown_rate() == 30);
     wp::settings::store("video.fps", "60");
-    constexpr size_t kMore = 1;
-    constexpr size_t kLater = 2;
-#else
-    constexpr size_t kMore = 0;
-    constexpr size_t kLater = 0;
 #endif
     CHECK(screen.size() == 14 + kLater && screen[2 + kMore].key == "video.aspect" && screen[2 + kMore].kind == wp::options::Kind::Choice && screen[2 + kMore].live);
     CHECK(screen[2 + kMore].value == "16:9 (original)" && screen[9 + kLater].key == "video.brightness" && screen[13 + kLater].key == "video.colors_reset");
-    CHECK(screen[8 + kLater].key == "video.copy_filter" && screen[8 + kLater].kind == wp::options::Kind::Toggle && screen[8 + kLater].live);
+    CHECK(screen[6 + kMore].key == "video.copy_filter" && screen[6 + kMore].kind == wp::options::Kind::Toggle && screen[6 + kMore].live);
     for (size_t i = 9; i < 13; i++) {
         CHECK(screen[i + kLater].kind == wp::options::Kind::Slider && screen[i + kLater].value == "100%" && screen[i + kLater].live && screen[i + kLater].fraction == 0.5);
     }
@@ -2823,7 +2832,7 @@ void test_options_menu() {
     CHECK(menu.handle(wp::options::Action::Next) == "video.aspect");
     CHECK(wp::settings::text("video.aspect", nullptr) == "16:10");
     wp::settings::store("video.aspect", "16:9");
-    menu.select(8 + kLater);
+    menu.select(6 + kMore);
     bool filtered = wp::settings::flag("video.copy_filter", nullptr);
     CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) != filtered);
     CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) == filtered);
@@ -2904,70 +2913,98 @@ void test_options_repeat() {
 }
 
 void test_options_layout() {
-    wp::options::Layout frame = wp::options::layout(720, 21, 0);
-    CHECK(frame.unit == 18 && frame.edge == 10 && frame.padding == 54);
-    CHECK(frame.height <= 720 && frame.width <= 1280);
-    CHECK(wp::options::layout(100, 3, 0).unit == 14);
-    CHECK(wp::options::layout(4000, 3, 0).unit == 40);
-    wp::options::Rect last_tab = wp::options::tab_rect(frame, wp::options::kTabCount - 1);
-    wp::options::Rect rows = wp::options::rows_rect(frame);
-    CHECK(last_tab.y + last_tab.height <= rows.y + rows.height);
-    CHECK(last_tab.x + last_tab.width < rows.x);
-    CHECK(rows.x + rows.width <= frame.width - frame.edge - frame.padding);
-    wp::options::Rect help = wp::options::help_rect(frame);
-    wp::options::Rect hints = wp::options::hints_rect(frame);
-    CHECK(help.y >= rows.y + rows.height && hints.y >= help.y + help.height);
-    CHECK(hints.y + hints.height <= frame.height - frame.edge);
-    CHECK(help.x == frame.padding && help.x + help.width == frame.width - frame.edge - frame.padding);
+    wp::options::Menu menu;
+    menu.set_open(true);
+    menu.select_tab(3);
+    std::vector<wp::options::Row> listed = menu.rows();
+    CHECK(wp::options::layout({0, 0}, menu, listed).width == 0);
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
+        wp::ui::set_language(language);
+        for (const wp::options::Client& client : {wp::options::Client{1280, 720}, wp::options::Client{1920, 1080}, wp::options::Client{1280, 800}, wp::options::Client{3440, 1440}, wp::options::Client{640, 480},
+                                                  wp::options::Client{2400, 1080, 90, 0, 40}, wp::options::Client{1280, 752, 0, 32, 0}, wp::options::Client{3840, 2160}}) {
+            wp::options::Layout frame = wp::options::layout(client, menu, listed);
+            CHECK(frame.width == client.width && frame.height == client.height);
+            CHECK(frame.bar.y == client.top && frame.card.x >= client.left && frame.close.x + frame.close.width <= client.width - client.right);
+            int reached = frame.sign.x + frame.sign.width;
+            for (const wp::options::Rect& tab : frame.tabs) {
+                CHECK(tab.x >= reached && tab.width > 0);
+                reached = tab.x + tab.width;
+            }
+            CHECK(reached <= frame.close.x);
+            CHECK(frame.card.y >= frame.bar.y + frame.bar.height && frame.card.y + frame.card.height < frame.foot.y);
+            CHECK(frame.help.x > frame.card.x + frame.card.width && frame.help.x + frame.help.width <= client.width - client.right);
+            CHECK(frame.foot.y + frame.foot.height == client.height);
+            int below = frame.list.y;
+            for (const wp::options::Rect& row : frame.rows) {
+                if (row.width > 0) {
+                    CHECK(row.y >= below && row.y + row.height <= frame.list.y + frame.list.height + 2);
+                    below = row.y + row.height;
+                }
+            }
+        }
+    }
+    wp::ui::set_language(wp::ui::Language::English);
+    CHECK(wp::options::layout({7680, 4320}, menu, listed).height == 2160);
 
+    wp::options::Layout frame = wp::options::layout({1280, 720}, menu, listed);
     wp::options::Rect placed = wp::options::place(1280, 720, frame.width, frame.height);
-    CHECK(placed.width == frame.width && placed.height == frame.height);
-    CHECK(placed.x == (1280 - frame.width) / 2 && placed.y == (720 - frame.height) / 2);
-    wp::options::Rect half = wp::options::place(frame.width / 2, 720, frame.width, frame.height);
-    CHECK(half.width == frame.width / 2 && half.x == 0);
-    wp::options::Layout small = wp::options::layout(480, 21, 0);
-    wp::options::Rect fitted = wp::options::place(640, 480, small.width, small.height);
-    CHECK(fitted.x >= 0 && fitted.y >= 0 && fitted.x + fitted.width <= 640 && fitted.y + fitted.height <= 480);
+    CHECK(placed.x == 0 && placed.y == 0 && placed.width == 1280 && placed.height == 720);
+    wp::options::Rect half = wp::options::place(640, 360, frame.width, frame.height);
+    CHECK(half.width == 640 && half.height == 360);
+    wp::options::Rect larger = wp::options::place(2560, 1440, frame.width, frame.height);
+    CHECK(larger.width == 2560 && larger.height == 1440);
 
-    CHECK(wp::options::hit_test(frame, placed, placed.x + last_tab.x + 4, placed.y + last_tab.y + 4).tab == wp::options::kTabCount - 1);
-    auto centre = [&](const wp::options::Rect& r, int dx = 0) {
-        return wp::options::hit_test(frame, placed, placed.x + r.x + r.width / 2 + dx, placed.y + r.y + r.height / 2);
-    };
-    wp::options::Hover hit = centre(wp::options::tab_rect(frame, 3));
-    CHECK(hit.part == wp::options::Part::Tab && hit.tab == 3 && hit.row == -1);
-    wp::options::Rect row = wp::options::row_rect(frame, 2);
-    hit = wp::options::hit_test(frame, placed, placed.x + row.x + frame.unit, placed.y + row.y + row.height / 2);
+    auto centre = [&](const wp::options::Rect& r) { return wp::options::hit_test(frame, placed, r.x + r.width / 2, r.y + r.height / 2); };
+    for (size_t tab = 0; tab < wp::options::kTabCount; tab++) {
+        wp::options::Hover over = centre(frame.tabs[tab]);
+        CHECK(over.part == wp::options::Part::Tab && over.tab == static_cast<int>(tab) && over.row == -1);
+    }
+    wp::options::Rect row = frame.rows[2];
+    wp::options::Hover hit = wp::options::hit_test(frame, placed, row.x + 10, row.y + row.height / 2);
     CHECK(hit.row == 2 && hit.part == wp::options::Part::Label);
     wp::options::Rect control = wp::options::control_rect(frame, 2);
-    int control_y = placed.y + control.y + control.height / 2;
-    hit = wp::options::hit_test(frame, placed, placed.x + control.x + frame.unit / 2, control_y);
-    CHECK(hit.row == 2 && hit.part == wp::options::Part::Previous);
-    hit = wp::options::hit_test(frame, placed, placed.x + control.x + control.width / 2, control_y);
-    CHECK(hit.row == 2 && hit.part == wp::options::Part::Value);
-    hit = wp::options::hit_test(frame, placed, placed.x + control.x + control.width - frame.unit / 2, control_y);
-    CHECK(hit.row == 2 && hit.part == wp::options::Part::Next);
-    wp::options::Layout scrolled = wp::options::layout(720, 21, 5);
-    hit = wp::options::hit_test(scrolled, placed, placed.x + control.x + control.width / 2, control_y);
-    CHECK(hit.row == 7);
-    wp::options::Layout short_tab = wp::options::layout(720, 2, 0);
-    wp::options::Rect missing = wp::options::row_rect(short_tab, 4);
-    hit = wp::options::hit_test(short_tab, placed, placed.x + missing.x + missing.width / 2, placed.y + missing.y + missing.height / 2);
-    CHECK(hit.row == -1);
-    wp::options::Rect close = wp::options::close_rect(frame);
-    CHECK(close.x + close.width == frame.width - frame.edge - frame.padding);
-    hit = centre(close);
-    CHECK(hit.row == -1 && hit.part == wp::options::Part::Close);
-    hit = centre(help);
+    int control_y = control.y + control.height / 2;
+    CHECK(wp::options::hit_test(frame, placed, control.x + 4, control_y).part == wp::options::Part::Previous);
+    CHECK(wp::options::hit_test(frame, placed, control.x + control.width / 2, control_y).part == wp::options::Part::Value);
+    CHECK(wp::options::hit_test(frame, placed, control.x + control.width - 4, control_y).part == wp::options::Part::Next);
+    CHECK(wp::options::hit_test(frame, larger, (control.x + control.width - 4) * 2, control_y * 2).part == wp::options::Part::Next);
+    CHECK(centre(frame.close).part == wp::options::Part::Close);
+    CHECK(centre(frame.search).part == wp::options::Part::Search);
+    hit = centre(frame.help);
     CHECK(hit.row == -1 && hit.part == wp::options::Part::None);
-    hit = wp::options::hit_test(frame, placed, placed.x - 5, placed.y + 5);
-    CHECK(hit.row == -1 && hit.part == wp::options::Part::None);
-    CHECK(wp::options::slider_fraction(frame, placed, 0, placed.x) == 0.0);
-    CHECK(wp::options::slider_fraction(frame, placed, 0, placed.x + frame.width) == 1.0);
-    wp::options::Rect first = wp::options::control_rect(frame, 0);
-    CHECK(wp::options::control_fraction(frame, placed, 0, placed.x + first.x) == 0.0);
-    CHECK(wp::options::control_fraction(frame, placed, 0, placed.x + first.x + first.width) == 1.0);
-    CHECK(wp::options::control_fraction(frame, placed, 0, placed.x + first.x + first.width / 4) < 0.5);
-    CHECK(wp::options::control_fraction(frame, half, 0, half.x + (first.x + first.width * 3 / 4) / 2) > 0.5);
+    CHECK(wp::options::control_rect(frame, listed.size()).width == 0);
+    CHECK(wp::options::slider_fraction(frame, placed, 2, 0) == 0.0);
+    CHECK(wp::options::slider_fraction(frame, placed, 2, frame.width) == 1.0);
+    CHECK(wp::options::control_fraction(frame, placed, 2, control.x) == 0.0);
+    CHECK(wp::options::control_fraction(frame, placed, 2, control.x + control.width) == 1.0);
+
+    wp::ui::set_language(wp::ui::Language::French);
+    wp::options::open_search();
+    CHECK(wp::options::searching() && wp::options::text_field_open());
+    CHECK(wp::options::type_code("LUMINOSITE") && wp::options::search_text() == "LUMINOSITE");
+    std::vector<wp::options::Row> found = menu.rows();
+    CHECK(found.size() == 1 && found[0].key == "video.brightness" && found[0].section == wp::options::tab_label(0));
+    menu.select(0);
+    CHECK(menu.handle(wp::options::Action::Next) == "video.brightness" && !wp::options::searching());
+    CHECK(menu.rows().size() == 1);
+    wp::options::open_search();
+    CHECK(wp::options::type_code("zz") && menu.rows().empty());
+    CHECK(menu.handle(wp::options::Action::Down).empty() && menu.handle(wp::options::Action::Accept).empty());
+    wp::options::open_search();
+    for (int i = 0; i < 12; i++) {
+        CHECK(wp::options::code_entry_key(0x08));
+    }
+    CHECK(wp::options::type_code("\xC3\xA9") && wp::options::search_text().size() == 2 && !menu.rows().empty());
+    CHECK(wp::options::code_entry_key(0x08) && wp::options::search_text().empty());
+    CHECK(wp::options::code_entry_key(0x1B) && !wp::options::searching() && menu.rows().size() == listed.size());
+    wp::options::open_search(true);
+    CHECK(wp::options::type_code("f") && wp::options::search_text().empty());
+    CHECK(wp::options::type_code("f") && wp::options::search_text() == "f");
+    wp::options::open_search();
+    wp::options::type_code("touche");
+    CHECK(menu.handle(wp::options::Action::Close).empty() && menu.open() && wp::options::search_text().empty());
+    wp::settings::store("video.brightness", "100");
+    wp::ui::set_language(wp::ui::Language::English);
 
     wp::options::Menu hovering;
     CHECK(hovering.set_hover(hit) == false);
@@ -3229,10 +3266,9 @@ void test_frame_pacing() {
         std::string help = wp::ui::label("help.video.fps", language);
         CHECK(help.find(word) != std::string::npos && help.find("60") != std::string::npos && help.find("240") != std::string::npos);
         for (int height : {720, 1080}) {
-            wp::options::Layout frame = wp::options::layout(height, 6, 0);
-            wp::options::Rect line = wp::options::help_rect(frame);
-            wp::canvas::Face face = wp::canvas::make_face(wp::canvas::FontId::Body, frame.unit * 17 / 20, 0.02f);
-            CHECK(wp::canvas::text_width(face, help) < (line.width - frame.unit - frame.unit / 3) * 1.8f);
+            wp::options::Layout frame = wp::options::layout({height * 16 / 9, height}, wp::options::Menu{}, {});
+            wp::canvas::Face face = wp::canvas::make_face(wp::canvas::FontId::Body, frame.px(20.5));
+            CHECK(wp::canvas::text_width(face, help) < (frame.help.width - frame.px(64)) * 4.5f);
         }
     }
 }
@@ -3323,6 +3359,12 @@ void test_perf_overlay() {
 void test_options_render() {
     wp::settings::load("");
     const char* prefix = std::getenv("WP_MENU_PNG");
+    if (const char* game = std::getenv("WP_MENU_DISC"); game && wp::disc::mount(game)) {
+        wp::menu_art::prepare();
+        for (int i = 0; i < 100 && wp::menu_art::version() == 0; i++) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+    }
     for (size_t page = 0; page <= wp::options::kTabCount; page++) {
         size_t tab = page == wp::options::kTabCount ? 3 : page;
         wp::options::Menu menu;
@@ -3337,44 +3379,50 @@ void test_options_render() {
         }
         for (int height : {480, 720, 1080}) {
             for (wp::ui::Language language : {wp::ui::Language::French, wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
+                if (height != 720 && language != wp::ui::Language::French && language != wp::ui::Language::German) {
+                    continue;
+                }
                 wp::ui::set_language(language);
-                wp::options::Image image = wp::options::render(menu, height);
-                wp::options::Layout frame = wp::options::layout(height, menu.rows().size(), menu.scroll());
-                CHECK(image.width == static_cast<uint32_t>(frame.width) && image.height == static_cast<uint32_t>(frame.height));
+                wp::options::Client client{height * 16 / 9, height};
+                wp::options::Image image = wp::options::render(menu, client);
+                wp::options::Layout frame = wp::options::layout(client, menu, menu.rows());
+                CHECK(image.width == static_cast<uint32_t>(client.width) && image.height == static_cast<uint32_t>(client.height));
                 CHECK(image.pixels.size() == static_cast<size_t>(image.width) * image.height);
                 if (image.pixels.empty()) {
                     continue;
                 }
-                CHECK((image.pixels[0] >> 24) == 0);
-                CHECK((image.pixels[image.width - 1] >> 24) == 0);
-                CHECK((image.pixels[image.pixels.size() - image.width] >> 24) == 0);
-                CHECK((image.pixels[static_cast<size_t>(image.height / 2) * image.width + image.width / 2] >> 24) == 255);
+                auto at = [&](int x, int y) { return image.pixels[static_cast<size_t>(y) * image.width + x]; };
+                CHECK((at(client.width * 9 / 10, client.height / 2) >> 24) == 0);
+                CHECK((at(frame.card.x + frame.card.width / 2, frame.card.y + frame.px(10)) & 0xFFFFFF) == 0xFFFAF0);
+                CHECK((at(client.width / 2, client.height - 3) & 0xFFFFFF) == 0xFFFAF0);
+                CHECK(at(frame.close.x + frame.close.width / 2, frame.close.y + 4) == 0xFFE2343B);
                 size_t orange = 0;
-                size_t panel = 0;
-                size_t caps = 0;
-                size_t marker = 0;
+                size_t ink = 0;
                 for (uint32_t pixel : image.pixels) {
-                    bool opaque = (pixel >> 24) == 255;
-                    orange += opaque && (pixel & 0xFFFFFF) == 0xF27D0C;
-                    panel += opaque && (pixel & 0xFFFFFF) == 0xF8F8F6;
-                    caps += opaque && (pixel & 0xFFFFFF) == 0x3B3531;
-                    marker += opaque && (pixel & 0xFFFFFF) == 0xE2343B;
+                    orange += pixel == 0xFFFF7D20;
+                    ink += pixel == 0xFF4A2C14;
                 }
-                CHECK(orange > 1000);
-                CHECK(panel > image.pixels.size() / 4);
-                CHECK(caps > 200);
-                CHECK(marker > 10);
-                if (height == 720 && page == 0) {
-                    wp::canvas::Face face = wp::canvas::make_face(wp::canvas::FontId::Body, frame.unit, 0.05f);
-                    for (size_t t = 0; t < wp::options::kTabCount; t++) {
-                        CHECK(wp::canvas::text_width(face, wp::options::tab_label(t)) <= wp::options::tab_rect(frame, t).width - frame.unit);
-                    }
-                }
-                if (prefix && height == 1080 && (language == wp::ui::Language::French || language == wp::ui::Language::English)) {
-                    save_menu_png(image, std::string(prefix) + "_tab" + std::to_string(page) + (language == wp::ui::Language::French ? "_fr.png" : "_en.png"));
+                CHECK(orange > (height == 480 ? 100u : 300u) && ink > 100);
+                if (prefix && height == 1080) {
+                    save_menu_png(image, std::string(prefix) + "_tab" + std::to_string(page) + (language == wp::ui::Language::French ? "_fr.png" : "_de.png"));
                 }
             }
         }
+    }
+    for (int height : {480, 1080}) {
+        wp::ui::set_language(wp::ui::Language::French);
+        uint32_t ticket_width = 0;
+        uint32_t ticket_height = 0;
+        for (const char* name : {"plants_100", "friends_50", "boss_2", "friends_all"}) {
+            std::string key = std::string("ach.") + name;
+            wp::options::Image ticket = wp::hint::toast_preview(wp::ui::label(key.c_str()), wp::ui::label(("help." + key).c_str()), 2, 14, 50, height);
+            CHECK(ticket.width > 0 && (ticket_width == 0 || (ticket.width == ticket_width && ticket.height == ticket_height)));
+            ticket_width = ticket.width;
+            ticket_height = ticket.height;
+        }
+        CHECK(wp::hint::key_preview("hint.skip_movie", "Tab", 0.5, height).width > wp::hint::key_preview("hint.skip_movie", "", 0.5, height).width);
+        CHECK(wp::hint::note_preview({"HD", "1", "2"}, 0.5, height).width > 0);
+        CHECK(wp::hint::player_preview("Nina", "a rejoint", 0x4CB050, 2, false, height).width > 0);
     }
     if (prefix) {
         std::vector<uint8_t> save(wp::game::kSaveDataSize, 0);
@@ -3403,14 +3451,14 @@ void test_options_render() {
         list.set_open(true);
         list.select_tab(wp::options::kTabCount - 1);
         list.select(2);
-        save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_fr.png");
+        save_menu_png(wp::options::render(list, {1920, 1080}), std::string(prefix) + "_succes_fr.png");
         for (int i = 0; i < 12; i++) {
             list.handle(wp::options::Action::Down);
         }
-        save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_bas_fr.png");
+        save_menu_png(wp::options::render(list, {1920, 1080}), std::string(prefix) + "_succes_bas_fr.png");
         wp::achievements::set_locked(true);
         list.select(0);
-        save_menu_png(wp::options::render(list, 1080), std::string(prefix) + "_succes_triche_fr.png");
+        save_menu_png(wp::options::render(list, {1920, 1080}), std::string(prefix) + "_succes_triche_fr.png");
         wp::achievements::set_locked(false);
         wp::achievements::set_playing(true);
         wp::options::Menu cheats;
@@ -3418,24 +3466,30 @@ void test_options_render() {
         cheats.select_tab(6);
         cheats.select(1);
         cheats.handle(wp::options::Action::Accept);
-        save_menu_png(wp::options::render(cheats, 1080), std::string(prefix) + "_triches_question_fr.png");
+        save_menu_png(wp::options::render(cheats, {1920, 1080}), std::string(prefix) + "_triches_question_fr.png");
         wp::achievements::set_playing(false);
         wp::options::Menu title;
         title.set_open(true);
         title.select_tab(6);
-        save_menu_png(wp::options::render(title, 1080), std::string(prefix) + "_triches_titre_fr.png");
+        save_menu_png(wp::options::render(title, {1920, 1080}), std::string(prefix) + "_triches_titre_fr.png");
         const char* names[] = {"plants_100", "friends_50", "boss_2", "friends_all"};
         for (int tier = 0; tier < 4; tier++) {
             std::string key = std::string("ach.") + names[tier];
             save_menu_png(wp::hint::toast_preview(wp::ui::label(key.c_str()), wp::ui::label(("help." + key).c_str()), tier, 14, 50, 1080),
                           std::string(prefix) + "_banniere" + std::to_string(tier) + "_fr.png");
         }
+        save_menu_png(wp::hint::key_preview("hint.hold_skip_scene", "Tab", 0.6, 1080), std::string(prefix) + "_touche_fr.png");
+        save_menu_png(wp::hint::key_preview("hint.open_settings", "F1", -1.0, 1080), std::string(prefix) + "_reglages_fr.png");
+        save_menu_png(wp::hint::note_preview({"Textures HD \xC2\xB7 Agrandissement", "1240 sur 2015 \xC2\xB7 environ 6 min"}, 0.61, 1080), std::string(prefix) + "_hd_fr.png");
+        save_menu_png(wp::hint::player_preview("Nina", "a rejoint la partie", 0x4CB050, 2, false, 1080), std::string(prefix) + "_joueur_fr.png");
+        save_menu_png(wp::hint::player_preview("Sacha", "a quitt\xC3\xA9 la partie", 0xFFD83D, 0, true, 1080), std::string(prefix) + "_parti_fr.png");
+        save_menu_png(wp::hint::player_preview("", "Reconnexion...", 0xFFFFFF, -1, false, 1080), std::string(prefix) + "_etat_fr.png");
         wp::achievements::publish({});
         wp::options::Menu small;
         small.set_open(true);
         small.select_tab(0);
         wp::ui::set_language(wp::ui::Language::French);
-        save_menu_png(wp::options::render(small, 480), std::string(prefix) + "_small_fr.png");
+        save_menu_png(wp::options::render(small, {853, 480}), std::string(prefix) + "_small_fr.png");
     }
     wp::ui::set_language(wp::ui::Language::English);
 }

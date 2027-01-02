@@ -48,6 +48,10 @@ bool window_focused() {
     return false;
 }
 
+int content_top() {
+    return 0;
+}
+
 bool client_size(int&, int&) {
     return false;
 }

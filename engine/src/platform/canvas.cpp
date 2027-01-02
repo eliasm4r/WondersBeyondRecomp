@@ -382,7 +382,15 @@ void Canvas::padlock(float cx, float cy, float s, uint32_t color, uint32_t hole)
 void Canvas::fill_round(int left, int top, int right, int bottom, int radius, uint32_t color) {
     radius = std::max(0, std::min({radius, (right - left) / 2, (bottom - top) / 2}));
     for (int y = std::max(top, 0); y < std::min(bottom, height); y++) {
+        bool corners = y < top + radius || y >= bottom - radius;
+        int full_from = corners ? left + radius : left;
+        int full_to = corners ? right - radius : right;
         for (int x = std::max(left, 0); x < std::min(right, width); x++) {
+            if (x == std::max(full_from, 0) && full_from < full_to) {
+                fill(full_from, y, full_to, y + 1, color);
+                x = full_to - 1;
+                continue;
+            }
             double cx = x + 0.5;
             double cy = y + 0.5;
             double ox = cx < left + radius ? left + radius - cx : cx > right - radius ? cx - (right - radius) : 0.0;

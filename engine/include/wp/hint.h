@@ -8,14 +8,20 @@
 
 namespace wp::hint {
 
-void show(const char* label_key, double progress);
-void hold(const char* label_key, double seconds, double elapsed);
-void busy(const char* label_key);
+void hold(const char* label_key, const std::string& button, double seconds, double elapsed);
+void busy(const char* label_key, const std::string& button);
 void hide();
+void tip(const char* label_key, const std::string& button);
+void clear_tip();
 void note(const std::vector<std::string>& lines, double progress);
 void clear_note();
 void toast(const std::string& title, const std::string& text, int tier, int earned, int total);
+// hero: 0 to 3 for the head beside the text, -1 for none.
+void player(const std::string& name, const std::string& text, uint32_t color, int hero, bool gone);
 options::Image toast_preview(const std::string& title, const std::string& text, int tier, int earned, int total, int client_height);
+options::Image player_preview(const std::string& name, const std::string& text, uint32_t color, int hero, bool gone, int client_height);
+options::Image note_preview(const std::vector<std::string>& lines, double progress, int client_height);
+options::Image key_preview(const char* label_key, const std::string& button, double progress, int client_height);
 bool take(uint64_t& version, options::Image& image, bool& visible);
 options::Rect place(int client_width, int client_height, int width, int height);
 
