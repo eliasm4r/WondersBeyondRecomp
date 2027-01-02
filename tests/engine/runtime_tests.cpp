@@ -65,6 +65,7 @@
 #include "wp/screenshot.h"
 #include "wp/stall_watch.h"
 #include "wp/settings.h"
+#include "wp/sky.h"
 #include "wp/hd_textures.h"
 #include "wp/ui_text.h"
 #include "wp/update_check.h"
@@ -2814,7 +2815,8 @@ void test_options_menu() {
     CHECK(menu.handle(wp::options::Action::Next) == "video.effects" && wp::settings::text("video.effects", nullptr) == "1");
     size_t closed = menu.rows().size();
     menu.select(2);
-    CHECK(menu.rows()[2].key == "video.effects_parts" && closed == screen.size() + 1);
+    CHECK(menu.rows()[2].key == "video.effects_parts" && closed == screen.size() + 3);
+    CHECK(menu.rows()[3].key == "video.hour" && menu.rows()[3].value == "As in the game" && menu.rows()[4].key == "video.weather" && wp::options::live("video.hour"));
     CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.rows().size() == closed + 9 && menu.selection() == 2);
     CHECK(wp::settings::graphics_parts() == 0x1FF);
     menu.select(6);
@@ -3369,6 +3371,33 @@ void test_perf_overlay() {
     CHECK(!wp::options::menu_capturing());
 }
 
+void test_sky() {
+    using namespace wp;
+    CHECK(sky::hour_of("game", 0.0, 9.0f) < 0.0f && sky::hour_of("clock", 0.0, 9.5f) == 9.5f && sky::hour_of("cycle", 1440.0 * 7 + 720.0, 0.0f) == 12.0f && sky::hour_of("6.5", 0.0, 0.0f) == 6.5f);
+    for (const std::string& hour : options::choices("video.hour")) {
+        CHECK(hour == "game" || sky::hour_of(hour, 1000.0, 3.0f) >= 0.0f);
+    }
+    sky::Light noon = sky::light_at(13.0f, 112.0f, 33.0f);
+    CHECK(std::fabs(noon.around - 112.0f) < 0.01f && std::fabs(noon.above - 33.0f) < 0.01f && noon.strength == 1.0f && noon.night == 0.0f && noon.golden == 0.0f);
+    sky::Light midnight = sky::light_at(0.6f, 112.0f, 33.0f);
+    CHECK(midnight.night == 1.0f && midnight.golden == 0.0f && midnight.strength == 1.0f && midnight.star_above > 40.0f);
+    CHECK(sky::light_at(18.9f, 112.0f, 33.0f).golden > 0.8f && sky::light_at(7.3f, 112.0f, 33.0f).golden > 0.8f);
+    // The light only changes sides in the dark, and nothing else jumps.
+    sky::Light before = sky::light_at(0.0f, 0.0f, 50.0f);
+    for (int i = 1; i <= 2400; i++) {
+        sky::Light light = sky::light_at(static_cast<float>(i) / 100.0f, 0.0f, 50.0f);
+        CHECK(std::fabs(light.strength - before.strength) < 0.05f && std::fabs(light.night - before.night) < 0.05f && std::fabs(light.golden - before.golden) < 0.05f && light.above >= 12.0f);
+        CHECK(std::fabs(light.above - before.above) < 1.0f || light.strength < 0.02f);
+        before = light;
+    }
+    int rainy = 0;
+    for (int turn = 0; turn < 500; turn++) {
+        rainy += sky::weather_of("changing", turn * 240.0, 301).rain > 0.0f;
+        CHECK(sky::weather_of("changing", turn * 240.0, 401).rain == 0.0f && sky::weather_of("changing", turn * 240.0, 402).rain == 0.0f);
+    }
+    CHECK(rainy > 100 && rainy < 200 && sky::weather_of("snow", 0.0, 301).snow == 1.0f && sky::weather_of("game", 0.0, 301).fog == 0.0f);
+}
+
 void test_photo_mode() {
     using namespace wp;
     std::vector<uint32_t> narrow = {0xFF000000, 0xFF0000FF, 0xFF0000FF, 0xFF000000};
@@ -3878,6 +3907,7 @@ int main() {
     test_update_check();
     test_system_stats();
     test_photo_mode();
+    test_sky();
     test_auto_setup();
     test_options_render();
     test_perf_overlay();

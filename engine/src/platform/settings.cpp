@@ -58,6 +58,8 @@ const Option kBaseOptions[] = {
     {"video.fx_sky", "1"},
     {"video.fx_haze", "1"},
     {"video.fx_life", "1"},
+    {"video.hour", "game"},
+    {"video.weather", "game"},
     {"video.frame_gen", "0"},
     {"video.anisotropy", "1"},
     {"video.brightness", "100"},

@@ -56,6 +56,7 @@ add_library(wp_engine STATIC
     src/platform/auto_setup.cpp
     src/platform/perf.cpp
     src/platform/photo_mode.cpp
+    src/platform/sky.cpp
     src/platform/perf_overlay.cpp
     src/platform/ghosts.cpp
     src/platform/chat.cpp

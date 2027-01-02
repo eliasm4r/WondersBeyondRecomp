@@ -16,6 +16,9 @@ cbuffer Effects : register(b0) {
     float4 ground;
     float4 relief;
     uint4 parts;
+    float4 hour;
+    float4 weather;
+    float4 star;
 };
 
 static const uint fx_grass = 1, fx_flowers = 2, fx_leaves = 4, fx_shadows = 8, fx_sky = 64, fx_haze = 128;
@@ -78,6 +81,8 @@ struct Mood {
     float sky;
     float cover;
     float3 cloud;
+    float3 star;
+    float outside;
 };
 
 // What fills the sky, by world.
@@ -87,6 +92,50 @@ static const float desert = 3;
 static const float winter = 4;
 static const float dusk = 5;
 static const float peaks = 6;
+
+float luma_of(float3 c) {
+    return dot(c, float3(0.2126, 0.7152, 0.0722));
+}
+
+// The light of another hour, in place of the one that the zone was made with.
+void at_this_hour(inout Mood m) {
+    if (m.sky == dusk) {
+        m.sun = float3(2.4, 2.0, 1.5);
+        m.shade = float3(0.40, 0.52, 0.76);
+        m.zenith = float3(0.030, 0.150, 0.58);
+        m.horizon = float3(0.24, 0.52, 0.92);
+        m.cloud = 1;
+        m.sky = spring;
+    }
+    float night = hour.x;
+    float golden = hour.y;
+    m.sun = lerp(lerp(m.sun, float3(3.0, 1.42, 0.62), golden), float3(0.34, 0.52, 0.98), night);
+    m.shade = lerp(lerp(m.shade, m.shade * float3(1.06, 0.80, 0.92), golden), float3(0.175, 0.255, 0.50), night);
+    m.zenith = lerp(lerp(m.zenith, float3(0.060, 0.085, 0.330), golden), float3(0.0040, 0.0085, 0.040), night);
+    m.horizon = lerp(lerp(m.horizon, float3(1.25, 0.50, 0.24), golden), float3(0.024, 0.050, 0.145), night);
+    m.cloud = lerp(lerp(m.cloud, float3(0.78, 0.38, 0.36), golden), float3(0.040, 0.060, 0.125), night);
+    m.deep *= lerp(1, 0.30, night);
+    m.haze *= 1 + golden * 0.6;
+}
+
+void under_this_weather(inout Mood m) {
+    float grey = max(weather.x, weather.y * 0.85);
+    float veiled = max(grey, weather.z * 0.9);
+    if (veiled <= 0) {
+        return;
+    }
+    float3 dull = min(luma_of(m.zenith) * 0.5 + luma_of(m.horizon) * 0.5, 0.34) * float3(0.95, 1.00, 1.06);
+    m.zenith = lerp(m.zenith, dull * 0.62, veiled * 0.92);
+    m.horizon = lerp(m.horizon, dull * 0.95, veiled * 0.95);
+    m.cloud = lerp(m.cloud, luma_of(m.cloud) * float3(0.50, 0.54, 0.60) * (1 + 0.6 * weather.y), grey);
+    m.star = lerp(m.star, luma_of(m.star) * 0.10, veiled);
+    m.sun = lerp(m.sun, luma_of(m.sun), veiled * 0.85) * lerp(1, 0.16, grey) * lerp(1, 0.45, weather.z);
+    m.shade = lerp(m.shade, luma_of(m.shade) * float3(1.08, 1.18, 1.30), veiled * 0.85);
+    m.cover -= 0.20 * grey;
+    m.haze += 0.00016 * grey + 0.00060 * weather.z;
+    m.wet = max(m.wet, 0.85 * weather.x);
+    m.life = weather.y > 0.3 ? 2 : weather.x > 0.3 ? 0 : m.life;
+}
 
 Mood mood_here() {
     int zone = int(switches.z + 0.5);
@@ -112,6 +161,8 @@ Mood mood_here() {
     m.sky = 0;
     m.cover = 0.645;
     m.cloud = 1;
+    m.star = 1;
+    m.outside = 0;
     if (zone == 101 || zone == 102 || zone == 1111 || zone == 301 || zone == 302 || zone == 303 || zone == 401 || zone == 402) {
         m.sun = float3(2.55, 2.10, 1.50);
         m.shade = float3(0.36, 0.50, 0.74);
@@ -262,6 +313,15 @@ Mood mood_here() {
         m.fire = 0;
         m.rough = 0.35;
     }
+    m.outside = m.keep_sky == 0 && zone < 9000;
+    if (m.outside > 0 && hour.w > 0) {
+        at_this_hour(m);
+    }
+    m.star = m.sun;
+    if (m.outside > 0) {
+        m.sun *= hour.z;
+        under_this_weather(m);
+    }
     if (!(parts.x & fx_sky)) {
         m.keep_sky = 1;
         m.dream = 0;
@@ -368,10 +428,6 @@ float3 to_light(float3 c) {
     return pow(max(c, 0), 2.2);
 }
 
-float luma_of(float3 c) {
-    return dot(c, float3(0.2126, 0.7152, 0.0722));
-}
-
 float3 normal_here(float2 uv, float3 eye, float reach) {
     float2 step = size.zw * reach;
     float3 right = eye_here(uv + float2(step.x, 0)) - eye;
@@ -379,7 +435,9 @@ float3 normal_here(float2 uv, float3 eye, float reach) {
     float3 down = eye_here(uv + float2(0, step.y)) - eye;
     float3 up = eye - eye_here(uv - float2(0, step.y));
     float3 across = abs(right.z) < abs(left.z) ? right : left;
-    float3 along = abs(down.z) < abs(up.z) ? down : up;
+    // Below the picture lies what an older one left.
+    bool last = uv.y + step.y > inside(uv + step).y;
+    float3 along = !last && abs(down.z) < abs(up.z) ? down : up;
     return normalize(cross(along, across) + float3(0, 0, 1e-7));
 }
 
@@ -633,8 +691,8 @@ float4 soften_main(Input input) : SV_Target {
     float reach = clamp(lens.z * 0.5 * size.y * 0.16 * unit / -z / 3, 1.5, 14);
     for (int y = -2; y <= 2; y++) {
         for (int x = -2 + (y & 1); x <= 2; x += 2) {
-            float2 fine = input.uv + float2(x, y) * 1.4 * size.zw;
-            float2 wide = input.uv + float2(x, y) * 1.4 * size.zw * reach;
+            float2 fine = inside(input.uv + float2(x, y) * 1.4 * size.zw);
+            float2 wide = inside(input.uv + float2(x, y) * 1.4 * size.zw * reach);
             float round = (x * x + y * y) * 1.96;
             float2 weight = float2(exp(-round * 0.22) * exp(-abs(eye_here(fine).z - z) * 8 / max(unit, -z * 0.1)),
                                    exp(-round * 0.10) * exp(-abs(eye_here(wide).z - z) * 8 / max(unit, -z * 0.1)));
@@ -686,7 +744,7 @@ float4 air_soften_main(Input input) : SV_Target {
     float total = 0;
     for (int y = -3; y <= 3; y++) {
         for (int x = -3; x <= 3; x++) {
-            float2 uv = input.uv + float2(x, y) * size.zw * 2;
+            float2 uv = inside(input.uv + float2(x, y) * size.zw * 2);
             float weight = exp(-(x * x + y * y) * 0.10) * exp(-abs(eye_here(uv).z - z) * 3 / max(unit, -z * 0.2));
             sum += more_source.SampleLevel(linear_clamp, uv, 0) * weight;
             total += weight;
@@ -698,8 +756,8 @@ float4 air_soften_main(Input input) : SV_Target {
 float3 sky_color(float3 way, Mood mood) {
     float up = saturate(way.y);
     float3 c = lerp(mood.horizon, mood.zenith, 1 - pow(1 - up, 3.2));
-    float facing = saturate(dot(way, sun.xyz));
-    c += mood.sun * (pow(facing, 6) * 0.035 + pow(facing, 80) * 0.16);
+    float facing = saturate(dot(way, star.xyz));
+    c += mood.star * (pow(facing, 6) * 0.035 + pow(facing, 80) * 0.16);
     return c;
 }
 
@@ -740,7 +798,7 @@ float4 cloud_main(Input input) : SV_Target {
     const int kSteps = HIGH ? 52 : 34;
     float pace = (to - from) / kSteps;
     float start = dither(input.position.xy);
-    float facing = dot(way, sun.xyz);
+    float facing = dot(way, star.xyz);
     float glow = lerp(phase(facing, -0.15), phase(facing, 0.75), 0.45) * 4 * pi;
     float3 sum = 0;
     float clear = 1;
@@ -752,11 +810,11 @@ float4 cloud_main(Input input) : SV_Target {
         }
         float above = 0;
         for (int k = 1; k <= 4; k++) {
-            above += cloud_thickness(at + sun.xyz * k * k * 4 * unit, 0) * k;
+            above += cloud_thickness(at + star.xyz * k * k * 4 * unit, 0) * k;
         }
         float lit = exp(-above * 0.34) * 0.95 + exp(-above * 0.08) * 0.36;
         float height = saturate((at.y - eye_place.y - low) / (high - low));
-        float3 color = mood.sun * lit * (glow * 0.34 + 0.30) + lerp(lerp(mood.zenith, mood.horizon, 0.6) * 0.75 + 0.12 * mood.cloud, mood.cloud * 0.95, saturate(height * 1.3)) * 0.72;
+        float3 color = mood.star * (1 - 0.45 * hour.x) * lit * (glow * 0.34 + 0.30) + lerp(lerp(mood.zenith, mood.horizon, 0.6) * 0.75 + 0.12 * mood.cloud, mood.cloud * 0.95, saturate(height * 1.3)) * 0.72;
         float lost = exp(-thick * pace * 0.020);
         sum += color * clear * (1 - lost);
         clear *= lost;
@@ -790,6 +848,22 @@ float2 wave_slope(float2 p, float time, int octaves) {
         tall *= 0.72;
     }
     return slope * 0.5;
+}
+
+// Rings that the drops leave on still water.
+float2 rings(float2 p) {
+    float2 slope = 0;
+    for (int i = 0; i < 2; i++) {
+        float2 q = p * (1 + 0.6 * i) + 13.7 * i;
+        float2 cell = floor(q);
+        float clock = switches.w * 1.6 + hash2(cell + 7.1 * i) * 9;
+        float2 spot = 0.3 + 0.4 * float2(hash2(cell + floor(clock) * 3.7), hash2(cell + floor(clock) * 5.3 + 41));
+        float2 off = frac(q) - spot;
+        float away = length(off);
+        float part = frac(clock);
+        slope += off / max(away, 0.02) * sin((away - part * 0.42) * 46) * exp(-pow((away - part * 0.42) * 16, 2)) * (1 - part);
+    }
+    return slope * weather.x;
 }
 
 float caustic(float2 p, float time) {
@@ -886,6 +960,9 @@ float3 water_color(float2 uv, float depth, float2 pixel, Mood mood, out float le
             churn += falls_source.SampleLevel(linear_clamp, centered(uv - float2(0, 0.10 * i * reach)), clamp(log2(reach * size.y * 0.16), 1, 7)).a * 0.4;
         }
         slope += (float2(noise2(world.xz * 0.9 + switches.w * 4), noise2(world.xz * 0.9 + 37 - switches.w * 4)) - 0.5) * 0.7 * saturate(churn * 2);
+    }
+    if (weather.x > 0 && distance < 60 * unit) {
+        slope += rings(world.xz * 0.45) * 0.30 * saturate(1 - distance / (60 * unit));
     }
     float3 normal = normalize(float3(-slope.x, 1, -slope.y));
 
@@ -1031,19 +1108,76 @@ float curtain(float2 p, float time) {
     return clamp(1 / pow(max(sum * 29, 1e-3), 1.3), 0, 0.55);
 }
 
+// A clear night: a river of stars, a shooting one now and then, the moon, and curtains of light over the coldest places.
+float3 night_sky(float3 way, Mood mood) {
+    float time = switches.w;
+    float up = max(way.y, 0);
+    float open = smoothstep(0.01, 0.16, up);
+    float3 pole = normalize(float3(0.62, 0.42, -0.50));
+    float warp = cloudy(way * 2.1, 3);
+    float across = dot(way, pole) + (warp - 0.45) * 0.16;
+    float band = exp(-across * across * 24);
+    float dust = smoothstep(0.36, 0.66, cloudy(way * 6.5 + warp * 2, 5));
+    float3 c = band * lerp(float3(0.060, 0.085, 0.210), float3(0.210, 0.130, 0.170), smoothstep(0.35, 0.60, warp)) * (1 - dust * 0.85);
+    c += stars(way, 34, 0.80, 0.0035) * 1.3 + stars(way, 90, 0.80, 0.009) * 0.5 + stars(way, 170, 0.90 - band * 0.45, 0.020) * 0.35;
+    float clock = time * 0.11;
+    float turn = floor(clock);
+    float part = frac(clock) * 8;
+    if (part < 1) {
+        float3 from = normalize(float3(hash2(float2(turn, 1)) - 0.5, 0.35 + 0.4 * hash2(float2(turn, 5)), hash2(float2(turn, 9)) - 0.5));
+        float3 along = normalize(cross(from, float3(hash2(float2(turn, 13)) - 0.5, 0.9, hash2(float2(turn, 17)) - 0.5)));
+        along = along.y > 0 ? -along : along;
+        float3 rest = way - from;
+        float run = dot(rest, along);
+        float head = part * 0.75;
+        float tail = saturate(1 - (head - run) / 0.28) * (run < head);
+        c += float3(0.9, 1.0, 1.3) * 3 * tail * tail * exp(-length(rest - along * run) * 420) * sin(part * pi) * (dot(way, from) > 0);
+    }
+    if (mood.sky == winter || mood.sky == peaks) {
+        float3 glow = 0;
+        for (int i = 0; i < 18; i++) {
+            float level = i * 50.0 / 18;
+            float2 at = (way * ((0.8 + pow(level, 1.4) * 0.002) / (up * 2 + 0.4))).zx;
+            glow += (sin(1 - float3(2.15, -0.5, 1.2) + level * 0.043) * 0.5 + 0.5) * curtain(at * 1.15 + 3, time) * exp2(-level * 0.065 - 2.5) * smoothstep(0, 5, level) * 50.0 / 18;
+        }
+        c += glow * 0.85 * smoothstep(0.04, 0.16, up);
+    }
+    c *= open;
+
+    float toward = dot(way, star.xyz);
+    float3 side = normalize(cross(star.xyz, float3(0, 1, 0)));
+    float2 disc = float2(dot(way, side), dot(way, cross(side, star.xyz))) / 0.052;
+    float far = dot(disc, disc);
+    if (toward > 0 && hour.x > 0.98) {
+        c += float3(0.45, 0.60, 0.95) * (0.20 * exp(-max(sqrt(far) - 1, 0) * 1.1) + 0.05 * exp(-max(sqrt(far) - 1, 0) * 0.22));
+        if (far < 1.05) {
+            float3 ball = float3(disc, sqrt(saturate(1 - far)));
+            float seas = smoothstep(0.40, 0.54, cloudy(ball * 1.9 + 8, 4));
+            float3 rock = lerp(float3(1.25, 1.22, 1.12), float3(0.62, 0.66, 0.76), seas) * (0.55 + 0.9 * cloudy(ball * 3.4 + 3, 5));
+            c = lerp(c, rock * 1.25, smoothstep(1.05, 0.96, far));
+        }
+    }
+    return c;
+}
+
 // The sky of every other place: silver veils, far banks of clouds, a real sun, and what belongs to each world.
 float3 grand_sky(float3 way, Mood mood) {
     float time = switches.w;
     float up = max(way.y, 0);
-    float facing = dot(way, sun.xyz);
+    float facing = dot(way, star.xyz);
     float3 c = sky_color(way, mood);
     float low = exp(-up * 7);
-    c += mood.sun * low * pow(saturate(facing * 0.5 + 0.5), 5) * (mood.sky == dusk ? 0.55 : mood.sky == desert ? 0.30 : 0.12);
-    c += mood.sun * (exp(-acos(clamp(facing, -1, 1)) * 9) * 0.55 + exp(-acos(clamp(facing, -1, 1)) * 32) * 1.3);
+    c += mood.star * low * pow(saturate(facing * 0.5 + 0.5), 5) * lerp(mood.sky == dusk ? 0.55 : mood.sky == desert ? 0.30 : 0.12, 0.55, hour.y);
+    c += mood.star * (exp(-acos(clamp(facing, -1, 1)) * 9) * 0.55 + exp(-acos(clamp(facing, -1, 1)) * 32) * 1.3);
 
-    if (mood.sky == dusk) {
-        c = lerp(c, float3(0.62, 0.16, 0.36), exp(-pow((up - 0.24) * 6.5, 2)) * 0.50);
-        c += (stars(way, 34, 0.84, 0.0035) + stars(way, 90, 0.86, 0.009) * 0.4) * smoothstep(0.28, 0.70, up) * 0.9;
+    float clear = 1 - max(max(weather.x, weather.y), weather.z);
+    float evening = max(mood.sky == dusk, hour.y) * clear;
+    if (evening > 0) {
+        c = lerp(c, float3(0.62, 0.16, 0.36), exp(-pow((up - 0.24) * 6.5, 2)) * 0.50 * evening);
+        c += (stars(way, 34, 0.84, 0.0035) + stars(way, 90, 0.86, 0.009) * 0.4) * smoothstep(0.28, 0.70, up) * 0.9 * evening;
+    }
+    if (hour.x * clear > 0) {
+        c += night_sky(way, mood) * hour.x * clear;
     }
 
     // High veils, combed by the wind.
@@ -1053,7 +1187,7 @@ float3 grand_sky(float3 way, Mood mood) {
     float comb = cloudy(float3(veil.x * 0.55 + time * 0.004 + bend, veil.y * 2.6 + bend * 2.2, 7), 5);
     float wisp = smoothstep(0.46, 0.86, comb) * smoothstep(0.03, 0.25, up);
     float silver = 0.55 + 1.5 * pow(saturate(facing), 10);
-    c = lerp(c, (mood.sun * 0.34 * silver + mood.cloud * 0.35), wisp * 0.62);
+    c = lerp(c, (mood.star * 0.34 * silver + mood.cloud * 0.35), wisp * 0.62 * (1 - 0.65 * hour.x));
 
     // Banks of clouds standing far away.
     float2 around = normalize(way.xz);
@@ -1061,40 +1195,43 @@ float3 grand_sky(float3 way, Mood mood) {
     float tall = 0.03 + 0.36 * pow(saturate(cloudy(spot * 0.9 + float3(time * 0.002, 0, 4), 3) * 1.5 - 0.28), 1.5);
     float3 puff = float3(around * 15, up * 24) + float3(time * 0.004, 0, 11);
     float body = cloudy(puff, 6);
-    float lit_side = cloudy(puff + float3(sun.xz * 0.35, sun.y * 0.55), 5);
+    float lit_side = cloudy(puff + float3(star.xz * 0.35, star.y * 0.55), 5);
     float bank = smoothstep(0.0, 0.012, tall + (body - 0.45) * 0.20 - up);
     float shine = saturate((body - lit_side) * 4.5 + 0.42 + up * 1.4);
-    float3 bank_color = lerp(lerp(mood.horizon, mood.cloud, 0.45) * 0.78, mood.cloud * 0.55 + mood.sun * 0.36, shine);
-    bank_color += mood.sun * pow(saturate(facing), 12) * 0.35 * (1 - bank * 0.6);
+    float3 bank_color = lerp(lerp(mood.horizon, mood.cloud, 0.45) * 0.78, mood.cloud * 0.55 + mood.star * 0.36, shine);
+    bank_color += mood.star * pow(saturate(facing), 12) * 0.35 * (1 - bank * 0.6);
     c = lerp(c, lerp(bank_color, mood.horizon, low * 0.30), bank * 0.94 * smoothstep(-0.04, 0.03, way.y));
 
     float away = acos(clamp(facing, -1, 1));
-    if (mood.sky == winter) {
+    float day = (1 - hour.x) * (1 - hour.y) * clear;
+    if (mood.sky == winter && day > 0) {
+        float3 plain = c;
         // Ice in the air: a ring round the sun and its two mock suns.
         float ring = away - 0.384;
         c += float3(1.00, 0.86, 0.72) * exp(-pow((ring + 0.006) * 80, 2)) * 0.26 + float3(0.62, 0.80, 1.05) * exp(-pow(max(ring, 0) * 16, 2)) * step(0, ring) * 0.10;
-        float level = exp(-pow((way.y - sun.y) * 22, 2));
+        float level = exp(-pow((way.y - star.y) * 22, 2));
         c += float3(1.15, 0.88, 0.62) * level * exp(-pow(ring * 30, 2)) * 1.1;
+        c = lerp(plain, c, day);
     }
     if (mood.sky == spring || mood.sky == tropics) {
-        float3 shower = normalize(float3(-sun.x, -0.22, -sun.z));
+        float3 shower = normalize(float3(-star.x, -0.22, -star.z));
         float angle = degrees(acos(clamp(dot(way, shower), -1, 1)));
         float first = (angle - 40.2) / 2.4;
         float second = (53.6 - angle) / 3.4;
         float3 bow = saturate(1 - abs(first - float3(0.88, 0.50, 0.14)) * float3(2.6, 2.8, 2.8)) * step(0, first) * step(first, 1.3);
         bow += saturate(1 - abs(second - float3(0.88, 0.50, 0.14)) * 2.6) * 0.30 * step(0, second) * step(second, 1.3);
-        c += bow * smoothstep(0.0, 0.08, way.y) * smoothstep(0.62, 0.20, way.y) * (mood.sky == spring ? 0.42 : 0.22);
+        c += bow * smoothstep(0.0, 0.08, way.y) * smoothstep(0.62, 0.20, way.y) * (mood.sky == spring ? 0.42 : 0.22) * day;
     }
     if (mood.sky == desert || mood.sky == peaks || mood.sky == dusk) {
         // A pale moon in the daylight.
-        float3 moon = normalize(float3(-sun.x * 0.9 + sun.z * 0.5, mood.sky == dusk ? 0.55 : 0.48, -sun.z * 0.9 - sun.x * 0.5));
+        float3 moon = normalize(float3(-star.x * 0.9 + star.z * 0.5, mood.sky == dusk ? 0.55 : 0.48, -star.z * 0.9 - star.x * 0.5));
         float3 side = normalize(cross(moon, float3(0, 1, 0)));
         float2 disc = float2(dot(way, side), dot(way, cross(side, moon))) / 0.062;
         float far = dot(disc, disc);
         if (dot(way, moon) > 0 && far < 1) {
             float3 ball = float3(disc, sqrt(1 - far));
             float light = saturate(dot(ball, normalize(float3(0.7, 0.3, 0.45))) * 1.3) * (0.55 + 0.7 * cloudy(ball * 3 + 3, 4));
-            c += float3(0.85, 0.88, 1.0) * light * 0.55 * smoothstep(1, 0.90, far);
+            c += float3(0.85, 0.88, 1.0) * light * 0.55 * smoothstep(1, 0.90, far) * (1 - hour.x) * clear;
         }
     }
     return c;
@@ -1191,6 +1328,44 @@ float3 dream_sky(float3 way, float2 pixel, int steps) {
     return pow(c, 1.28) * 0.92;
 }
 
+// The gold of the evening, then drops and flakes between the eye and what it sees: curtains at a few distances, the nearest first.
+float3 falling(float3 c, float3 way, float far, Mood mood) {
+    c *= lerp(1, float3(1.16, 0.98, 0.80), hour.y * hour.w * (1 - max(weather.x, weather.y)));
+    float most = max(weather.x, weather.y);
+    if (most <= 0) {
+        return c;
+    }
+    bool snows = weather.y > weather.x;
+    float rise = way.y / max(length(way.xz), 0.12);
+    float around = atan2(way.x, way.z) / (2 * pi) + 0.5;
+    float time = switches.w;
+    float wet = 0;
+    for (int i = 0; i < 6; i++) {
+        float away = snows ? 15 * pow(1.75, i) : 24 * pow(1.6, i);
+        if (far < away) {
+            break;
+        }
+        float columns = floor(away * (snows ? 3.2 : 12));
+        float fall = snows ? 1.7 : 0.10 * away + 7;
+        float y = (rise * away + eye_place.y) / fall + time * (snows ? 4.2 : 46) / fall;
+        float x = frac(around + rise * 0.006 + (snows ? sin(time * 0.7 + i) * 0.35 / away : 0)) * columns;
+        float id = floor(x);
+        float seed = hash2(float2(id, i * 17.0 + 3));
+        y += seed * 61;
+        float row = floor(y);
+        float chance = hash2(float2(id * 1.3 + row * 7.1, row + i * 31.0));
+        float part = frac(y);
+        if (snows) {
+            float2 off = float2(frac(x) - 0.3 - 0.4 * hash2(float2(id, row)), part - 0.3 - 0.4 * seed) * float2(away * 2 * pi / columns, fall);
+            wet += step(chance, 0.30 * most) * smoothstep(0.26, 0.10, length(off) * (1 + seed)) * (1.5 - i * 0.14);
+        } else {
+            float thin = (frac(x) - 0.3 - 0.4 * hash2(float2(id, row))) * 8;
+            wet += exp(-thin * thin) * smoothstep(0, 0.08, part) * smoothstep(0.62, 0.12, part) * step(chance, 0.34 * most) * (0.45 + 0.55 * seed) * (1 - i * 0.10);
+        }
+    }
+    return c + (mood.horizon * 0.35 + mood.shade * 0.30 + 0.02) * saturate(wet) * (snows ? 1.3 : 0.30);
+}
+
 float4 scene_main(Input input) : SV_Target {
     float2 uv = input.uv;
     Mood mood = mood_here();
@@ -1219,14 +1394,24 @@ float4 scene_main(Input input) : SV_Target {
             return float4(dream_sky(way, input.position.xy, HIGH ? 40 : 24), 1);
         }
         if (mood.keep_sky > 0) {
-            c = c * 1.35 + mood.sun * pow(saturate(dot(way, sun.xyz)), 24) * 0.25;
+            c = c * 1.35 * (mood.outside > 0 ? lerp(1, float3(0.05, 0.08, 0.17), hour.x) : 1) + mood.sun * pow(saturate(dot(way, sun.xyz)), 24) * 0.25;
         } else {
             float4 cloud = cloud_source.SampleLevel(linear_clamp, uv, 0);
             c = grand_sky(way, mood);
-            c += mood.sun * 14 * smoothstep(0.99975, 0.99985, dot(way, sun.xyz));
+            c += mood.star * 14 * smoothstep(0.99975, 0.99985, dot(way, star.xyz)) * (1 - hour.x) * step(0, way.y);
             c = c * cloud.a + cloud.rgb;
         }
+        if (mood.outside > 0) {
+            c = lerp(c, mood.horizon * 0.62, weather.z * exp(-max(way.y, 0) * 2.2));
+            c = falling(c, way, 1e5, mood);
+        }
         return float4(c * mood.exposure + air.rgb * 0.35 * (1 - mood.keep_sky), 1);
+    }
+    if (mood.outside > 0) {
+        // Hills and far walls are painted with the light of their own hour: a part of it is taken off.
+        bool evening_place = int(switches.z + 0.5) == 501;
+        float other = max(max(max(weather.x, weather.y), weather.z), hour.w * max(hour.x, evening_place * (1 - hour.y)));
+        c = lerp(c, luma_of(c) * float3(0.96, 1.00, 1.05), other * (evening_place ? 0.80 : 0.35));
     }
     float3 normal = float3(0, shade.a * 2 - 1, 0);
     float4 carved = carved_source.SampleLevel(linear_clamp, uv, 0);
@@ -1274,6 +1459,15 @@ float4 scene_main(Input input) : SV_Target {
     float saturated = saturate((max(original.r, max(original.g, original.b)) - min(original.r, min(original.g, original.b))) * 5);
     saturated *= 1 - plants_source.SampleLevel(linear_clamp, uv, 0);
     c *= 1 + grain * 0.55 * ground_part * saturated;
+    if (mood.outside > 0 && weather.y > 0) {
+        float plant = plants_source.SampleLevel(linear_clamp, uv, 0);
+        float lies = smoothstep(0.52, 0.86, lerp(shade.a * 2 - 1, 0.74, plant) + (noise2(world.xz * 0.11) - 0.5) * 0.5 + (noise2(world.xz * 0.9) - 0.5) * 0.16);
+        // It does not stay on those who walk.
+        float2 from_above = (world.xz - ground.xy) / ground.z;
+        float over = all(abs(from_above) < 0.98) ? world.y - ground.w - ground_height.SampleLevel(linear_clamp, float2(from_above.x * 0.5 + 0.5, 0.5 - from_above.y * 0.5), 0) * 1200 : 0;
+        lies *= 1 - smoothstep(0.6, 1.2, over) * smoothstep(10, 8, over) * (1 - plant);
+        c = lerp(c, float3(0.80, 0.85, 0.94) * (0.92 + 0.10 * noise2(world.xz * 2.3)), lies * weather.y * 0.94);
+    }
     float3 lighted = sunlit(c, normal, shade.r, shade.g, saturate(shade.b + relief * (rough_ground ? 0.2 : 0.8)), rough_ground ? 0 : 0.85, mood);
     float green = saturate((original.g - max(original.r, original.b)) * 5);
     lighted += c * mood.sun * green * shade.r * pow(saturate(dot(way, sun.xyz)), 3) * 0.9;
@@ -1304,7 +1498,14 @@ float4 scene_main(Input input) : SV_Target {
         float damp = max(level, smoothstep(0.36, 0.52, pool) * 0.5 * flat_part) * mood.wet;
         level = mood.wet > 0 ? level : shore * 0.7;
         damp = max(damp, saturate(shore * 1.2));
+        // Rain gathers on stone and earth, not on grass.
+        float dry = weather.x > 0 && shore <= 0 ? max(saturate(green * 2), plants_source.SampleLevel(linear_clamp, uv, 0)) : 0;
+        level *= 1 - dry;
+        damp *= 1 - 0.85 * dry;
         float2 ripple = wave_slope(world.xz * 0.5, switches.w * 0.5, 2) * 0.012;
+        if (weather.x > 0 && mood.outside > 0) {
+            ripple += rings(world.xz * 0.45) * 0.14 * near;
+        }
         float3 smooth_normal = normalize(float3(-ripple.x, 1, -ripple.y));
         float3 stone_normal = normalize(turn_to_world(bumped) + float3(0, 1, 0));
         float3 top = normalize(lerp(stone_normal, smooth_normal, level));
@@ -1352,6 +1553,9 @@ float4 scene_main(Input input) : SV_Target {
         c = lerp(c, mood.sun * 0.35 + mood.shade * 1.1, saturate(spray * 0.45));
     }
     c = c * air.a + air.rgb;
+    if (mood.outside > 0) {
+        c = falling(c, way, far, mood);
+    }
     return float4(c * mood.exposure, 1);
 }
 
@@ -1413,7 +1617,9 @@ float exposure_main(Input input) : SV_Target {
             meant += luma_of(plain_source.SampleLevel(linear_clamp, uv, 0).rgb);
         }
     }
-    return clamp(pow((meant * 1.08 + 2) / (now + 2), 1.7), 0.72, 2.6);
+    // Except that a night stays a night, and a grey day a little darker.
+    float dim = mood_here().outside > 0 ? lerp(lerp(1, 0.74, hour.y), 0.57, hour.x) * lerp(1, 0.76, max(weather.x, weather.y * 0.3)) : 1;
+    return clamp(pow((meant * 1.08 * dim + 2) / (now + 2), 1.7), 0.72 * dim, 2.6);
 }
 
 float4 final_main(Input input) : SV_Target {
@@ -1646,7 +1852,7 @@ Stone stone_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
     float2 place = (cell + float2(a, b)) * spacing;
     Mood mood = mood_here();
     float crowd = smoothstep(0.45, 0.85, noise2(place * 0.10 + 5)) * 0.35 + 0.035;
-    if (mood.wet > 0 || c > crowd || distance(place, eye_place.xz) > spacing * side * 0.48) {
+    if (mood.wet > weather.x || weather.y > 0.5 || c > crowd || distance(place, eye_place.xz) > spacing * side * 0.48) {
         return stone;
     }
     float2 uv = (place - ground.xy) / ground.z;
@@ -1762,7 +1968,7 @@ Mote mote_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
             color = id % 3 == 0 ? float3(7, 2.3, 0.5) * (0.5 + 0.5 * sin(time * (3 + 4 * seed.x) + seed.y * 40)) : mood.sun;
         }
         float3 world = eye_place.xyz + (frac(seed + (drift - eye_place.xyz) / box) - 0.5) * box;
-        bool firefly = life == 5 && id % 12 == 0;
+        bool firefly = life == 5 && id % 12 == 0 || life == 1 && hour.x > 0.6 && id % 14 == 0;
         float lit = sun.w > 0 ? sun_tap(world, sun_map_for(world)) : 0;
         if (firefly) {
             lit = 1;
@@ -1794,7 +2000,7 @@ Mote mote_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
         return mote;
     }
 
-    if (life != 1 || sun.w == 0) {
+    if (life != 1 || sun.w == 0 || id >= 3200 && hour.x > 0.5) {
         return mote;
     }
     float3 world;

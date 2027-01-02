@@ -632,6 +632,11 @@ void keep_behind_water(const BatchState& batch) {
     g_effects_behind_kept = true;
 }
 
+bool other_light() {
+    const EffectsCamera& camera = g_effects_camera;
+    return camera.hour[3] + camera.weather[0] + camera.weather[1] + camera.weather[2] > 0.0f;
+}
+
 bool falls_taken(const BatchState& batch) {
     return batch.falls && (g_effects_parts & settings::kFxWater) && g_sun_ready && !g_effects_done && effects_wanted() && prepare_effects();
 }
@@ -1018,6 +1023,8 @@ bool view_place(Matrix& world_from_eye) {
 
 void place_sun(EffectsCamera& camera) {
     g_sun_ready = false;
+    std::fill(std::begin(camera.hour), std::end(camera.hour), 0.0f);
+    std::fill(std::begin(camera.weather), std::end(camera.weather), 0.0f);
     g_effects_parts = settings::graphics_parts();
     camera.parts[0] = g_effects_parts;
     Matrix world_from_eye;
@@ -1026,9 +1033,26 @@ void place_sun(EffectsCamera& camera) {
     }
     uint32_t zone = attraction::mode() == attraction::Mode::None ? disc::current_field() : kAttractionZone + static_cast<uint32_t>(attraction::mode());
     ZoneSun sun = zone_sun(zone);
+    sky::Now sky = sun.ceiling > 0.0f ? sky::Now{} : sky::now(zone, sun.around, sun.above);
+    if (sky.set) {
+        sun.around = sky.light.around;
+        sun.above = sky.light.above;
+    }
+    auto towards = [](float around, float above) -> std::array<float, 3> {
+        around *= 0.01745329f;
+        above *= 0.01745329f;
+        return {std::cos(above) * std::sin(around), std::sin(above), std::cos(above) * std::cos(around)};
+    };
     float around = sun.around * 0.01745329f;
-    float above = sun.above * 0.01745329f;
-    std::array<float, 3> toward = {std::cos(above) * std::sin(around), std::sin(above), std::cos(above) * std::cos(around)};
+    std::array<float, 3> toward = towards(sun.around, sun.above);
+    std::array<float, 3> star = sky.set ? towards(sky.light.star_around, sky.light.star_above) : toward;
+    camera.hour[0] = sky.light.night;
+    camera.hour[1] = sky.light.golden;
+    camera.hour[2] = sky.light.strength;
+    camera.hour[3] = sky.set ? 1.0f : 0.0f;
+    camera.weather[0] = sky.weather.rain;
+    camera.weather[1] = sky.weather.snow;
+    camera.weather[2] = sky.weather.fog;
     std::array<float, 3> side = {std::cos(around), 0.0f, -std::sin(around)};
     std::array<float, 3> over = {toward[1] * side[2] - toward[2] * side[1], toward[2] * side[0] - toward[0] * side[2], toward[0] * side[1] - toward[1] * side[0]};
     Matrix eye_from_clip = eye_from_clip_of(camera);
@@ -1111,6 +1135,7 @@ void place_sun(EffectsCamera& camera) {
     std::memcpy(camera.world_from_eye, world_from_eye.data(), sizeof(Matrix));
     for (int i = 0; i < 3; i++) {
         camera.sun[i] = toward[i];
+        camera.star[i] = star[i];
         camera.eye_place[i] = world_from_eye[i][3];
     }
     static const auto started = std::chrono::steady_clock::now();

@@ -54,6 +54,7 @@
 #include "wp/screenshot.h"
 #include "wp/perf.h"
 #include "wp/settings.h"
+#include "wp/sky.h"
 #include "wp/video.h"
 
 namespace wp::gx::render {
@@ -942,6 +943,9 @@ struct EffectsCamera {
     float ground[4] = {};
     float relief[4] = {};
     uint32_t parts[4] = {~0u, 0, 0, 0};
+    float hour[4] = {};
+    float weather[4] = {};
+    float star[4] = {};
 };
 
 struct RecordedCommand {
@@ -2407,6 +2411,10 @@ ID3D11Buffer* constant_buffer(const void* data, size_t size) {
 enum ExtraPass { kNoExtra, kExtraWater, kExtraFalls, kExtraFallsDepth, kExtraLeaves, kExtraSunNear, kExtraSunFar, kExtraGround, kExtraRelief, kExtraPasses };
 extern int g_extra_pass;
 extern bool g_effects_world;
+extern uint64_t g_fog_frame;
+bool effects_wanted();
+extern bool g_effects_done;
+bool other_light();
 extern ID3D11VertexShader* g_sun_run_shader;
 bool extra_wanted(const BatchState& batch, int pass);
 void extra_state(bool moved);
@@ -2877,12 +2885,19 @@ void select_batch() {
     uint32_t blend = (bp[0x41] & 0xFFFF) | (static_cast<uint32_t>(pixel_format == 1) << 16) | (((bp[0x42] >> 8) & 1) << 17) |
                      (static_cast<uint32_t>(!alpha_test.can_pass) << 18);
     uint32_t depth = bp[0x40] & 0x1F;
+    // Over the finished world the game lays a filter with the colors of its own hour, the only solid thing there without fog: it goes when the player chose another light.
+    if (g_effects_world && g_effects_done && (blend & 1) == 0 && (((bp[0xF1] >> 21) & 7) == 0 || disc::current_field() == 801) && other_light()) {
+        blend &= ~0x18u;
+        depth &= ~0x10u;
+    }
     bool early_depth = (depth & 1) != 0 && (bp[0x43] & (1u << 6)) != 0 && alpha_test.can_pass && alpha_test.can_fail;
     bool falls = g_effects_world && (kinds & kFallsTexture) != 0;
     bool water = g_effects_world && !falls && (constants.indirect[0] & 7) != 0;
     // The painted sky of the dream world is the only thing there without fog nor light: pushed to the far end, the effects paint over it.
     uint32_t zone = disc::current_field();
     bool sky = g_effects_world && (zone / 100 == 6 || zone / 1000 == 6) && ((bp[0xF1] >> 21) & 7) == 0 && xf_registers()[0x100E] == 0x701 && depth == 0x17;
+    // Elsewhere it is the only thing without fog; in these zones a part of it stands nearer than the far hills.
+    sky = sky || (g_effects_world && (zone == 302 || zone == 401 || zone == 402) && ((bp[0xF1] >> 21) & 7) == 0 && (depth & 17) == 17 && (blend & 1) == 0 && g_frame - g_fog_frame < 3 && effects_wanted());
     bool casts = g_effects_world && !water && !sky && (depth & 1) != 0 && (depth & 16) != 0 && (blend & 1) == 0;
     bool solid = casts && !alpha_test.can_fail;
     bool leaves = casts && (kinds & kLeafTexture) != 0;

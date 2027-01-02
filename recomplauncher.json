@@ -155,6 +155,32 @@
       "defaults": { "video/fx_life": "1" }
     },
     {
+      "id": "time_of_day", "label": "Better graphics: time of day",
+      "help": "Lights the outdoor places like another hour. The full day lasts 24 minutes, the same for everyone who plays online. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "As in the game", "set": { "video/hour": "game" } },
+        { "label": "Morning", "set": { "video/hour": "morning" } },
+        { "label": "Day", "set": { "video/hour": "day" } },
+        { "label": "Evening", "set": { "video/hour": "evening" } },
+        { "label": "Night", "set": { "video/hour": "night" } },
+        { "label": "Full day", "set": { "video/hour": "cycle" } },
+        { "label": "Your clock", "set": { "video/hour": "clock" } }
+      ],
+      "defaults": { "video/hour": "game" }
+    },
+    {
+      "id": "weather", "label": "Better graphics: weather",
+      "help": "Rain, snow or fog outdoors, or weather that changes by itself every few minutes. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "As in the game", "set": { "video/weather": "game" } },
+        { "label": "Rain", "set": { "video/weather": "rain" } },
+        { "label": "Snow", "set": { "video/weather": "snow" } },
+        { "label": "Fog", "set": { "video/weather": "fog" } },
+        { "label": "Changing", "set": { "video/weather": "changing" } }
+      ],
+      "defaults": { "video/weather": "game" }
+    },
+    {
       "id": "frame_rate", "label": "Frame rate",
       "help": "30 or 60 as on the Wii (60 works perfectly), 45 in between. 90 to 240 add images between the game's own frames, up to your screen's refresh rate. Movies and cutscenes stay at 30.",
       "choices": [

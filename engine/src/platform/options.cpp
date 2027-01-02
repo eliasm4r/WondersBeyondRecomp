@@ -49,6 +49,7 @@ constexpr const char* kLiveKeys[] = {
     "system.check_updates", "system.update",        "video.aspect",          "game.text_speed",
     "game.skip_movies",     "game.button_icons",    "game.hard_mode",    "video.hd_textures",   "game.save_photos",     "cheats.berries",       "cheats.prices",        "cheats.chase_speed",   "cheats.damage_dealt",  "cheats.damage_taken",  "cheats.run_speed",     "cheats.jump",
     "cheats.unlock",        "cheats.need_save",     "cheats.warning",       "cheats.confirm",       "cheats.cancel",
+    "video.hour",           "video.weather",
     "input.touch",          "input.touch_size",     "input.touch_opacity",   "input.phone_shake",  "camera.touch_speed",
 };
 
@@ -558,7 +559,7 @@ const char* label_of(const std::string& key) {
 const char* section_of(size_t tab, const std::string& key) {
     auto any = [&](std::initializer_list<const char*> names) { return std::any_of(names.begin(), names.end(), [&](const char* name) { return key == name; }); };
     if (tab == 0) {
-        return key == kAutoSetup || key == "video.effects" || key == kPickEffects || key.rfind("video.fx_", 0) == 0 ? "section.graphics"
+        return key == kAutoSetup || key == "video.effects" || key == kPickEffects || key == "video.hour" || key == "video.weather" || key.rfind("video.fx_", 0) == 0 ? "section.graphics"
                : any({"video.fps", "video.frame_gen", "video.vsync"})      ? "section.smoothness"
                : any({color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors}) ? "section.colors"
                                                                            : "section.image";
@@ -733,6 +734,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
         }
         if (kDirect3d) {
             if (settings::number("video.effects", nullptr) != 0) {
+                keys.insert(keys.begin(), {"video.hour", "video.weather"});
                 if (g_picking_effects || !g_search.empty()) {
                     keys.insert(keys.begin(), std::begin(settings::kGraphicsParts), std::end(settings::kGraphicsParts));
                 }
@@ -924,6 +926,12 @@ std::vector<std::string> choices(const std::string& key) {
     if (key == "video.effects") {
         return {"0", "1", "2"};
     }
+    if (key == "video.hour") {
+        return {"game", "morning", "day", "evening", "night", "cycle", "clock"};
+    }
+    if (key == "video.weather") {
+        return {"game", "rain", "snow", "fog", "changing"};
+    }
     if (key == "video.anisotropy") {
         if (kPhone) {
             return {"1", "2", "4"};
@@ -1041,6 +1049,9 @@ std::string shown_value(const std::string& key, const std::string& value) {
     }
     if (key == "video.effects") {
         return value == "0" ? text.menu_off : ui::label(value == "1" ? "menu.effects.normal" : "menu.effects.high");
+    }
+    if (key == "video.hour" || key == "video.weather") {
+        return ui::label(((key == "video.hour" ? "menu.hour." : "menu.weather.") + value).c_str());
     }
     if (key == "video.anisotropy") {
         return value == "1" ? text.menu_off : value + "x";
