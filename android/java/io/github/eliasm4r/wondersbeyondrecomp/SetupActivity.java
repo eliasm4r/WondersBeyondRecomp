@@ -1118,7 +1118,7 @@ public class SetupActivity extends Activity {
     private static Map<String, String> texts() {
         String language = Locale.getDefault().getLanguage();
         String[][] chosen = language.equals("fr") ? FRENCH : language.equals("es") ? SPANISH : language.equals("gl") ? GALICIAN
-            : language.equals("de") ? GERMAN : language.equals("it") ? ITALIAN : language.equals("nl") ? DUTCH : ENGLISH;
+            : language.equals("de") ? GERMAN : language.equals("it") ? ITALIAN : language.equals("nl") ? DUTCH : language.equals("pt") ? PORTUGUESE : ENGLISH;
         Map<String, String> map = new HashMap<>();
         for (String[] pair : ENGLISH) {
             map.put(pair[0], pair[1]);
@@ -1287,6 +1287,46 @@ public class SetupActivity extends Activity {
         {"confirm_install", "Confirma a actualización na pantalla de Android."},
         {"update_failed", "Android non instalou a actualización."},
         {"update_offline", "Non se puido descargar a actualización. Comproba a conexión a internet e téntao de novo."},
+    };
+
+    private static final String[][] PORTUGUESE = {
+        {"tagline", "Uma versão nativa do jogo de Wii, refeita para o seu celular."},
+        {"choose_title", "Escolha o seu jogo"},
+        {"choose_body", "Selecione a sua cópia de PokéPark 2: Wonders Beyond (versão europeia). O arquivo pode estar em qualquer lugar: Downloads, uma pasta sua ou um cartão SD."},
+        {"choose_button", "Escolher o arquivo do jogo"},
+        {"choose_note", "O jogo é descompactado uma única vez no armazenamento do app (cerca de 1,6 GB). O seu arquivo não é alterado."},
+        {"working_title", "Instalando"},
+        {"preparing", "Abrindo o arquivo…"},
+        {"copying", "Lendo o arquivo…"},
+        {"checking", "Verificando o jogo…"},
+        {"cancel", "Cancelar"},
+        {"done_title", "Tudo pronto!"},
+        {"done_body", "O jogo está pronto. Da próxima vez, ele abre direto."},
+        {"play", "Jogar"},
+        {"error_title", "Não deu certo"},
+        {"retry", "Escolher outro arquivo"},
+        {"no_space", "Espaço insuficiente: libere cerca de %s GB e tente de novo."},
+        {"no_tool", "O leitor de disco não está nesta versão. Instale o APK mais recente."},
+        {"cannot_open", "Este arquivo não pode ser aberto. Copie-o para o armazenamento do celular (Downloads, por exemplo) e escolha-o de novo."},
+        {"failed", "Este arquivo não é uma imagem de disco de Wii legível, ou está danificado."},
+        {"wrong_disc", "Este disco é %s. O jogo precisa de PokéPark 2: Wonders Beyond, versão europeia (S2LP01)."},
+        {"no_picker", "Nenhum seletor de arquivos foi encontrado neste celular."},
+        {"update_badge", "ATUALIZAÇÃO"},
+        {"update_title", "A versão %s saiu"},
+        {"update_body", "Você tem a versão %s. A atualização é instalada por cima: os arquivos do jogo e os seus saves ficam como estão."},
+        {"update_button", "Atualizar agora"},
+        {"retry_update", "Tentar de novo"},
+        {"later", "Mais tarde"},
+        {"update_note", "Cerca de %s MB para baixar. O Android pede que você confirme a instalação."},
+        {"permission_title", "Antes, uma permissão"},
+        {"permission_body", "O Android precisa da sua autorização uma única vez para o jogo instalar as próprias atualizações. Ative \"Permitir desta fonte\" e volte."},
+        {"permission_button", "Abrir a configuração"},
+        {"permission_refused", "A permissão continua desativada, então a atualização não pode ser instalada. Você pode ativá-la e tentar de novo."},
+        {"download_title", "Baixando"},
+        {"installing", "Instalando…"},
+        {"confirm_install", "Confirme a atualização na tela que o Android mostra."},
+        {"update_failed", "O Android não instalou a atualização."},
+        {"update_offline", "Não foi possível baixar a atualização. Verifique a conexão com a internet e tente de novo."},
     };
 
     private static final String[][] GERMAN = {

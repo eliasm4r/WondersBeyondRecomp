@@ -19,6 +19,7 @@
 #include <condition_variable>
 #include <deque>
 #include <mutex>
+#include <shared_mutex>
 #include <thread>
 #include <cmath>
 #include <cstdio>
@@ -29,6 +30,7 @@
 #include <map>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <unordered_set>
 #include <vector>
 
@@ -825,6 +827,8 @@ struct Device {
     std::map<uint64_t, ID3D11SamplerState*> samplers;
     std::map<uint64_t, CachedTexture> textures;
     std::map<uint32_t, CopiedTexture> copies;
+    bool runs_tried = false;
+    bool kept_tried = false;
     bool failed = false;
     bool ready = false;
 };
@@ -1473,11 +1477,10 @@ constexpr uint32_t kRunRowCapacity = 1u << 19;
 constexpr uint32_t kRunRowBatch = kRunRowCapacity / 2;
 
 bool create_run_pipeline() {
-    static bool tried = false;
-    if (tried) {
+    if (g_device.runs_tried) {
         return g_device.run_shader != nullptr;
     }
-    tried = true;
+    g_device.runs_tried = true;
     ID3D11Device* device = g_device.device;
     D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
     if (!g_device.zero_buffer || FAILED(device->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS, &options, sizeof options)) || !options.MapNoOverwriteOnDynamicBufferSRV) {
@@ -1533,11 +1536,10 @@ constexpr uint32_t kKeptVertexBytes = 64u << 20;
 constexpr uint32_t kKeptIndexBytes = 16u << 20;
 
 bool create_kept_buffers() {
-    static bool tried = false;
-    if (tried) {
+    if (g_device.kept_tried) {
         return g_device.kept_indices != nullptr;
     }
-    tried = true;
+    g_device.kept_tried = true;
     D3D11_BUFFER_DESC buffer{};
     buffer.Usage = D3D11_USAGE_DEFAULT;
     buffer.ByteWidth = kKeptVertexBytes;
@@ -1674,6 +1676,10 @@ bool create_pipeline() {
 }
 
 void prepare_texture_pack() {
+    static bool prepared = false;
+    if (std::exchange(prepared, true)) {
+        return;
+    }
     const char* directory = game::description().textures_directory;
     if (!directory || !*directory) {
         return;
@@ -1733,6 +1739,8 @@ void log_adapter() {
 
 void preload_variants();
 
+bool g_recovering = false;
+
 bool initialize() {
     if (g_device.ready) {
         return true;
@@ -1747,14 +1755,20 @@ bool initialize() {
     D3D_DRIVER_TYPE driver = std::getenv("WP_D3D_WARP") ? D3D_DRIVER_TYPE_WARP : D3D_DRIVER_TYPE_HARDWARE;
     // WP_D3D_DEBUG=1 turns on the Direct3D debug layer (Windows optional feature "Graphics Tools").
     UINT device_flags = std::getenv("WP_D3D_DEBUG") ? D3D11_CREATE_DEVICE_DEBUG : 0;
-    IDXGIAdapter* fastest = driver == D3D_DRIVER_TYPE_HARDWARE ? fastest_adapter() : nullptr;
     HRESULT result = E_FAIL;
-    if (fastest) {
-        result = D3D11CreateDevice(fastest, D3D_DRIVER_TYPE_UNKNOWN, nullptr, device_flags, nullptr, 0, D3D11_SDK_VERSION, &g_device.device, &level, &g_device.context);
-        fastest->Release();
-    }
-    if (FAILED(result)) {
-        result = D3D11CreateDevice(nullptr, driver, nullptr, device_flags, nullptr, 0, D3D11_SDK_VERSION, &g_device.device, &level, &g_device.context);
+    constexpr int kRecoveryTries = 20;
+    for (int tries = g_recovering ? kRecoveryTries : 1; FAILED(result) && tries > 0; tries--) {
+        IDXGIAdapter* fastest = driver == D3D_DRIVER_TYPE_HARDWARE ? fastest_adapter() : nullptr;
+        if (fastest) {
+            result = D3D11CreateDevice(fastest, D3D_DRIVER_TYPE_UNKNOWN, nullptr, device_flags, nullptr, 0, D3D11_SDK_VERSION, &g_device.device, &level, &g_device.context);
+            fastest->Release();
+        }
+        if (FAILED(result)) {
+            result = D3D11CreateDevice(nullptr, driver, nullptr, device_flags, nullptr, 0, D3D11_SDK_VERSION, &g_device.device, &level, &g_device.context);
+        }
+        if (FAILED(result) && tries > 1) {
+            Sleep(250);
+        }
     }
     if (FAILED(result)) {
         result = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION, &g_device.device, &level,
@@ -1768,7 +1782,7 @@ bool initialize() {
         info_queue->Release();
         log::write("video", "Direct3D debug layer on");
     }
-    open_shader_cache();
+    [[maybe_unused]] static const bool opened = (open_shader_cache(), true);
     if (FAILED(result) || !create_target() || !create_pipeline()) {
         std::fputs("cannot initialise the D3D11 renderer\n", stderr);
         g_device.failed = true;
@@ -2143,6 +2157,7 @@ struct ShaderVariant {
 std::unordered_map<std::string, ShaderVariant> g_variants;
 std::mutex g_variant_mutex;
 std::condition_variable g_variant_wake;
+std::shared_mutex g_variant_device;
 std::vector<std::pair<std::string, ShaderVariant*>> g_variant_jobs;
 
 std::string variant_source(const std::string& key) {
@@ -2205,10 +2220,14 @@ void variant_worker() {
         ID3D11PixelShader* shader = nullptr;
         // A variant that does not compile stays null: the generic shader keeps drawing it.
         if (compile(variant_source(job.first).c_str(), "pixel_main", "ps_5_0", &code, job.first)) {
-            g_device.device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader);
+            std::shared_lock<std::shared_mutex> lock(g_variant_device);
+            ID3D11PixelShader* none = nullptr;
+            if (g_device.device && SUCCEEDED(g_device.device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &shader)) &&
+                !job.second->shader.compare_exchange_strong(none, shader)) {
+                release(shader);
+            }
             release(code);
         }
-        job.second->shader = shader;
     }
 }
 
@@ -2269,10 +2288,17 @@ bool g_trimming = false;
 double g_draw_seconds = 0.0;
 uint32_t g_constants_created = 0;
 
+struct CachedConstants {
+    ID3D11Buffer* buffer = nullptr;
+    bool used = false;
+};
+
+std::map<size_t, ID3D11Buffer*> g_rewritten_constants;
+std::map<std::string, CachedConstants> g_cached_constants;
+
 ID3D11Buffer* constant_buffer(const void* data, size_t size) {
     if (!g_nvidia) {
-        static std::map<size_t, ID3D11Buffer*> rewritten;
-        ID3D11Buffer*& buffer = rewritten[size];
+        ID3D11Buffer*& buffer = g_rewritten_constants[size];
         if (!buffer) {
             D3D11_BUFFER_DESC description{};
             description.ByteWidth = static_cast<UINT>(size);
@@ -2288,11 +2314,7 @@ ID3D11Buffer* constant_buffer(const void* data, size_t size) {
         }
         return buffer;
     }
-    struct CachedConstants {
-        ID3D11Buffer* buffer = nullptr;
-        bool used = false;
-    };
-    static std::map<std::string, CachedConstants> cache;
+    std::map<std::string, CachedConstants>& cache = g_cached_constants;
     constexpr size_t kCachedConstants = 4096;
     if (cache.size() >= kCachedConstants) {
         for (auto entry = cache.begin(); entry != cache.end();) {
@@ -3735,11 +3757,14 @@ void apply_clear(const ClearCommand& command) {
     }
 }
 
+void recover_device();
+
 void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const CopyFilter& filter) {
     auto now = std::chrono::steady_clock::now();
     static auto previous = now;
     double period = std::chrono::duration<double>(now - previous).count();
     previous = now;
+    recover_device();
     if (period > 0.004 && period < 0.1) {
         g_period = g_period * 0.9 + std::min(period, 0.05) * 0.1;
     }
@@ -4012,8 +4037,11 @@ void apply_scale() {
         g_scale = previous;
         g_canvas = previous_canvas;
         if (!create_target()) {
-            std::fputs("cannot recreate the EFB after a scale change\n", stderr);
             release_target();
+            if (FAILED(g_device.device->GetDeviceRemovedReason())) {
+                return;
+            }
+            std::fputs("cannot recreate the EFB after a scale change\n", stderr);
             g_device.ready = false;
             g_device.failed = true;
             return;
@@ -4227,7 +4255,9 @@ bool present_view(HWND window, double aspect, ID3D11ShaderResourceView* view) {
         shown = 0;
     }
     static bool logged_present_failure = false;
-    if (FAILED(presented) && !logged_present_failure) {
+    if (SUCCEEDED(presented)) {
+        logged_present_failure = false;
+    } else if (!logged_present_failure) {
         logged_present_failure = true;
         HRESULT removed = g_device.device->GetDeviceRemovedReason();
         log::write("video", "Present failed with %08lx, device removed reason %08lx", static_cast<unsigned long>(presented), static_cast<unsigned long>(removed));
@@ -4406,6 +4436,162 @@ void service_deferred() {
     g_show_queue.erase(g_show_queue.begin(), g_show_queue.begin() + static_cast<std::ptrdiff_t>(ready));
 }
 
+}
+
+namespace {
+
+template <typename... T>
+void release_all(T*&... pointers) {
+    (release(pointers), ...);
+}
+
+template <typename T, size_t N>
+void release_each(T* (&pointers)[N]) {
+    for (T*& pointer : pointers) {
+        release(pointer);
+    }
+}
+
+template <typename Map>
+void release_map(Map& map) {
+    for (auto& entry : map) {
+        release(entry.second);
+    }
+    map.clear();
+}
+
+void forget_frame() {
+    release_each(g_pending.views);
+    release_record(g_record);
+    g_previous = FrameRecord{};
+    g_previous_colors.clear();
+    g_replay_draws.clear();
+    g_replay_rows.clear();
+    g_run_draws.clear();
+    g_triangles.clear();
+    g_pending.begin = 0;
+    g_frame_vertices = 0;
+    g_run_vertex_used = 0;
+    g_run_index_used = 0;
+    g_run_row_used = 0;
+    g_run_kept_indices = 0;
+    g_run_kept = 0;
+    g_run_palette = kNoPalette;
+    g_vertex_cursor = kVertexCapacity;
+    g_trimmed_cursor = kVertexBytes;
+    g_run_vertex_cursor = kRunVertexBytes;
+    g_run_index_cursor = kRunIndexBytes;
+    g_run_row_cursor = kRunRowCapacity * sizeof(float[4]);
+    g_run_ring_recorded = false;
+    g_record_broken = true;
+    g_paired = false;
+    g_frame_end = FrameEnd{};
+    g_interpolated_ready = 0;
+    g_efb_before_valid = false;
+    g_show_queue.clear();
+    reset_kept();
+}
+
+void release_device() {
+    Device& d = g_device;
+    if (d.context) {
+        d.context->ClearState();
+    }
+    for (auto& entry : g_replay_targets) {
+        release_twin(entry.second);
+    }
+    g_replay_targets.clear();
+    release_all(g_efb_before.color, g_efb_before.depth, g_efb_after.color, g_efb_after.depth);
+    for (ShownImage& image : g_shown) {
+        release_all(image.view, image.texture);
+        image = ShownImage{};
+    }
+    release_recent();
+    for (auto& entry : g_pack.loaded) {
+        release_all(entry.second.view, entry.second.texture);
+    }
+    g_pack.loaded.clear();
+    for (auto& entry : d.textures) {
+        release_all(entry.second.view, entry.second.texture);
+    }
+    for (auto& entry : d.copies) {
+        release_copy(entry.second);
+    }
+    release_map(d.blend_states);
+    release_map(d.depth_states);
+    release_map(d.samplers);
+    release_map(g_rewritten_constants);
+    for (auto& entry : g_cached_constants) {
+        release(entry.second.buffer);
+    }
+    g_cached_constants.clear();
+    release_target();
+    release_each(d.trimmed_layouts);
+    for (auto& normal : d.run_layouts) {
+        release_each(normal[0]);
+        release_each(normal[1]);
+    }
+    release_each(d.run_culling);
+    release_each(d.interpolated_target);
+    release_each(d.interpolated_view);
+    release_each(d.interpolated);
+    release_each(d.clear_blend);
+    release_each(d.clear_depth);
+    release_all(d.vertex_shader, d.pixel_shader, d.early_pixel_shader, d.layout, d.zero_buffer, d.vertex_buffer, d.moved_shader, d.moved_layout, d.moved_buffer, d.motion,
+                d.run_code, d.run_shader, d.run_vertices, d.run_indices, d.run_rows_view, d.run_rows, d.run_numbers, d.kept_vertices, d.kept_indices);
+    release_all(d.frame_target, d.frame_view, d.frame, d.write_back_target, d.write_back_view, d.write_back, d.staging_atlas, d.backbuffer_view, d.swapchain);
+    release_all(d.present_vertex, d.present_pixel, d.present_smooth, d.present_sampler, d.copy_pixel, d.present_constants, d.clear_pixel, d.clear_vertex, d.clear_constants,
+                d.present_rasterizer, d.overlay_pixel, d.overlay_blend, d.rasterizer);
+    release_all(d.overlay_view, d.overlay, d.hud_view, d.hud, d.hint_view, d.hint, d.ghosts_view, d.ghosts);
+    if (d.context) {
+        d.context->Flush();
+    }
+    release(d.context);
+    if (ULONG left = d.device ? d.device->Release() : 0) {
+        log::write("video", "%lu Direct3D objects outlived the lost device", static_cast<unsigned long>(left));
+    }
+    g_device = Device{};
+}
+
+}
+
+void recover_device() {
+    static const uint64_t drill = [] {
+        const char* frames = std::getenv("WP_D3D_LOSE");
+        return frames ? std::strtoull(frames, nullptr, 10) : 0ull;
+    }();
+    if (!g_device.ready) {
+        return;
+    }
+    HRESULT removed = g_device.device->GetDeviceRemovedReason();
+    if (SUCCEEDED(removed) && (drill == 0 || g_frame % drill != drill - 1)) {
+        return;
+    }
+    auto started = std::chrono::steady_clock::now();
+    log::write("video", "the graphics card was lost (%08lx), starting Direct3D again", static_cast<unsigned long>(removed));
+    std::unique_lock<std::shared_mutex> device_lock(g_variant_device);
+    forget_frame();
+    {
+        std::lock_guard<std::mutex> lock(g_variant_mutex);
+        g_variant_jobs.clear();
+        for (auto& [key, variant] : g_variants) {
+            ID3D11PixelShader* shader = variant.shader.exchange(nullptr);
+            release(shader);
+            g_variant_jobs.emplace_back(key, &variant);
+        }
+    }
+    release_device();
+    g_recovering = true;
+    bool ok = initialize();
+    g_recovering = false;
+    if (ok) {
+        const float black[4] = {};
+        g_device.context->ClearRenderTargetView(g_device.target_view, black);
+        g_device.context->ClearDepthStencilView(g_device.depth_view, D3D11_CLEAR_DEPTH, 0.0f, 0);
+    }
+    device_lock.unlock();
+    g_variant_wake.notify_all();
+    log::write("video", "Direct3D %s after %.0f ms", ok ? "is back" : "could not start again", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
 }
 
 Canvas canvas() {

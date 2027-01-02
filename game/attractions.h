@@ -52,4 +52,7 @@ void coop_challenge_step();
 void battle_step(Cpu& c, HleFunction original);
 void attraction_result(const std::string& name, uint32_t attraction, uint32_t score);
 
+// True while the game draws no hearts, map or berries, as on its loading screens.
+bool hud_away();
+
 }

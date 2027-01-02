@@ -4,9 +4,11 @@
 #include <cstdio>
 #include <cstdlib>
 #include <csetjmp>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 #include <map>
+#include <utility>
 #include <vector>
 
 #include "wp/fiber.h"
@@ -110,7 +112,50 @@ void print_history() {
     }
 }
 
-std::map<uint32_t, SavedContext> g_saved;
+// The contexts whose host stack is known. There are about ten, and every interrupt adds and removes one: a short list that is
+// searched from the end does that without asking for memory. The order does not matter.
+class SavedContexts {
+public:
+    using Entry = std::pair<uint32_t, SavedContext>;
+    using iterator = std::vector<Entry>::iterator;
+
+    iterator begin() { return m_entries.begin(); }
+    iterator end() { return m_entries.end(); }
+
+    iterator find(uint32_t context) {
+        for (size_t i = m_entries.size(); i-- > 0;) {
+            if (m_entries[i].first == context) {
+                return m_entries.begin() + static_cast<std::ptrdiff_t>(i);
+            }
+        }
+        return m_entries.end();
+    }
+
+    void set(uint32_t context, const SavedContext& saved) {
+        auto it = find(context);
+        if (it != m_entries.end()) {
+            it->second = saved;
+        } else {
+            m_entries.emplace_back(context, saved);
+        }
+    }
+
+    // The last entry takes the place of the one that goes; the result is the next one to look at.
+    iterator erase(iterator it) {
+        if (it != m_entries.end() - 1) {
+            *it = m_entries.back();
+            m_entries.pop_back();
+            return it;
+        }
+        m_entries.pop_back();
+        return m_entries.end();
+    }
+
+private:
+    std::vector<Entry> m_entries;
+};
+
+SavedContexts g_saved;
 std::map<uint32_t, SavedJump> g_jumps;
 struct FiberRecord {
     void* fiber;
@@ -216,7 +261,11 @@ void restore_jump(Cpu& c, uint32_t buffer) {
 #ifdef _WIN32
     std::longjmp(*point, 1);
 #else
+#ifdef __SWITCH__
+    longjmp(*point, 1);
+#else
     _longjmp(*point, 1);
+#endif
 #endif
 }
 
@@ -356,9 +405,16 @@ void continue_at(Cpu& c, uint32_t address) {
             address = c.lr;
             continue;
         }
+#ifdef WP_LIFTED
+        // The translated functions keep their registers on the host's stack and nothing on the guest's (recompiler/lift.py).
+        log::write("threads", "a guest thread would have to go on at %08x from its guest stack", address);
+        print_history();
+        fatal_error("a guest thread lost its saved host stack, and this build cannot continue it from the guest's");
+#else
         g_resume_address = address;
         function(c);
         address = c.lr;
+#endif
     }
 }
 
@@ -392,7 +448,7 @@ void save_context(Cpu& c, std::jmp_buf* point) {
     uint32_t context = c.r[3];
     store(c, context);
     note('s', context, c.lr);
-    g_saved[context] = SavedContext{fiber::current(), point, c.lr};
+    g_saved.set(context, SavedContext{fiber::current(), point, c.lr});
     c.r[3] = 0;
 }
 
@@ -542,6 +598,16 @@ std::vector<uint32_t> guest_call_chain(uint32_t stack_pointer, size_t limit) {
     return chain;
 }
 
+void keep_guest_memory() {
+    if (const char* path = std::getenv("WP_DUMP_HANG")) {
+        if (std::FILE* file = std::fopen(path, "wb")) {
+            std::fwrite(g_memory, 1, 24u << 20, file);
+            std::fwrite(g_memory + 0x10000000u, 1, 64u << 20, file);
+            std::fclose(file);
+        }
+    }
+}
+
 void print_guest_threads() {
     uint32_t current = rd32(kCurrentThread);
     uint32_t thread = rd32(kActiveThreadQueue);
@@ -561,6 +627,11 @@ void print_guest_threads() {
             std::fprintf(stderr, " %08x", address);
         }
         std::fputc(10, stderr);
+        std::fputs("registers:", stderr);
+        for (uint32_t value : g_cpu->r) {
+            std::fprintf(stderr, " %08x", value);
+        }
+        std::fprintf(stderr, " ctr=%08x msr=%08x\n", g_cpu->ctr, g_cpu->msr);
     }
 }
 

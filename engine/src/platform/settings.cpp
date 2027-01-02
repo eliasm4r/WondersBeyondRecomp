@@ -37,6 +37,12 @@ const Option kBaseOptions[] = {
 #else
     {"video.fps", "60"},
 #endif
+#ifdef __SWITCH2__
+    {"video.switch2_defaults", "0"},
+    {"video.switch_defaults", "2"},
+#elif defined(__SWITCH__)
+    {"video.switch_defaults", "1"},
+#endif
     {"video.fullscreen", "0"},
     {"video.vsync", "0"},
     {"video.show_fps", "1"},
@@ -47,6 +53,11 @@ const Option kBaseOptions[] = {
     {"video.saturation", "100"},
     {"video.gamma", "100"},
     {"video.copy_filter", "1"},
+#ifdef __SWITCH2__
+    {"video.sharp", "1"},
+#else
+    {"video.sharp", "0"},
+#endif
     {"video.dump_textures", "0"},
     {"video.bug_recorder", "0"},
     {"video.gpu_vertices", "1"},
@@ -98,6 +109,9 @@ const Option kBaseOptions[] = {
     {"cheats.run_speed", "100"},
     {"cheats.jump", "100"},
     {"system.options_menu", "1"},
+#ifdef __SWITCH__
+    {"system.menu_found", "0"},
+#endif
     {"system.discord", "1"},
     {"system.check_updates", "1"},
     {"system.idle_sleep", "1"},
@@ -128,7 +142,7 @@ const std::vector<Option>& options() {
         }
         std::string system = system_language();
         for (Option& option : result) {
-            if (option.key == "system.interface_language" && (system == "fr" || system == "es" || system == "gl" || system == "de" || system == "it" || system == "nl")) {
+            if (option.key == "system.interface_language" && (system == "fr" || system == "es" || system == "gl" || system == "de" || system == "it" || system == "nl" || system == "pt")) {
                 option.fallback = system;
             }
         }
@@ -158,6 +172,8 @@ std::string system_language() {
         return "it";
     case LANG_DUTCH:
         return "nl";
+    case LANG_PORTUGUESE:
+        return "pt";
     case LANG_GALICIAN:
         return "gl";
     default:
@@ -316,11 +332,74 @@ void load(const std::string& path) {
     }
     read_file();
     keep_phone_values();
+#if defined(__SWITCH__) && !defined(__SWITCH2__)
+    // Once: builds before 0.2 wrote 30 to the settings file, because their shaders were too slow for more. Someone who sets
+    // 30 after this keeps it.
+    if (g_values["video.switch_defaults"] != "3") {
+        g_values["video.fps"] = "60";
+        g_values["video.switch_defaults"] = "3";
+    }
+#endif
+#ifdef __SWITCH2__
+    // Once: the settings file may come from the Switch 1, which draws at 640x456 and 30 frames a second. In-between images
+    // up to the screen's refresh rate, a picture 1920 wide, and the frame rate counter. Later changes in the menu stay.
+    if (g_values["video.switch2_defaults"] == "0") {
+        g_values["video.fps"] = "240";
+        g_values["video.scale"] = "3";
+        g_values["overlay.show"] = "1";
+        g_values["overlay.level"] = "minimal";
+        g_values["overlay.corner"] = "top_right";
+        g_values["video.switch2_defaults"] = "1";
+    }
+    // Once: the first two builds set 3 for good, which the graphics card cannot hold at 60 frames a second handheld.
+    // Automatic is 3 docked and 2 handheld.
+    if (g_values["video.switch2_defaults"] == "1") {
+        if (g_values["video.scale"] == "3") {
+            g_values["video.scale"] = "0";
+        }
+        g_values["video.switch2_defaults"] = "2";
+    }
+    // Once: the automatic scale could drop to 2 in the dock, so that 3 had to be set by hand, which then also held handheld.
+    if (g_values["video.switch2_defaults"] == "2") {
+        if (g_values["video.scale"] == "3") {
+            g_values["video.scale"] = "0";
+        }
+        g_values["video.switch2_defaults"] = "3";
+    }
+    // Once: the game blurs the finished picture up and down for televisions of its time. Without that it is sharper and
+    // costs less. The setting used to take the blur out of the glow as well.
+    if (g_values["video.switch2_defaults"] == "3") {
+        g_values["video.copy_filter"] = "0";
+        g_values["video.switch2_defaults"] = "4";
+    }
+#endif
+#ifdef __SWITCH__
+#ifdef __SWITCH2__
+    g_values["video.fps"] = "240";
+    g_values["video.copy_filter"] = "0";
+    constexpr int highest_scale = 3;
+#else
+    g_values["video.fps"] = "60";
+    g_values["video.copy_filter"] = "1";
+    constexpr int highest_scale = 2;
+#endif
+    if (std::atoi(g_values["video.scale"].c_str()) > highest_scale) {
+        g_values["video.scale"] = "0";
+    }
+    for (const auto& [key, value] : {std::pair<const char*, const char*>{"video.aspect", "16:9"}, {"system.widescreen", "1"}, {"video.smooth", "1"}, {"video.anisotropy", "1"}, {"video.dump_textures", "0"},
+                                     {"input.gamepads", "1"}, {"game.save_photos", "0"}, {"audio.mute", "0"}, {"audio.wiimote_speaker", "1"}}) {
+        g_values[key] = value;
+    }
+#endif
     write_file();
     g_revision++;
 }
 
 bool reload_if_changed() {
+#ifdef __SWITCH__
+    // Nothing else can edit the file while the game runs, and opening it on the SD card takes about 10 ms.
+    return false;
+#endif
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_path.empty()) {
         return false;

@@ -491,6 +491,9 @@ Image render(const Menu& menu, int client_height) {
 
     Face tab_face = canvas::make_face(FontId::Body, unit, kTabSpacing);
     for (size_t tab = 0; tab < kTabCount; tab++) {
+        if (!tab_shown(tab)) {
+            continue;
+        }
         if (sync_page() && tab != menu.tab()) {
             continue;
         }

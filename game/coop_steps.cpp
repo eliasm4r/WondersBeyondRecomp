@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "coop_steps.h"
 #include "attractions.h"
 #include "coop.h"
@@ -19,7 +20,8 @@ namespace wp::game {
 
 namespace {
 
-constexpr uint32_t kDispatch = 0x80050ba0;
+using namespace address;
+
 constexpr uint32_t kManager = 0xffffc9f0;
 constexpr uint32_t kFirstList = 0x18;
 constexpr uint32_t kRunningCount = 0x248;

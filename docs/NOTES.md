@@ -24,6 +24,7 @@ Every change that alters runtime behavior is recorded here with what was verifie
 - Verified: 12 runs of 40-50 s with no crash or hang; the token sequence logged on 3 runs has no repeat and no gap; the game draws (about 6,000 vertices per frame).
 
 - Two tokens close together (2026-12-26): the value and the pending flag were two variables. A game thread that polled between the GPU thread's two writes was given token N+1 for N, then N+1 again, and the second call found the queue empty (call to address 0; seen once on 3DS while a zone loaded). They are now one atomic value, delivered once, and the handler's acknowledge no longer erases a token that came during the callback. Checked on PC with a 6 ms pause between the two writes: the old code dies within 3 s, twice out of twice; the new one goes round 12 zones with no repeat and no gap. `test_draw_tokens` covers the acknowledge.
+- glibc blocks at the end of a program while a thread still waits on a global condition variable. The game leaves with `_Exit`, so it is not concerned; `runtime_tests` starts the graphics thread since the draw token test and leaves the same way.
 
 ## IOS: `/dev/fs` ReadDir forms
 
@@ -315,6 +316,13 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
   bigger slice of the wave and shakes were lost. Measured with 40 ms of extra work per frame at 30 fps (shake held,
   sign changes of the newest acceleration per 100 reads, empty reads counted): before 18.3 without lag and 10.6 with
   it; now 20.0 and 19.8, the exact 6 Hz rate.
+- Friendship portals: the score is the team's power times the number of shakes, both computed by the zone's script
+  (`evFdXXXX.fsb`), not by the executable. The time is 900 game steps (15 s) whatever the frame rate. A shake is four
+  hits in order of the gesture scripts `PdPtC` (y above 0.1 g), `PdPtD` (y below -1.1 g) twice, then `PdPtC`
+  (`scPark.fsb`, run by `PadPatternRecog`, commands at `0x80034EA0`): one per period of our wave. A player with every
+  friend was stuck at 47,700 at the beach, which fits a team power of 530 times the 90 shakes a 6 Hz wave gives, so the
+  50,000 of the "Portal Pros" trophy were out of reach. The wave is now 7.5 Hz: counted with the game's own recogniser over 900
+  steps, 89 to 92 shakes before, 112 and 113 after, the same at 30 and 60 fps.
 - F1 opens the options menu (see "Options menu, play time and performance overlay"). F10 no longer does anything.
 - The title screen and cutscenes are pre-rendered 30 fps movies, so they stay at 30 fps (see "60 fps").
 - Discord shows the game when `system.discord` is on and `discord_application` in the game description holds an
@@ -494,7 +502,8 @@ between threads gained nothing, since the draws are too small. Measured: 59.9 to
   `Setup (if blocked).exe`. It is the one program in the zip without a signature, so Smart App Control may refuse it
   on a PC that has it on; the signed program beside it is the way in there.
 - Install steps (`installer/steps.py`): unpack the sources, download the tools that are missing (nodtool, CMake, Ninja,
-  MinGW, each checked against a SHA-256), verify and extract the disc, check that it is `S2LP01`,
+  MinGW, each checked against a SHA-256), verify and extract the disc, check that it is `S2LP01` or `S2LE01`
+  (which sets `WP_GAME_VERSION` for the recompiler and CMake),
   `tools/fetch_sdl.py`, `recompiler/recomp.py`, `recompiler/dsp/recomp_dsp.py`, configure, build, copy the game and its
   DLLs to the install folder, add the shortcuts. Any other disc is refused after extraction and its files removed. The
   bundled Python runs the scripts, so none is downloaded.
@@ -1191,8 +1200,25 @@ the pause menu and the crash in the texture-object init `f_80070fc0`.
   times; 32 times (retrace 8) took 19 s for the intro instead of 5.5, 64 times hung. Running the audio DMA and the DSP
   4 times faster did not help (the script does not wait on sounds). A real skip would need the event script
   interpreter (vtable 0x80439628) to finish its waits at once.
+- Switch builds with controllers (`gamepad_switch.cpp`) read libnx's pad API on the caller's thread, at most every
+  4 ms. Their defaults differ (`kSwitchDefaults`): one = south, west; two = east; home = back+left_shoulder, as a
+  program cannot read HOME. `input.bindings_version` 3 marks a settings file whose PC defaults were replaced.
+  `current_mapping` is kept until `settings::revision` changes, since the prompts ask for it several times a frame.
+
+## Lost graphics device (Direct3D 11)
+
+- When the driver hangs or is reset, every Direct3D object is dead and `GetDeviceRemovedReason` fails. `recover_device`,
+  called once per picture from `copy_to_framebuffer`, then drops the recorded frame, releases every object, creates a new
+  device (20 tries, 250 ms apart, while the driver restarts) and requeues every specialised shader.
+- Kept models come back by themselves: `reset_kept` changes the generation, so `draw_kept` refuses the old ones.
+  EFB copies that lived only on the graphics card are lost until the game draws them again.
+- `WP_D3D_LOSE=300` runs the same path every 300 pictures on a healthy card. It cannot imitate the failed calls between the
+  real loss and the next picture.
 
 ## Button icons
+
+- `Coverage::text` draws at 4 times the size, measures the ink and moves its middle to the middle of the box: the line height
+  of the font put capitals up to 1.5 pixels too high on a 30-pixel key.
 
 - `game/prompts.cpp`, `game.button_icons` (Game tab, live, on by default). Idea from the rival PP2 recomp
   (`hle_prompts.c`); its icons are Icons8 pictures, so ours are drawn by code (distance fields: rings, keycaps,
@@ -1951,3 +1977,42 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
 - Received co-op data is checked: a hit only applies to breakable objects and drops an effect that is not loaded (effect 0 crashed the game), a save with a chapter above 10999 is ignored. A received step keeps waiting while a script runs or during a solo trainer, and blocks the catch-up reload meanwhile. The host sends one copy to the relay for all relayed players: the server closes a connection above 90 messages per second.
 - Questions in dialogues: the bubble object is `CMenuUIPartsMessageWindow` (state `+0x0C`: 5 yes/no, 7 list, 9 quiz; answer `+0x28`: 1 yes, 0 no, -1 cancelled; quiz answer `+0x54`; `+0x1A` confirmed). In a shared dialogue every player answers, then every game applies the answer most players gave (a tie takes the first player's). `0x8016FFE0` moves the yes/no choice. Lists (state 7) stay personal.
 - Two players with the same name: a new player only replaces a silent namesake after 3 seconds (0.5 before, which dropped a namesake during a short lag).
+
+## Movie pictures on Switch 1
+
+- After decoding, the movie player smooths each picture and rearranges it into texture tiles, eight rows at a time.
+  `game/movie_filter.cpp` does this natively for three guest functions (`game/analysis/native_functions.csv`); each
+  returns false for unusual arguments and the translated function runs instead. Only with `WP_FAST_GUEST`.
+- The main loop decodes one picture per loop and leaves out the drawing after more than two logic steps ("Frame
+  pacing: 15 fps phases"), so a loop slightly over 33 ms halves the pictures shown. Forcing the drawing would slow the
+  movie down instead.
+- On hardware the title movie went from 23.8 to 30 fps; the numbers are in `switch/README.md`.
+
+## Reverb on Switch 1
+
+- `game/reverb.cpp` does the game's reverb natively, 96 samples of three channels per call, under the same rules as the
+  movie functions. It keeps the order of every addition, since float results depend on it.
+- It must return false while `g_resume_address` is set: the translated function is then being continued in the middle.
+
+## Switch: file buffers and guest memory
+
+- Never hand guest memory to `fread` or `fwrite` on the Switch: the kernel unmaps the pages of a buffer the file
+  system fills, and write-protects those it reads, until the call returns. Any other thread that touches them ends the
+  program. `wp/guest_file.h` copies through a private buffer; the story is in `switch/README.md`.
+
+## Windows: jumping back to a saved context
+
+- `wp/threads.h` redefines `setjmp` on Windows x64 so that the jump buffer has no frame. `longjmp` then restores the
+  registers directly, as on the other systems, instead of unwinding the stack through the exception tables.
+- Unwinding never ended when GCC kept a vector register across the call in `deliver_decrementer`: the game stopped in
+  `longjmp` after about 0.6 s without a crash. Whether GCC does that depends on small changes in the function.
+
+## Faster translated code with Clang (Linux and Android)
+
+- `WP_FAST_GUEST` is off by default on macOS and Android: it ran on an emulated Android 14 (x86-64) and on Arm Linux under
+  qemu, but not yet on a phone or a Mac. `-DWP_FAST_GUEST=ON` turns it on.
+- `recompiler/lift.py` hands registers on as parameters even where the game never set them on that path. GCC passes
+  whatever is there. Clang marks parameters `noundef`, takes such a path for one that never runs, and jumps anywhere
+  instead: on Linux `80019b20` called `80267a80` for ever, about 32 s into the park. `-ftrivial-auto-var-init=zero` gives
+  those registers a value, and `-fno-strict-return` keeps functions that end without a value from running into the next.
+- `__builtin_shufflevector` is the only spelling both compilers know; `__builtin_shuffle` is GCC's alone.

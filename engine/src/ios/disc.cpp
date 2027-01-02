@@ -15,6 +15,7 @@
 #include <vector>
 
 #include "wp/disc_textures.h"
+#include "wp/guest_file.h"
 #include "wp/log.h"
 #include "wp/memory.h"
 
@@ -290,6 +291,9 @@ std::map<std::string, std::string> message_texts(const std::vector<uint8_t>& dat
 std::string game_language() {
     static const std::map<std::string, std::string> kCodes = {{"En", "en"}, {"Fr", "fr"}, {"Ge", "de"}, {"It", "it"}, {"Sp", "es"}};
     std::lock_guard<std::mutex> lock(g_message_mutex);
+    if (g_message_path.find("/ResidentMessage.") != std::string::npos) {
+        return "en"; // The American disc has one language and does not name it.
+    }
     size_t at = g_message_path.rfind('_');
     auto code = at == std::string::npos ? kCodes.end() : kCodes.find(g_message_path.substr(at + 1, 2));
     return code == kCodes.end() ? "" : code->second;
@@ -317,6 +321,82 @@ std::string field_name(uint32_t field) {
     return found != g_names.end() ? found->second : "";
 }
 
+#ifdef __SWITCH__
+// A movie is read 16 KB at a time and the SD card often takes longer over that than the game waits. The reader thread
+// keeps the next blocks of the movie in memory instead, loading one after it has answered a request.
+namespace {
+
+struct MovieAhead {
+    static constexpr size_t kBlock = 128 << 10;
+    static constexpr size_t kBlocks = 6;
+    struct Block {
+        uint64_t start = 0;
+        size_t size = 0;
+        std::vector<uint8_t> bytes;
+    };
+    std::string path;
+    std::FILE* file = nullptr;
+    uint64_t next = 0;
+    std::deque<Block> blocks;
+};
+
+std::mutex g_open_mutex;
+MovieAhead g_ahead;
+
+// With g_open_mutex held. False when the bytes are not in memory; the caller then reads them itself.
+bool read_ahead_of(const std::string& path, std::FILE* file, uint64_t start, uint8_t* output, size_t size) {
+    if (path.find("/Movie/") == std::string::npos) {
+        return false;
+    }
+    MovieAhead& ahead = g_ahead;
+    uint64_t end = start + size;
+    if (ahead.path != path || ahead.file != file || start > ahead.next || (ahead.blocks.empty() ? start != ahead.next : start < ahead.blocks.front().start)) {
+        ahead.path = path;
+        ahead.file = file;
+        ahead.blocks.clear();
+        ahead.next = end;
+        return false;
+    }
+    if (end > ahead.next) {
+        ahead.blocks.clear();
+        ahead.next = end;
+        return false;
+    }
+    for (const MovieAhead::Block& block : ahead.blocks) {
+        uint64_t from = std::max(start, block.start);
+        uint64_t to = std::min<uint64_t>(end, block.start + block.size);
+        if (from < to) {
+            std::memcpy(output + (from - start), block.bytes.data() + (from - block.start), static_cast<size_t>(to - from));
+        }
+    }
+    while (!ahead.blocks.empty() && ahead.blocks.front().start + ahead.blocks.front().size <= start) {
+        ahead.blocks.pop_front();
+    }
+    return true;
+}
+
+void load_next_block() {
+    std::lock_guard<std::mutex> lock(g_open_mutex);
+    MovieAhead& ahead = g_ahead;
+    if (!ahead.file || ahead.blocks.size() >= MovieAhead::kBlocks) {
+        return;
+    }
+    MovieAhead::Block block;
+    block.start = ahead.next;
+    block.bytes.resize(MovieAhead::kBlock);
+    std::fseek(ahead.file, static_cast<long>(block.start), SEEK_SET);
+    block.size = std::fread(block.bytes.data(), 1, block.bytes.size(), ahead.file);
+    if (block.size == 0) {
+        ahead.file = nullptr;
+        return;
+    }
+    ahead.next += block.size;
+    ahead.blocks.push_back(std::move(block));
+}
+
+}
+#endif
+
 void read(uint64_t offset, uint32_t length, uint32_t destination) {
     static const bool logging = std::getenv("WP_LOG_DISC") != nullptr;
     uint8_t* output = host(destination);
@@ -334,11 +414,17 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
         }
         uint64_t start = std::max(offset, it->offset);
         uint64_t stop = std::min(end, file_end);
+        // Lengths are rounded up to 32 bytes, which can reach into the file behind. Opening that one for a few bytes nobody
+        // looks at takes milliseconds on an SD card.
+        constexpr uint64_t kRounding = 32;
+        if (start > offset && end - start < kRounding) {
+            break;
+        }
         auto began = std::chrono::steady_clock::now();
         if (uint32_t field = field_in_path(it->path)) {
             g_field.store(field, std::memory_order_relaxed);
         }
-        if (it->path.find("ResidentMessage_") != std::string::npos) {
+        if (it->path.find("/ResidentMessage") != std::string::npos) {
             std::lock_guard<std::mutex> lock(g_message_mutex);
             g_message_path = it->path;
         }
@@ -353,7 +439,11 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
             continue;
         }
         constexpr size_t kMostOpenFiles = 64;
+#ifdef __SWITCH__
+        std::mutex& open_mutex = g_open_mutex;
+#else
         static std::mutex open_mutex;
+#endif
         static std::map<std::string, std::FILE*> open_files;
         std::lock_guard<std::mutex> open_lock(open_mutex);
         auto open = open_files.find(it->path);
@@ -364,19 +454,28 @@ void read(uint64_t offset, uint32_t length, uint32_t destination) {
                 }
                 open_files.clear();
                 open = open_files.end();
+#ifdef __SWITCH__
+                g_ahead = {};
+#endif
             }
             if (std::FILE* opened = std::fopen(it->path.c_str(), "rb")) {
                 open = open_files.emplace(it->path, opened).first;
             }
         }
         std::FILE* file = open == open_files.end() ? nullptr : open->second;
+#ifdef __SWITCH__
+        if (file && read_ahead_of(it->path, file, start - it->offset, output + (start - offset), static_cast<size_t>(stop - start))) {
+            log::write("disc", "read %u bytes from %s ahead of time", static_cast<uint32_t>(stop - start), it->path.c_str());
+            continue;
+        }
+#endif
         if (logging) {
             std::fprintf(stderr, "disc read %llx+%x -> %08x from %s%s\n", static_cast<unsigned long long>(offset), length,
                          destination, it->path.c_str(), file ? "" : " (missing)");
         }
         if (file) {
             std::fseek(file, static_cast<long>(start - it->offset), SEEK_SET);
-            std::fread(output + (start - offset), 1, static_cast<size_t>(stop - start), file);
+            guest_file::read(file, output + (start - offset), static_cast<size_t>(stop - start));
         }
         double spent = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count();
         log::write("disc", "read %u bytes from %s%s in %.2f ms", static_cast<uint32_t>(stop - start), it->path.c_str(), file ? "" : " (missing)", spent);
@@ -413,6 +512,9 @@ void reader_thread() {
             g_finished_reads.push_back(job.request);
         }
         g_reader_done.notify_all();
+#ifdef __SWITCH__
+        load_next_block();
+#endif
     }
 }
 

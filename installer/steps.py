@@ -19,7 +19,7 @@ MAC = sys.platform == "darwin"
 LINUX = sys.platform.startswith("linux")
 ARM = platform.machine().lower() in ("aarch64", "arm64")
 GAME = "pokepark2"
-DISC_ID = "S2LP01"
+DISC_VERSIONS = {"S2LP01": "eur", "S2LE01": "usa"}
 OLD_FOLDER = Path("games") / GAME
 FOLDER_NAME = "WondersBeyondRecomp"
 EXECUTABLE = "pokepark2" if MAC or LINUX else "pokepark2.exe"
@@ -529,15 +529,17 @@ class Install:
                 found = file.read(6).decode("ascii", "replace")
         except OSError as error:
             raise Failure(str(error))
-        if found != DISC_ID:
+        if found not in DISC_VERSIONS:
             shutil.rmtree(folder, ignore_errors=True)
-            raise Failure(self.texts["disc_other"].format(found=found, wanted=DISC_ID))
+            raise Failure(self.texts["disc_other"].format(found=found))
+        self.environment["WP_GAME_VERSION"] = DISC_VERSIONS[found]
 
     def configure(self, move):
         if built_elsewhere(self.root):
             self.note("build/out was configured in another folder, configuring again")
             shutil.rmtree(self.root / "build" / "out", ignore_errors=True)
-        command = [self.program("cmake"), "-S", ".", "-B", "build/out", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release"]
+        command = [self.program("cmake"), "-S", ".", "-B", "build/out", "-G", "Ninja", "-DCMAKE_BUILD_TYPE=Release",
+                   "-DWP_GAME_VERSION=" + self.environment.get("WP_GAME_VERSION", "eur")]
         if LINUX:
             command += self.linux_options()
         self.run(command)

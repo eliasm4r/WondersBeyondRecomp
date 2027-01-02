@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "modifiers.h"
 #include "coop_menu.h"
 
@@ -34,13 +35,12 @@ namespace wp::game {
 
 namespace {
 
-constexpr uint32_t kGlobalManagerGet = 0x80074c10;
+using namespace address;
 constexpr uint32_t kSaveData = 0x48;
 constexpr uint32_t kSaveBerries = 0x1474;
 constexpr uint32_t kSaveHero = 0x14a9;
 constexpr uint32_t kSaveHeroes = 0x14a8;
 constexpr int kSwitchMenuFrames = 30;
-constexpr uint32_t kPlayMode = 0x804bb280;
 constexpr uint32_t kPlayModeFree = 1;
 constexpr uint32_t kSaveChapter = 0;
 constexpr uint16_t kFirstChapter = 90;
@@ -50,7 +50,6 @@ constexpr int32_t kMaxBerries = 99999;
 constexpr uint32_t kTopSpeed = 0x30;
 constexpr std::array<uint32_t, 5> kSpeedFields = {0x28, 0x2c, 0x30, 0x38, 0x3c};
 constexpr int kChasedFrames = 4;
-constexpr uint32_t kPlayerTable = 0x8044bb9c;
 constexpr uint32_t kPlayerBody = 0x9c;
 constexpr uint32_t kBodyPosition = 0x8;
 constexpr uint32_t kPlayerAccessor = 0xc;
@@ -73,7 +72,6 @@ constexpr float kMarkerHeight = 5.0f;
 uint32_t g_player = 0;
 uint32_t g_field_camera = 0;
 uint32_t g_render_camera = 0;
-constexpr uint32_t kCameraManager = 0x80074cf0;
 constexpr uint32_t kCameraList = 0x1c;
 constexpr uint32_t kCameraListRoom = 0x20;
 constexpr uint32_t kCameraListFirst = 0x24;
@@ -98,7 +96,6 @@ constexpr uint32_t kSwimVectors = 0x100;
 constexpr uint32_t kModelSlot = 0x2c;
 constexpr uint32_t kPlaySoundSlot = 0x60;
 constexpr uint32_t kEffectStopSlot = 0xa4;
-constexpr uint32_t kEffectPlaced = 0x800a10a0;
 constexpr uint32_t kWaterEffectFlags = 0x1f;
 constexpr uint32_t kIdleRipple = 0x6001002b;
 constexpr uint32_t kSwimWake = 0x6001002c;
@@ -110,8 +107,6 @@ constexpr uint32_t kStrokeSound = 0x409;
 constexpr float kJumpSplashScale = 0.9f;
 constexpr uint32_t kFloorPolygon = 0x60;
 constexpr uint32_t kPolygonGroups = 0x32;
-constexpr uint32_t kWaterWallReturn = 0x800dfe30;
-constexpr uint32_t kMotionStart = 0x800912a0;
 constexpr uint32_t kNoEffect = 0xffffffff;
 constexpr uint32_t kFireEffects = 0x20020000;
 constexpr uint32_t kFireCharge = 0x2002001d;
@@ -154,7 +149,6 @@ struct RecentEvent {
 std::vector<RecentEvent> g_recent;
 std::vector<uint32_t> g_playing;
 uint32_t g_own_beam = 0xffffffffu;
-constexpr uint32_t kSoundIsPlaying = 0x800be650;
 constexpr uint32_t kSoundFade = 10;
 constexpr size_t kMostPlaying = 24;
 

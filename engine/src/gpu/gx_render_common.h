@@ -39,6 +39,8 @@ struct Constants {
 
 constexpr size_t kVariantHeader = 10;
 std::string variant_key(const Constants& constants, bool early_depth);
+/// The same without a string. Returns how many words it is.
+uint32_t variant_words(const Constants& constants, bool early_depth, uint32_t (&words)[kVariantHeader + kMaxStages * 5]);
 
 struct Layout {
     uint32_t block_width;
@@ -87,6 +89,16 @@ extern uint8_t g_tlut[kTlutSize];
 
 TextureRequest describe_texture(uint32_t map);
 uint64_t texture_hash(const TextureRequest& request);
+/// What is remembered of a texture's memory, so that it is only read again when something has been written there.
+struct TextureMemory {
+    uint64_t hash = 0;
+    uint64_t written = 0;
+    uint64_t rechecked = ~0ull;
+    uint32_t unannounced = 0;
+    bool compared = false;
+};
+/// `read` tells whether the memory had to be read.
+uint64_t texture_hash(const TextureRequest& request, TextureMemory& memory, uint64_t frame, bool& read);
 std::vector<std::vector<uint32_t>> decode_levels(const TextureRequest& request);
 SamplerParams sampler_params(uint32_t map, bool custom);
 

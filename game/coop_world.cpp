@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "coop_world.h"
 #include "attractions.h"
 #include "coop.h"
@@ -22,12 +23,9 @@ namespace wp::game {
 
 namespace {
 
-constexpr uint32_t kObjectTables = 0x80076750;
-constexpr uint32_t kAccessor = 0x800c5af0;
-constexpr uint32_t kNumberOf = 0x800b4150;
-constexpr uint32_t kFindObject = 0x800d4c30;
+using namespace address;
+
 constexpr uint32_t kObjectManager = 0xffffc9d0;
-constexpr uint32_t kHitTaken = 0x8009c810;
 constexpr uint32_t kOwnerSlot = 0x20;
 constexpr uint32_t kDamageSlot = 0x6c;
 constexpr uint32_t kPostureSlot = 0x40;
@@ -41,21 +39,18 @@ constexpr uint32_t kShotKind = 7;
 constexpr uint32_t kNobody = 0xffffffffu;
 constexpr uint32_t kFrame = 0x100;
 constexpr uint32_t kMostObjects = 400;
-constexpr uint32_t kFirstTable = 0x80400000;
-constexpr uint32_t kPastTable = 0x80480000;
+// Around the tables of functions of both versions.
+constexpr uint32_t kFirstTable = 0x8040u << 16;
+constexpr uint32_t kPastTable = 0x8048u << 16;
 constexpr uint32_t kFirstPointer = 0x80000000;
 constexpr uint32_t kPastPointers = 0x81800000;
 constexpr uint32_t kSetStatusSlot = 0x54;
 constexpr uint32_t kStatusNow = 0x8;
 constexpr uint32_t kStatusOwner = 0x20;
-constexpr uint32_t kFirstChallengeTable = 0x80436000;
-constexpr uint32_t kPastChallengeTables = 0x80440000;
 constexpr uint32_t kStarting = 0;
 constexpr uint32_t kChallenging = 1;
 constexpr uint32_t kWon = 2;
 constexpr int kWinPatience = 600;
-constexpr uint32_t kHitCode = 0x8009d030;
-constexpr uint32_t kHitCodeEnd = 0x8009d100;
 constexpr uint16_t kAttackLesson = 590;
 constexpr uint32_t kAttackTeacher = 0x10050000;
 constexpr uint32_t kHitFlags = 0xc;
@@ -77,9 +72,6 @@ constexpr float kStepsPerSecond = 60.0f;
 constexpr float kNpcDelay = 0.05f;
 constexpr float kNpcLift = 0.2f;
 constexpr float kTalkReach = 8.0f;
-constexpr uint32_t kMakeHandle = 0x800d56a0;
-constexpr uint32_t kFreeHandle = 0x800c64c0;
-constexpr uint32_t kPlayMotion = 0x800c6c50;
 constexpr uint32_t kMotionHandle = 0x20;
 constexpr uint32_t kMotionName = 0x40;
 constexpr uint8_t kMotionKeepsCurrent = 8;

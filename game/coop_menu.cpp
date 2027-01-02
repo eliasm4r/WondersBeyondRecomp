@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "coop_menu.h"
 #include "attractions.h"
 
@@ -27,6 +28,8 @@
 namespace wp::game {
 
 namespace {
+
+using namespace address;
 
 std::string label_of(uint32_t message, uint32_t index) {
     int32_t block = static_cast<int32_t>(rd32(message + 0x10));
@@ -462,7 +465,6 @@ namespace {
 
 enum class Step { Off, Opening, Menu, Typing, Launching };
 
-constexpr uint32_t kPageVtable = 0x80458614;
 constexpr uint32_t kPageLayout = 0x1C;
 constexpr uint32_t kPageCursor = 0x40;
 constexpr uint32_t kPageState = 0x04;
@@ -473,18 +475,11 @@ constexpr uint32_t kFileIndex = 0x48;
 constexpr uint32_t kPageWaiting = 2;
 constexpr uint32_t kPagePicked = 3;
 constexpr uint32_t kPageStarting = 4;
-constexpr uint32_t kConfirmMaskOffset = 0x6ab0;
-constexpr uint32_t kStartFile = 0x801840e0;
-constexpr uint32_t kBackMaskOffset = 0x6aac;
 constexpr uint32_t kPageResult = 0x0C;
 constexpr uint32_t kResultBack = 2;
 constexpr uint32_t kPageGone = 0;
 constexpr uint32_t kListLeaving = 4;
-constexpr uint32_t kListInput = 0x80157630;
-constexpr uint32_t kListOpen = 0x80157ff0;
 constexpr uint32_t kTitleLoader = 0x4C;
-constexpr uint32_t kLoaderStart = 0x80184300;
-constexpr uint32_t kLoaderStep = 0x80184370;
 constexpr uint32_t kLoaderBusy = 0;
 constexpr uint32_t kLoaderDone = 1;
 constexpr uint32_t kSoundConfirm = 0xd2;
@@ -839,7 +834,6 @@ bool coop_menu_active() {
 }
 
 void story_stage(Cpu& c, HleFunction original) {
-    constexpr uint32_t kFileMenuOpenReturn = 0x8015723c;
     uint32_t from = c.lr;
     original(c);
     if (from == kFileMenuOpenReturn && (g_step != Step::Off || g_saves_page == SavesPage::Coop) && c.r[3] == 0) {

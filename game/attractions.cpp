@@ -1,3 +1,4 @@
+#include "addresses.h"
 #include "attractions.h"
 #include "achievements.h"
 #include "coop.h"
@@ -46,15 +47,10 @@ namespace wp::game {
 
 namespace {
 
-constexpr uint32_t kSceneManagerGet = 0x80074a90;
-constexpr uint32_t kEndScene = 0x802076a0;
-constexpr uint32_t kAddSceneParameter = 0x80207730;
-constexpr uint32_t kChallengeName = 0x80453940;
-constexpr uint32_t kAttractionIdName = 0x8045394c;
-constexpr uint32_t kPlayerNumName = 0x8045395c;
+using namespace address;
+constexpr uint32_t kRemoteConnected = 0x36b4;
 constexpr uint32_t kLobbyParameters = 0x38;
 constexpr uint32_t kParameterCount = 0xC;
-constexpr uint32_t kOsGetTime = 0x802979c0;
 constexpr uint32_t kSaveData = 0x48;
 constexpr uint32_t kPreviousScene = 0x120;
 constexpr uint32_t kArrivalTime = 0x1e0;
@@ -65,16 +61,9 @@ constexpr uint32_t kArrivalKind = 0x201;
 constexpr uint32_t kSavePoint = 0x148c;
 constexpr uint32_t kSaveArrivalKind = 0x14aa;
 constexpr uint32_t kSequencerSingle = 3;
-constexpr uint32_t kGlobalManagerGet = 0x80074c10;
-constexpr uint32_t kMultiName = 0x804b03e0;
-constexpr uint32_t kSingleName = 0x804b03d8;
-constexpr uint32_t kLobbyAttractionName = 0x80453a94;
-constexpr uint32_t kLobbySkipName = 0x80453ad0;
-constexpr uint32_t kLobbyHeroName = 0x80453ae0;
 constexpr uint32_t kSaveField = 0x14a6;
 constexpr uint32_t kSaveHeroes = 0x14a8;
 constexpr uint8_t kAllHeroes = 0x0f;
-constexpr uint32_t kMovieName = 0x804b0360;
 constexpr uint32_t kNextSceneParameters = 0xac;
 
 enum Scene : int {
@@ -214,7 +203,6 @@ bool g_choosing_hero = false;
 bool g_hero_chosen = false;
 uint32_t g_field_before_choice = 0;
 uint8_t g_heroes_before_choice = 0;
-constexpr uint32_t kExitEndSceneReturn = 0x80204684;
 constexpr float kExitReach = 30.0f;
 bool g_exit_asked = false;
 bool g_attraction_asked = false;
@@ -314,14 +302,14 @@ void hold_for(uint8_t kind) {
 
 void connect_remotes(Cpu& c, uint32_t players) {
     for (uint32_t i = 0; i < players; i++) {
-        wr8(c.r[13] - 0x36b4 + i, 1);
+        wr8(c.r[13] - kRemoteConnected + i, 1);
     }
-    call(c, 0x800725b0);
-    call(c, 0x802d3180);
+    call(c, kInputManager);
+    call(c, kInputStart);
     for (uint32_t i = 0; i < players; i++) {
-        call(c, 0x800768d0);
+        call(c, kRemoteManager);
         c.r[4] = i;
-        call(c, 0x80065f10);
+        call(c, kRemoteAdd);
     }
 }
 
@@ -522,8 +510,6 @@ constexpr uint32_t kBubbleQuiz = 9;
 constexpr uint32_t kQuestionAnswer = 0x28;
 constexpr uint32_t kQuizAnswer = 0x54;
 constexpr uint32_t kQuizAnswers = 3;
-constexpr uint32_t kSelectAnswer = 0x8016ffe0;
-constexpr uint32_t kWindowInput = 0x8016f110;
 constexpr uint32_t kInputDown = 0x4;
 
 enum Talk : uint32_t { kTalkNone = 0, kTalkAsking = 1, kTalkSpeaking = 2 };
@@ -899,7 +885,7 @@ void pick_scene(Cpu& c, HleFunction original) {
         c = kept;
         c.r[3] = kScenePark;
         for (uint32_t i = 1; i < 4; i++) {
-            wr8(c.r[13] - 0x36b4 + i, 0);
+            wr8(c.r[13] - kRemoteConnected + i, 0);
         }
     }
     if (scene == kSceneTitle && g_scene == kSceneLobby && coop_lobby_players() > 0 && !g_online_attraction) {
@@ -911,7 +897,7 @@ void pick_scene(Cpu& c, HleFunction original) {
         }
         c = kept;
         for (uint32_t i = 1; i < 4; i++) {
-            wr8(c.r[13] - 0x36b4 + i, 0);
+            wr8(c.r[13] - kRemoteConnected + i, 0);
         }
         coop_lobby_left();
     }
@@ -923,7 +909,7 @@ void pick_scene(Cpu& c, HleFunction original) {
         g_online_attraction = false;
         coop_lobby_done();
         for (uint32_t i = 1; i < 4; i++) {
-            wr8(c.r[13] - 0x36b4 + i, 0);
+            wr8(c.r[13] - kRemoteConnected + i, 0);
         }
         log::write("coop", "back in the park after the attraction played together");
     }
@@ -955,7 +941,6 @@ void pick_scene(Cpu& c, HleFunction original) {
 }
 
 bool multi_goes_to_title(Cpu& c) {
-    constexpr uint32_t kFindSceneParameter = 0x80207970;
     constexpr uint32_t kResultList = 0xac;
     Cpu kept = c;
     uint32_t out = c.r[1] - 0x40;
@@ -1130,8 +1115,12 @@ void music_play(Cpu& c, HleFunction original) {
     original(c);
 }
 
+bool hud_away() {
+    constexpr auto kLoadingAfter = std::chrono::milliseconds(250);
+    return std::chrono::steady_clock::now() - g_hud_drawn > kLoadingAfter;
+}
+
 void layout_draw(Cpu& c, HleFunction original) {
-    constexpr uint32_t kHudLayoutReturn = 0x80143248;
     constexpr uint32_t kLayoutName = 0x0C;
     constexpr uint32_t kLayoutShown = 0x2C;
     bool hud = c.lr == kHudLayoutReturn;
@@ -1199,12 +1188,7 @@ constexpr uint32_t kInputDelay = 6;
 constexpr int64_t kLoadingPolls = 60;
 constexpr std::chrono::seconds kLoadingPatience{30};
 constexpr std::chrono::seconds kInputPatience{10};
-constexpr uint32_t kRandState = 0x804b0d40;
-constexpr uint32_t kSceneSetupRand = 0x80133860;
-constexpr uint32_t kInputManager = 0x800725b0;
 constexpr uint32_t kQueuedPolls = 0x26fc;
-constexpr uint32_t kLoopBegin = 0x8002cc90;
-constexpr uint32_t kLoopEnd = 0x8002d164;
 constexpr uint32_t kPollRemotes = 0x8;
 constexpr uint32_t kPollRemoteBytes = 0x130;
 constexpr uint32_t kPollSwings = 0xf0;
@@ -1418,7 +1402,6 @@ void kpad_read(Cpu& c, HleFunction original) {
 }
 
 void lockstep_input_step(Cpu& c) {
-    constexpr uint32_t kLoopMode = 0x804ac6e8;
     constexpr uint32_t kLoopPlaying = 3;
     if (!g_lockstep || !lockstep_wanted() || rd32(kLoopMode) != kLoopPlaying) {
         return;
@@ -1459,7 +1442,6 @@ void pokemon_choice_input(Cpu& c, HleFunction original) {
 }
 
 void loop_phase_run(Cpu& c, HleFunction original) {
-    constexpr uint32_t kLoopPhase = 0x804ac6e0;
     constexpr uint32_t kStepPhase = 2;
     constexpr uint32_t kFirstHeldPhase = 4;
     constexpr uint32_t kLastHeldPhase = 9;
@@ -1500,8 +1482,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     bool choice_shown = g_hud_step - g_choice_step <= kShownSteps;
     bool framed = g_frame_step != 0 && g_hud_step - g_frame_step <= kShownSteps;
     bool frame_gone = g_frame_step == 0 || g_hud_step - g_frame_step > kFrameGoneSteps;
-    constexpr auto kLoadingAfter = std::chrono::milliseconds(250);
-    bool loading = std::chrono::steady_clock::now() - g_hud_drawn > kLoadingAfter;
+    bool loading = hud_away();
     if (!g_skipping) {
         g_skipping_framed = framed;
     }

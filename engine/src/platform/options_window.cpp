@@ -146,6 +146,7 @@ void toggle_menu(void* window) {
     g_menu.set_open(!g_menu.open());
     set_sync_page(false);
     sync(window);
+    log::write("options", "menu %s", g_menu.open() ? "opened" : "closed");
 }
 
 void set_title_screen(bool on) {

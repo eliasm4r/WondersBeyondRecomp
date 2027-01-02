@@ -12,8 +12,13 @@
 #include <exception>
 #include <filesystem>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <utility>
+#ifdef __SWITCH__
+#include <switch.h>
+#include <unistd.h>
+#endif
 
 #include "wp/achievements.h"
 #include "wp/discord.h"
@@ -35,12 +40,16 @@
 #include "wp/perf.h"
 #include "wp/ipc.h"
 #include "wp/settings.h"
+#ifdef WP_TRAINING
+#include "wp/switch_training.h"
+#endif
 #include "wp/stall_watch.h"
 #include "wp/threads.h"
 #include "wp/video.h"
 #include "wp/watch.h"
 #include "wp/play_time.h"
 #include "wp/runtime.h"
+#include "wp/switch_diagnostics.h"
 
 #ifdef __ANDROID__
 #include <SDL3/SDL.h>
@@ -112,6 +121,10 @@ LONG WINAPI report_crash(EXCEPTION_POINTERS* info) {
 #endif
 
 void report_crash(int signal) {
+#ifdef WP_SWITCH_DIAGNOSTICS
+    wp::switch_diagnostics::signal(signal);
+    std::_Exit(128 + signal);
+#else
     std::fprintf(stderr, "crash: signal %d", signal);
     std::fputc(10, stderr);
     wp::log::write("crash", "signal %d", signal);
@@ -126,9 +139,28 @@ void report_crash(int signal) {
     wp::print_thread_stacks();
     std::fflush(stderr);
     std::_Exit(128 + signal);
+#endif
 }
 
 void report_terminate() {
+#ifdef WP_SWITCH_DIAGNOSTICS
+    try {
+        std::exception_ptr pending = std::current_exception();
+        if (pending) {
+            std::rethrow_exception(pending);
+        }
+        wp::switch_diagnostics::emergency("diagnostic v6: C++ terminate: no active exception");
+    } catch (const std::system_error& error) {
+        wp::switch_diagnostics::emergency("diagnostic v6: C++ terminate: system_error: %s; code=%d category=%s",
+                                         error.what(), error.code().value(), error.code().category().name());
+    } catch (const std::exception& error) {
+        wp::switch_diagnostics::emergency("diagnostic v6: C++ terminate: exception: %s", error.what());
+    } catch (...) {
+        wp::switch_diagnostics::emergency("diagnostic v6: C++ terminate: unknown exception type");
+    }
+    std::_Exit(134);
+#else
+    WP_SWITCH_MARK("C++ terminate");
     try {
         std::exception_ptr pending = std::current_exception();
         if (pending) {
@@ -150,6 +182,7 @@ void report_terminate() {
     wp::print_thread_stacks();
     std::fflush(stderr);
     std::_Exit(134);
+#endif
 }
 
 void move_old_game_folder() {
@@ -179,11 +212,18 @@ void use_default_log() {
 #ifdef _WIN32
     _putenv_s("WP_LOG_FILE", "logs/pokepark2.log");
 #else
+#ifdef WP_SWITCH_PROFILE_LOG
+    setenv("WP_LOG_FILE", WP_SWITCH_PROFILE_LOG, 1);
+#else
     setenv("WP_LOG_FILE", "logs/pokepark2.log", 1);
+#endif
 #endif
 }
 
 std::string g_second_game_data;
+#ifdef __SWITCH__
+std::string g_switch_data;
+#endif
 
 #ifdef _WIN32
 bool enter_second_game() {
@@ -236,10 +276,17 @@ void log_machine() {
 }
 
 int run(int argc, char** argv) {
+    WP_SWITCH_MARK("game thread entered run()");
     wp::settings::load(wp::game::description().settings_file);
+    WP_SWITCH_MARK("settings loaded");
+#ifdef WP_TRAINING
+    wp::training::start();
+#endif
     if (!std::getenv("WP_HEADLESS")) {
-        wp::play_time::start(wp::play_time::stats_path(wp::game::description().settings_file));
-        wp::achievements::keep_dates((std::filesystem::path(wp::game::description().settings_file).parent_path() / "achievements.txt").string());
+        // Next to the saves they belong to; each version of the game has its own.
+        const char* saves = wp::game::description().nand_directory;
+        wp::play_time::start(wp::play_time::stats_path(saves));
+        wp::achievements::keep_dates((std::filesystem::path(saves).parent_path() / "achievements.txt").string());
     }
     if (!g_second_game_data.empty()) {
         for (const auto& [key, value] : {std::pair<const char*, const char*>{"video.fullscreen", "0"}, {"video.scale", "2"}, {"video.fps", "60"}, {"video.bug_recorder", "0"},
@@ -252,34 +299,58 @@ int run(int argc, char** argv) {
         }
     }
     wp::input::upgrade_bindings();
+#ifdef __SWITCH__
+    std::string extracted = g_switch_data;
+#else
     std::string extracted = argc > 1 ? argv[1] : !g_second_game_data.empty() ? g_second_game_data : wp::game::description().data_directory;
+#endif
     int timeout_seconds = argc > 2 ? std::atoi(argv[2]) : 0;
 
-    wp::g_memory = static_cast<uint8_t*>(std::calloc(wp::kMemorySize, 1));
+    WP_SWITCH_MARK("allocating guest memory: %llu bytes", static_cast<unsigned long long>(wp::kMemorySize));
+    // Room on both sides, see rd32_ram_at() in wp/memory.h.
+    constexpr size_t kRoom = 0x10000;
+    wp::g_memory = static_cast<uint8_t*>(std::calloc(wp::kMemorySize + 2 * kRoom, 1));
+    if (wp::g_memory) {
+        wp::g_memory += kRoom;
+    }
     if (!wp::g_memory) {
+        WP_SWITCH_MARK("guest memory allocation FAILED");
         std::fputs("cannot allocate guest memory\n", stderr);
         return 1;
     }
+#ifdef WP_MEMORY_REGISTER
+    const wp::MemoryRegister memory_register;
+#endif
+    WP_SWITCH_MARK("guest memory allocated at %p", static_cast<void*>(wp::g_memory));
     uint32_t entry = 0;
+    WP_SWITCH_MARK("loading DOL from %s", extracted.c_str());
     if (!wp::load_dol(extracted + "/sys/main.dol", entry)) {
+        WP_SWITCH_MARK("DOL load FAILED");
         std::fprintf(stderr, "cannot load %s/sys/main.dol\n", extracted.c_str());
         return 1;
     }
+    WP_SWITCH_MARK("DOL loaded; entry=%08x", entry);
     if (!wp::init_boot_memory(extracted)) {
+        WP_SWITCH_MARK("boot files load FAILED");
         std::fprintf(stderr, "cannot read boot files in %s/sys\n", extracted.c_str());
         return 1;
     }
+    WP_SWITCH_MARK("boot files loaded");
 
     std::string nand_root = argc > 3 ? argv[3] : wp::game::description().nand_directory;
     if (!wp::nand::mount(nand_root)) {
+        WP_SWITCH_MARK("virtual NAND mount FAILED: %s", nand_root.c_str());
         std::fprintf(stderr, "cannot prepare the virtual NAND in %s\n", nand_root.c_str());
         return 1;
     }
     wp::exi::mount((std::filesystem::path(nand_root).lexically_normal().parent_path() / "sram.bin").string());
+    WP_SWITCH_MARK("virtual NAND mounted");
     if (!wp::disc::mount(extracted)) {
+        WP_SWITCH_MARK("disc filesystem mount FAILED");
         std::fprintf(stderr, "cannot read the disc layout in %s\n", extracted.c_str());
         return 1;
     }
+    WP_SWITCH_MARK("disc filesystem mounted");
     wp::game::disc_mounted();
 
     if (const char* watch = std::getenv("WP_WATCH")) {
@@ -304,6 +375,7 @@ int run(int argc, char** argv) {
     }
 
     wp::video::start();
+    WP_SWITCH_MARK("video startup requested");
     std::thread([] {
         constexpr auto kStall = std::chrono::seconds(15);
         wp::StallWatch watch(kStall);
@@ -314,18 +386,27 @@ int run(int argc, char** argv) {
                 wp::print_guest_threads();
                 wp::ipc::report();
                 wp::host_stacks::print();
+                std::this_thread::sleep_for(std::chrono::seconds(1));
+                std::fputs("one second later:\n", stderr);
+                wp::print_guest_threads();
+                wp::keep_guest_memory();
             }
         }
     }).detach();
+#ifndef __SWITCH__
     if (!std::getenv("WP_HEADLESS")) {
         wp::discord::start();
         wp::update::start();
         wp::cloud::say_hello();
     }
-    wp::Cpu cpu{};
+#endif
+    wp::Cpu& cpu = wp::g_state;
+    WP_SWITCH_MARK("initializing guest threads");
     wp::init_threads(cpu);
+    WP_SWITCH_MARK("guest threads initialized; entering game code");
     wp::gx::profile_current_thread(std::getenv("WP_PROFILE_CPU"));
     wp::call(cpu, entry);
+    WP_SWITCH_MARK("game entry returned");
     std::puts("entry returned");
     return 0;
 }
@@ -412,8 +493,68 @@ void enter_game_folder(const char* argument) {
     }
 }
 
+#ifdef __SWITCH__
+namespace {
+
+int show_switch_problem(const std::string& text) {
+    consoleInit(nullptr);
+    std::printf("%s\n\nPress HOME to exit.\n", text.c_str());
+    while (appletMainLoop()) consoleUpdate(nullptr);
+    consoleExit(nullptr);
+    return 1;
+}
+
+// The six letters at the start of the disc whose data is in the folder, or nothing.
+std::string disc_in(const std::string& folder) {
+    char id[7] = {};
+    if (std::FILE* file = std::fopen((folder + "/sys/boot.bin").c_str(), "rb")) {
+        if (std::fread(id, 1, 6, file) != 6) {
+            id[0] = 0;
+        }
+        std::fclose(file);
+    }
+    return id;
+}
+
+// The data of both versions of the game can be on the card. The translated code belongs to one of them and crashes with the other's.
+// Returns what is wrong, or nothing.
+std::string find_switch_data() {
+    std::string problem;
+    for (const char* folder : {"game/extracted", "game/extracted-" WP_GAME_VERSION}) {
+        std::string found = disc_in(folder);
+        if (found == WP_GAME_ID) {
+            g_switch_data = folder;
+            return {};
+        }
+        problem += std::string("\n") + folder + ": " + (found.empty() ? "no game data" : "from the disc " + found);
+    }
+    bool american = WP_GAME_ID[3] == 'E';
+    return std::string("This program is for the ") + (american ? "American" : "European") + " version of the game, " WP_GAME_ID ".\n"
+           "Copy the game data of that disc into one of these folders:\n\nsdmc:/switch/WBrecomp/game/extracted\n"
+           "sdmc:/switch/WBrecomp/game/extracted-" WP_GAME_VERSION "\n\nWhat is there now:" + problem;
+}
+
+}
+#endif
+
 int main(int argc, char** argv) {
+    WP_SWITCH_MARK("\n--- diagnostic v6 run started; argc=%d applet_type=%d heap_override=%llu ---",
+                   argc, static_cast<int>(appletGetAppletType()),
+                   static_cast<unsigned long long>(envGetHeapOverrideSize()));
     std::set_terminate(report_terminate);
+#ifdef __SWITCH__
+    WP_SWITCH_MARK("changing to SD game directory");
+    if (chdir("sdmc:/switch/WBrecomp") != 0) {
+        WP_SWITCH_MARK("game directory chdir FAILED");
+        return show_switch_problem("Missing sdmc:/switch/WBrecomp\nCopy game/extracted there.");
+    }
+    WP_SWITCH_MARK("game directory selected");
+    std::string problem = find_switch_data();
+    if (!problem.empty()) {
+        WP_SWITCH_MARK("no game data of this version: %s", problem.c_str());
+        return show_switch_problem(problem);
+    }
+#endif
 #ifdef __ANDROID__
     forward_output();
     if (!enter_android_folder()) {
@@ -432,10 +573,20 @@ int main(int argc, char** argv) {
     }
 #endif
     move_old_game_folder();
+    WP_SWITCH_MARK("old game folder check complete");
     use_default_log();
+    WP_SWITCH_MARK("default log configured");
     if (const char* log_path = std::getenv("WP_LOG_FILE")) {
-        wp::log::write("boot", "log started");
+        WP_SWITCH_MARK("engine log: first write, path=%s", log_path);
+#ifdef __SWITCH__
+        // Says which version of the game a log is from.
+        wp::log::write("boot", "log started, version %s for the disc %s, game data in %s", wp::update::version(), WP_GAME_ID, g_switch_data.c_str());
+#else
+        wp::log::write("boot", "log started, version %s", wp::update::version());
+#endif
+        WP_SWITCH_MARK("engine log: first write completed; redirecting stderr");
         std::freopen(log_path, "a", stderr);
+        WP_SWITCH_MARK("engine log: stderr redirect attempted");
         log_machine();
     }
     // Redirected stderr is fully buffered; a crash would lose the end of its report.
@@ -460,10 +611,17 @@ int main(int argc, char** argv) {
     std::signal(SIGILL, report_crash);
     std::signal(SIGFPE, report_crash);
     std::signal(SIGABRT, report_crash);
-    wp::start_with_stack(size_t{512} << 20, [argc, argv] {
+#ifdef __SWITCH__
+    constexpr size_t kGameStack = size_t{64} << 20;
+#else
+    constexpr size_t kGameStack = size_t{512} << 20;
+#endif
+    WP_SWITCH_MARK("starting game thread with stack=%llu", static_cast<unsigned long long>(kGameStack));
+    wp::start_with_stack(kGameStack, [argc, argv] {
         wp::host_stacks::watch_current_thread("game");
         std::exit(run(argc, argv));
     });
+    WP_SWITCH_MARK("game thread started; entering video service");
     wp::video::serve_main_thread();
     return 0;
 #endif

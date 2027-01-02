@@ -2,9 +2,9 @@ TEXTS = {
     "window": "PokePark 2: Wonders Beyond - Setup",
     "title": "PokePark 2: Wonders Beyond",
     "intro": "This setup builds the PC version of the game on this computer from your own disc image, the ROM file of the game. "
-             "Only the European version of the game (S2LP01) works. "
+             "The European (S2LP01) and American (S2LE01) versions of the game work. "
              "It needs an internet connection, about {size} GB of free space and about 5 minutes.",
-    "disc": "Disc image, the ROM file of the game (European version S2LP01 only, .iso, .rvz or .wbfs)",
+    "disc": "Disc image, the ROM file of the game (European S2LP01 or American S2LE01, .iso, .rvz or .wbfs)",
     "folder": "Install folder",
     "browse": "Browse...",
     "shortcut": "Create a desktop shortcut",
@@ -31,7 +31,7 @@ TEXTS = {
     "already": "The game is already installed in this folder. It will be updated without the disc image, and your saves and settings are kept.",
     "done_update": "The game is updated. Your saves and settings were kept. This setup is no longer needed.",
     "disc_damaged": "This disc image is damaged. Make a new copy of your disc.",
-    "disc_other": "This is not the European version of PokePark 2: Wonders Beyond (disc {found}, expected {wanted}).",
+    "disc_other": "This is not the European or American version of PokePark 2: Wonders Beyond (disc {found}, expected S2LP01 or S2LE01).",
     "checksum": "{name} did not download correctly. Check the connection and try again.",
     "download_failed": "{name} could not be downloaded: {reason}",
     "step_sources": "Copying the sources",
@@ -45,6 +45,20 @@ TEXTS = {
     "step_configure": "Preparing the build",
     "step_build": "Building the game",
     "step_finish": "Finishing",
+    "step_switch_tools": "Getting the Switch tools",
+    "step_card": "Making the SD card folder",
+    "tab_pc": "PC",
+    "tab_switch": "Nintendo Switch",
+    "switch_intro": "This makes the version for a Nintendo Switch or Switch 2 that can run homebrew, on this computer and from your own disc image. "
+                    "The result is a folder to copy onto the SD card. It needs an internet connection, about {size} GB of free space and about 15 minutes. "
+                    "Port by InoriAizawa.",
+    "switch_1": "Switch",
+    "switch_2": "Switch 2",
+    "switch_make": "Create",
+    "switch_open": "Open the folder",
+    "switch_extracted": "The disc was already read in this folder, so the disc image is not needed again.",
+    "switch_done": "The folder is ready. Copy the \"switch\" folder in it to the root of the SD card, then start the Homebrew Menu with full memory "
+                   "(hold R while starting a game). Please do not share these files: they hold parts of your copy of the game.",
     "rebuild_window": "PokePark 2: Wonders Beyond - Update",
     "rebuild_intro": "A new version was installed. The game is being built again from it, once, with the disc files already on "
                      "this computer. It takes a few minutes. Your saves and settings are kept.",

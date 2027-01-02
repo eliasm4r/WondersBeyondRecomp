@@ -57,9 +57,15 @@ constexpr Language kLanguages[] = {{"auto", nullptr}, {"en", "English"},  {"de",
                                    {"es", "Español"}, {"it", "Italiano"}, {"nl", "Nederlands"}};
 
 constexpr Language kInterfaceLanguages[] = {{"fr", "Français"}, {"en", "English"}, {"es", "Español"}, {"gl", "Galego"},
-                                            {"de", "Deutsch"},  {"it", "Italiano"}, {"nl", "Nederlands"}};
+                                            {"de", "Deutsch"},  {"it", "Italiano"}, {"nl", "Nederlands"}, {"pt", "Português"}};
 
+#ifdef __SWITCH2__
+constexpr int kMaxScale = 3;
+#elif defined(__SWITCH__)
+constexpr int kMaxScale = 2;
+#else
 constexpr int kMaxScale = 6;
+#endif
 constexpr int kMaxPhoneScale = 3;
 
 constexpr const char* kBackupCounts[] = {"0", "1", "3", "5", "10", "20"};
@@ -90,6 +96,11 @@ constexpr const char* kAchievementCount = "achievements.count";
 constexpr const char* kAchievementPrefix = "ach.";
 constexpr const char* kDevice = "controls.device";
 constexpr const char* kPlayTime = "stats.play_time";
+#ifdef __SWITCH__
+constexpr bool kConsole = true;
+#else
+constexpr bool kConsole = false;
+#endif
 #ifdef __ANDROID__
 constexpr bool kPhone = true;
 constexpr const char* kDeviceNames[] = {"touch", "gamepad"};
@@ -99,7 +110,7 @@ constexpr const char* kDeviceNames[] = {"keyboard", "gamepad"};
 #endif
 
 bool between_images() {
-    return pacing::kInBetweenImages && (!kPhone || std::strcmp(gx::render::api_name(), "Vulkan") == 0);
+    return pacing::kInBetweenImages && ((!kPhone && !kConsole) || std::strcmp(gx::render::api_name(), "Vulkan") == 0);
 }
 
 constexpr const char* kResetKeys = "keys.reset";
@@ -126,6 +137,15 @@ std::string g_code_typed;
 size_t g_code_letter = 0;
 bool g_code_picking = false;
 bool g_keyboard_wanted = false;
+
+bool help_about_computer(const std::string& key) {
+    for (const char* entry : {"video.scale", "camera.free", "overlay.show", "overlay.corner", "system.interface_language", "system.language", kPlayTime, kUpdate}) {
+        if (key == entry) {
+            return true;
+        }
+    }
+    return false;
+}
 
 std::vector<std::string> cloud_keys() {
     if (g_code_entry) {
@@ -219,7 +239,7 @@ bool cheats_open() {
 
 std::vector<std::string> cheat_keys() {
     std::vector<std::string> keys;
-    if (!kPhone) {
+    if (!kPhone && !kConsole) {
         keys.push_back(kFlyCamera);
     }
     if (cheats_open()) {
@@ -592,7 +612,10 @@ size_t tab_of(const char* label_key) {
 std::vector<std::string> tab_keys(size_t tab, Device device) {
     switch (tab) {
     case 0: {
-        std::vector<std::string> keys = {"video.scale",      "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy",
+        if (kConsole) {
+            return {"video.scale", color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors};
+        }
+        std::vector<std::string> keys = {"video.scale",      "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
                                          color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors};
         if (kPhone) {
             for (const char* unused : {"video.fullscreen", "video.vsync"}) {
@@ -603,17 +626,31 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
     }
     case 1: {
         std::vector<std::string> keys = {"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "game.all_swim", "system.discord", kPlayTime};
-        if (kPhone) {
+        if (kPhone || kConsole) {
             keys.erase(std::find(keys.begin(), keys.end(), "system.discord"));
+        }
+        if (kConsole) {
+            keys.erase(std::find(keys.begin(), keys.end(), "game.save_photos"));
         }
         return keys;
     }
     case 2:
+        if (kConsole) {
+            return {"audio.volume"};
+        }
         if (kPhone) {
             return {"audio.volume", "audio.mute"};
         }
         return {"audio.volume", "audio.mute", "audio.wiimote_speaker"};
     case 3: {
+        if (kConsole) {
+            std::vector<std::string> keys = {"camera.free", "camera.stick_speed", "camera.invert_y", "input.stick_deadzone"};
+            for (size_t i = 0; i < padmap::kActionCount; i++) {
+                keys.push_back(padmap::setting_key(i));
+            }
+            keys.push_back(kResetPad);
+            return keys;
+        }
         if (device == Device::Keyboard && kPhone) {
             return {kDevice, "input.touch", "input.touch_size", "input.touch_opacity", "input.phone_shake", "camera.free", "camera.touch_speed", "camera.invert_y"};
         }
@@ -635,6 +672,9 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
     case 4:
         return {"system.interface_language", "system.language"};
     case 5: {
+        if (kConsole) {
+            return {"overlay.show", "overlay.level", "overlay.corner", kUpdate};
+        }
         std::vector<std::string> keys = {"overlay.show", "overlay.level", "overlay.corner", "video.show_fps", "video.custom_textures"};
         if (hd_textures::available()) {
             keys.push_back(kHdTextures);
@@ -723,6 +763,14 @@ bool live(const std::string& key) {
 std::vector<std::string> choices(const std::string& key) {
     if (key == "video.scale") {
         std::vector<std::string> scales;
+#ifdef __SWITCH2__
+        // Automatic changes with docking here, so it is a choice of its own.
+        scales.push_back("0");
+        for (int scale = 1; scale <= kMaxScale; scale++) {
+            scales.push_back(std::to_string(scale));
+        }
+        return scales;
+#endif
         for (int scale = 1; scale <= (kPhone ? kMaxPhoneScale : kMaxScale); scale++) {
             scales.push_back(scale == gx::render::auto_scale() ? "0" : std::to_string(scale));
         }
@@ -1022,7 +1070,7 @@ std::vector<Row> Menu::rows() const {
             bool motion = name == "shake" || starts_with(name, "swing_") || starts_with(name, "tilt_");
             help_key = motion ? "pad.motion_help" : name == "pointer" ? "help.pad.pointer" : "help.keys." + name;
         }
-        row.help = ui::label(help_key.c_str());
+        row.help = kConsole && help_about_computer(key) ? "" : ui::label(help_key.c_str());
         if (key == kHdTextures) {
             std::string job = hd_help();
             if (!job.empty()) {
@@ -1254,15 +1302,16 @@ std::string Menu::handle(Action action) {
         open_ = false;
         return "";
     case Action::TabPrevious:
+    case Action::TabNext: {
+        size_t tab = tab_;
+        do {
+            tab = (tab + (action == Action::TabNext ? 1 : kTabCount - 1)) % kTabCount;
+        } while (!tab_shown(tab));
         if (!g_sync_page) {
-            select_tab((tab_ + kTabCount - 1) % kTabCount);
+            select_tab(tab);
         }
         return "";
-    case Action::TabNext:
-        if (!g_sync_page) {
-            select_tab((tab_ + 1) % kTabCount);
-        }
-        return "";
+    }
     case Action::Accept:
         if (type == Kind::Key || type == Kind::Pad) {
             capturing_ = true;
@@ -1455,7 +1504,7 @@ Layout layout(int client_height, size_t total_rows, size_t scroll, size_t visibl
     result.tabs_width = unit * 11;
     int tab_gap = unit / 8;
     int rows_height = rows_height_of(unit) + unit;
-    result.tab_height = std::min(unit * 2, (rows_height - static_cast<int>(kTabCount - 1) * tab_gap) / static_cast<int>(kTabCount));
+    result.tab_height = std::min(unit * 2, (rows_height - (tabs_shown_before(kTabCount) - 1) * tab_gap) / tabs_shown_before(kTabCount));
     result.help_height = unit * 3;
     result.hints_height = unit * 2;
     result.total = total_rows;
@@ -1483,7 +1532,7 @@ Rect place(int client_width, int client_height, int width, int height) {
 Rect tab_rect(const Layout& layout, size_t tab) {
     Rect result;
     result.x = layout.padding;
-    result.y = layout.padding + layout.title_height + static_cast<int>(tab) * (layout.tab_height + layout.unit / 8);
+    result.y = layout.padding + layout.title_height + tabs_shown_before(tab) * (layout.tab_height + layout.unit / 8);
     result.width = layout.tabs_width;
     result.height = layout.tab_height;
     return result;
@@ -1591,7 +1640,7 @@ Hover hit_test(const Layout& layout, const Rect& placed, int x, int y) {
         return result;
     }
     for (size_t tab = 0; tab < kTabCount && !g_sync_page; tab++) {
-        if (inside(tab_rect(layout, tab), 0)) {
+        if (tab_shown(tab) && inside(tab_rect(layout, tab), 0)) {
             result.part = Part::Tab;
             result.tab = static_cast<int>(tab);
             return result;

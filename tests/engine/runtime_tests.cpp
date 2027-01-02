@@ -1470,7 +1470,7 @@ void test_control_names() {
     wp::ui::set_language(wp::ui::Language::French);
     CHECK(wp::control_names::pad_button(wp::padmap::kSouth, Family::PlayStation4) == "Croix");
     CHECK(wp::control_names::pad_button(wp::padmap::kDpadUp, Family::PlayStation4).find("Croix dir") == 0);
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         wp::ui::set_language(language);
         for (Family family : {Family::Xbox, Family::Xbox360, Family::PlayStation3, Family::PlayStation4, Family::PlayStation5, Family::Switch}) {
             for (int physical = 0; physical < wp::padmap::kPhysicalCount; physical++) {
@@ -1496,7 +1496,7 @@ void test_control_names() {
     CHECK(wp::control_names::key(0x01, azerty) == "Clic gauche");
     CHECK(wp::control_names::key(0x08, azerty) == "Retour arrière");
     CHECK(wp::control_names::key(0x20, azerty) == "Espace");
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         wp::ui::set_language(language);
         for (int code = 0; code < 0x200; code++) {
             if (!wp::keymap::key_name(code).empty()) {
@@ -1634,7 +1634,7 @@ std::vector<uint8_t> lz11_runs(const std::vector<uint8_t>& data) {
 }
 
 void test_hd_progress_text() {
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         wp::ui::set_language(language);
         for (wp::hd_textures::State state : {wp::hd_textures::State::Reading, wp::hd_textures::State::Downloading, wp::hd_textures::State::Enlarging,
                                              wp::hd_textures::State::Retrying, wp::hd_textures::State::Checking, wp::hd_textures::State::Done,
@@ -2570,7 +2570,7 @@ void test_pad_motion() {
     list = wp::padmap::toggled(list, "Xbox 360 Controller#2");
     CHECK(list == "Pad B#1");
     CHECK(wp::padmap::toggled(list, "Pad B#1").empty());
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         for (const char* key : {"input.player1_keyboard_only", "pad.use", "pad.view_title", "pad.view_none", "pad.cross", "pad.circle", "pad.square", "pad.triangle", "pad.right_stick_up", "pad.right_stick_down", "pad.right_stick_left", "pad.right_stick_right",
                                 "pad.motion_help"}) {
             CHECK(std::string(key) != wp::ui::label(key, language));
@@ -2800,7 +2800,7 @@ void test_phone_options() {
 
 void test_options_menu() {
     wp::settings::load("");
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         wp::ui::set_language(language);
         for (size_t tab = 0; tab < wp::options::kTabCount; tab++) {
             CHECK(std::string(wp::options::tab_label(tab)).rfind("tab.", 0) != 0);
@@ -2821,7 +2821,7 @@ void test_options_menu() {
             }
         }
     }
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         wp::ui::set_language(language);
         wp::options::Menu controls;
         controls.set_open(true);
@@ -2846,7 +2846,7 @@ void test_options_menu() {
     CHECK(std::strcmp(wp::ui::label("tab.advanced", wp::ui::Language::English), "Advanced") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.controls", wp::ui::Language::Galician), "Controls") != 0);
     CHECK(std::strcmp(wp::ui::label("help.video.scale", wp::ui::Language::Spanish), wp::ui::label("help.video.scale", wp::ui::Language::English)) != 0);
-    CHECK((wp::options::tab_keys(0) == std::vector<std::string>{"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy",
+    CHECK((wp::options::tab_keys(0) == std::vector<std::string>{"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
                                                                  "video.brightness", "video.contrast", "video.saturation", "video.gamma", "video.colors_reset"}));
     CHECK(std::strcmp(wp::ui::label("video.colors_reset", wp::ui::Language::French), "Couleurs d'origine") == 0);
     CHECK(std::strcmp(wp::ui::label("video.brightness", wp::ui::Language::French), "Luminosité") == 0);
@@ -2896,7 +2896,7 @@ void test_options_menu() {
     CHECK(wp::options::shown_value("keys.up", "Up,W") == "Up, W");
     CHECK(wp::options::shown_value("pad.a", "auto") == "A, RB");
     CHECK(wp::options::shown_value("pad.a", "south") == "A");
-    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (wp::ui::Language language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         wp::ui::set_language(language);
         for (size_t i = 0; i < wp::padmap::kActionCount; i++) {
             std::string shown = wp::options::shown_value(wp::padmap::setting_key(i), "auto");
@@ -3037,21 +3037,26 @@ void test_options_menu() {
 
     menu.select_tab(0);
     std::vector<wp::options::Row> screen = menu.rows();
-    CHECK(screen.size() == 13 && screen[2].key == "video.aspect" && screen[2].kind == wp::options::Kind::Choice && screen[2].live);
-    CHECK(screen[2].value == "16:9 (original)" && screen[8].key == "video.brightness" && screen[12].key == "video.colors_reset");
-    for (size_t i = 8; i < 12; i++) {
+    CHECK(screen.size() == 14 && screen[2].key == "video.aspect" && screen[2].kind == wp::options::Kind::Choice && screen[2].live);
+    CHECK(screen[2].value == "16:9 (original)" && screen[9].key == "video.brightness" && screen[13].key == "video.colors_reset");
+    CHECK(screen[8].key == "video.copy_filter" && screen[8].kind == wp::options::Kind::Toggle && screen[8].live);
+    for (size_t i = 9; i < 13; i++) {
         CHECK(screen[i].kind == wp::options::Kind::Slider && screen[i].value == "100%" && screen[i].live && screen[i].fraction == 0.5);
     }
-    CHECK(screen[12].kind == wp::options::Kind::Button && screen[12].live);
+    CHECK(screen[13].kind == wp::options::Kind::Button && screen[13].live);
     menu.select(2);
     CHECK(menu.handle(wp::options::Action::Next) == "video.aspect");
     CHECK(wp::settings::text("video.aspect", nullptr) == "16:10");
     wp::settings::store("video.aspect", "16:9");
     menu.select(8);
+    bool filtered = wp::settings::flag("video.copy_filter", nullptr);
+    CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) != filtered);
+    CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) == filtered);
+    menu.select(9);
     CHECK(menu.handle(wp::options::Action::Next) == "video.brightness");
     CHECK(wp::settings::number("video.brightness", nullptr) == 105);
     wp::settings::store("video.saturation", "0");
-    menu.select(12);
+    menu.select(13);
     CHECK(menu.handle(wp::options::Action::Accept) == "video.colors_reset");
     CHECK(wp::settings::number("video.brightness", nullptr) == 100 && wp::settings::number("video.saturation", nullptr) == 100);
 
@@ -3435,7 +3440,7 @@ void test_frame_pacing() {
         CHECK((wp::options::choices("video.fps") == std::vector<std::string>{"30", "45", "60"}));
     }
 #endif
-    for (auto language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+    for (auto language : {wp::ui::Language::English, wp::ui::Language::French, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
         std::string help = wp::ui::label("help.video.fps_without_between", language);
         CHECK(help.find("45") != std::string::npos && help.find("90") == std::string::npos);
     }
@@ -3444,7 +3449,7 @@ void test_frame_pacing() {
     const std::pair<wp::ui::Language, const char*> experimental[] = {
         {wp::ui::Language::English, "experimental"}, {wp::ui::Language::French, "expérimentaux"},
         {wp::ui::Language::Spanish, "experimentales"}, {wp::ui::Language::Galician, "experimentais"},
-        {wp::ui::Language::German, "experimentell"}, {wp::ui::Language::Italian, "sperimental"}, {wp::ui::Language::Dutch, "experimente"}};
+        {wp::ui::Language::German, "experimentell"}, {wp::ui::Language::Italian, "sperimental"}, {wp::ui::Language::Dutch, "experimente"}, {wp::ui::Language::Portuguese, "experimental"}};
     for (const auto& [language, word] : experimental) {
         std::string help = wp::ui::label("help.video.fps", language);
         CHECK(help.find(word) != std::string::npos && help.find("60") != std::string::npos && help.find("240") != std::string::npos);
@@ -3556,7 +3561,7 @@ void test_options_render() {
             menu.handle(wp::options::Action::Accept);
         }
         for (int height : {480, 720, 1080}) {
-            for (wp::ui::Language language : {wp::ui::Language::French, wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch}) {
+            for (wp::ui::Language language : {wp::ui::Language::French, wp::ui::Language::English, wp::ui::Language::Spanish, wp::ui::Language::Galician, wp::ui::Language::German, wp::ui::Language::Italian, wp::ui::Language::Dutch, wp::ui::Language::Portuguese}) {
                 wp::ui::set_language(language);
                 wp::options::Image image = wp::options::render(menu, height);
                 wp::options::Layout frame = wp::options::layout(height, menu.rows().size(), menu.scroll());
@@ -3714,6 +3719,22 @@ void test_wiimote_speaker_decoder() {
     CHECK(out[2] == 0);
     CHECK(wp::wiimote::speaker_rate(false, 2000) == 6000);
     CHECK(wp::wiimote::speaker_rate(true, 6000) == 4000);
+    int portal_state = 0;
+    int portal_shakes = 0;
+    bool swung_up = false;
+    bool swung_down = false;
+    for (int step = 0; step < 900; step++) {
+        double y = wp::wiimote::shake_wave(step / 60.0);
+        swung_up = swung_up || y > 0.1;
+        swung_down = swung_down || y < -1.1;
+        bool& wanted = portal_state == 0 || portal_state == 3 ? swung_up : swung_down;
+        if (wanted) {
+            wanted = false;
+            portal_state = (portal_state + 1) % 4;
+            portal_shakes += portal_state == 0;
+        }
+    }
+    CHECK(portal_shakes >= 105);
     CHECK(wp::wiimote::speaker_rate(false, 0) == 0);
 }
 
