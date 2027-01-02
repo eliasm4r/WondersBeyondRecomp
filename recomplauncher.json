@@ -65,7 +65,7 @@
     },
     {
       "id": "better_graphics", "label": "Better graphics",
-      "help": "Sunlight and shadows, grass, ground with relief, water, and a new sky in every world. High adds tall grass, flowers, puddles and reflections; it needs a strong graphics card, and automatic resolution goes one step down. Above 60 images a second, use frame generation with it. Windows only for now.",
+      "help": "Sunlight and shadows, grass, ground with relief, water, and a new sky in every world. High adds tall grass, flowers, puddles and reflections; it needs a strong graphics card, and automatic resolution goes one step down. Above 60 images a second, use frame generation with it. Needs Direct3D 11 or Vulkan.",
       "choices": [
         { "label": "Off", "set": { "video/effects": "0" } },
         { "label": "Normal", "set": { "video/effects": "1" } },

@@ -2819,6 +2819,10 @@ bool interpolating() {
     return g_recording;
 }
 
+bool has_effects() {
+    return true;
+}
+
 namespace {
 
 void select_batch() {

@@ -4525,6 +4525,11 @@ bool interpolating() {
     return g_recording;
 }
 
+bool has_effects() {
+    static const bool possible = effects_possible();
+    return possible;
+}
+
 VKAPI_ATTR VkBool32 VKAPI_CALL report_check(VkDebugUtilsMessageSeverityFlagBitsEXT, VkDebugUtilsMessageTypeFlagsEXT, const VkDebugUtilsMessengerCallbackDataEXT* data,
                                            void*) {
     static std::mutex lock;

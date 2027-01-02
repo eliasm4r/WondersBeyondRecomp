@@ -1,6 +1,7 @@
 const char* api_name();
 int auto_scale();
 bool interpolating();
+bool has_effects();
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource* source);
 bool transforms_vertices();
 bool begin_run(const VertexRun& run, uint8_t** vertices, uint16_t** indices);

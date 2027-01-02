@@ -18,9 +18,9 @@ namespace wp::auto_setup {
 namespace {
 
 #ifdef _WIN32
-constexpr bool kEffects = true;
+constexpr bool kFrameGeneration = true;
 #else
-constexpr bool kEffects = false;
+constexpr bool kFrameGeneration = false;
 #endif
 constexpr int kSettleSeconds = 2;
 constexpr int kMeasureSeconds = 2;
@@ -50,7 +50,7 @@ void apply(const Choice& choice) {
 }
 
 void apply_rate(int rate) {
-    if (kEffects) {
+    if (kFrameGeneration) {
         settings::store("video.frame_gen", rate <= 60 ? "0" : rate == pacing::highest_hz() ? "1" : std::to_string(rate));
     } else {
         settings::store("video.fps", std::to_string(rate));
@@ -68,7 +68,7 @@ void finish(const perf::Sample& sample) {
     hint::clear_tip();
     int effects = settings::number("video.effects", nullptr);
     std::string text = ui::label("video.auto.done");
-    if (kEffects) {
+    if (gx::render::has_effects()) {
         text += std::string(" ") + ui::label("section.graphics") + " " + (effects == 0 ? ui::text().menu_off : ui::label(effects == 1 ? "menu.effects.normal" : "menu.effects.high")) + ",";
     }
     int rate = g_rates.empty() ? 60 : g_rates[std::min(g_tried, g_rates.size() - 1)];
@@ -124,7 +124,7 @@ void start() {
     }
     settings::store("video.fps", "60");
     settings::store("video.frame_gen", "0");
-    g_choices = choices(kEffects, gx::render::auto_scale());
+    g_choices = choices(gx::render::has_effects(), gx::render::auto_scale());
     g_rates.clear();
     int screen = pacing::highest_hz();
     for (int rate : {screen, 165, 144, 120, 90}) {

@@ -114,7 +114,7 @@ constexpr bool kPhone = false;
 constexpr const char* kDeviceNames[] = {"keyboard", "gamepad"};
 #endif
 
-// Only the Direct3D 11 renderer draws the better graphics and generates frames so far.
+// Only the Direct3D 11 renderer generates frames so far.
 #ifdef _WIN32
 constexpr bool kDirect3d = true;
 #else
@@ -732,7 +732,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
                 keys.erase(std::find(keys.begin(), keys.end(), unused));
             }
         }
-        if (kDirect3d) {
+        if (gx::render::has_effects()) {
             if (settings::number("video.effects", nullptr) != 0) {
                 keys.insert(keys.begin(), {"video.hour", "video.weather"});
                 if (g_picking_effects || !g_search.empty()) {
@@ -741,6 +741,8 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
                 keys.insert(keys.begin(), kPickEffects);
             }
             keys.insert(keys.begin(), "video.effects");
+        }
+        if (kDirect3d) {
             keys.insert(std::find(keys.begin(), keys.end(), "video.fps") + 1, "video.frame_gen");
         }
         keys.insert(keys.begin(), kAutoSetup);
@@ -1574,7 +1576,7 @@ std::string Menu::handle(Action action) {
             return "";
         }
         // Every image above 60 would be drawn whole with these effects, which slows the game down: they are generated instead.
-        int limit = key == "video.effects" && settings::text("video.effects", nullptr) == "0" && settings::generated_rate() == 0 ? settings::game_rate() : 0;
+        int limit = kDirect3d && key == "video.effects" && settings::text("video.effects", nullptr) == "0" && settings::generated_rate() == 0 ? settings::game_rate() : 0;
         settings::store(key.c_str(), next);
         if (limit > 60) {
             settings::store("video.frame_gen", limit >= pacing::highest_hz() ? "1" : std::to_string(limit));

@@ -4059,6 +4059,10 @@ bool interpolating() {
     return false;
 }
 
+bool has_effects() {
+    return false;
+}
+
 namespace {
 
 void select_batch() {

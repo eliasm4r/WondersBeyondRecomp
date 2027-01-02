@@ -360,10 +360,9 @@ bool effects_compiled(int level) {
         return false;
     }
     if (g_effects_built[level] == 0) {
-        static const bool possible = effects_possible();
-        static const bool objects = possible && create_effects_objects();
+        static const bool objects = has_effects() && create_effects_objects();
         if (!objects) {
-            log::write("video", "the better graphics are off: the graphics card %s", possible ? "refused them" : "cannot draw them");
+            log::write("video", "the better graphics are off: the graphics card %s", has_effects() ? "refused them" : "cannot draw them");
             g_effects_failed = true;
             return false;
         }

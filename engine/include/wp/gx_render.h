@@ -65,6 +65,8 @@ constexpr uint16_t kNoSource = 0xFFFF;
 const char* api_name();
 int auto_scale();
 bool interpolating();
+/// Whether this renderer and this graphics card can draw the better graphics.
+bool has_effects();
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource* source = nullptr);
 
 constexpr uint32_t kRunHeaderRows = 7;

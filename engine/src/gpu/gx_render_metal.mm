@@ -1833,6 +1833,10 @@ bool interpolating() {
     return false;
 }
 
+bool has_effects() {
+    return false;
+}
+
 bool transforms_vertices() {
     static const settings::LiveFlag enabled("video.gpu_vertices", "WP_GPU_VERTICES");
     return enabled() && initialize();

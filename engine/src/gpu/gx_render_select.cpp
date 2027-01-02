@@ -61,6 +61,10 @@ bool interpolating() {
     return WP_BACKEND(interpolating());
 }
 
+bool has_effects() {
+    return WP_BACKEND(has_effects());
+}
+
 void draw(const ScreenVertex* vertices, uint32_t count, const DrawSource* source) {
     WP_BACKEND(draw(vertices, count, source));
 }

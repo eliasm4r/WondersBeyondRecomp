@@ -42,6 +42,10 @@ bool interpolating() {
     return false;
 }
 
+bool has_effects() {
+    return false;
+}
+
 bool transforms_vertices() {
     return false;
 }

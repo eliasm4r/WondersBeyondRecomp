@@ -798,7 +798,7 @@ void culling_frustum(Cpu& c, HleFunction original) {
         c.f[2] *= wide / tall;
     }
     static const settings::LiveFlag effects("video.effects", "WP_EFFECTS");
-    if (!effects() || c.f[4] < kShadedFar || c.f[1] <= 0.0 || c.f[1] >= kWidestShadowView) {
+    if (!effects() || !gx::render::has_effects() || c.f[4] < kShadedFar || c.f[1] <= 0.0 || c.f[1] >= kWidestShadowView) {
         original(c);
         return;
     }
