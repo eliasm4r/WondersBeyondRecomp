@@ -552,6 +552,9 @@ class Install:
 
     def mac_options(self):
         """Vulkan over Metal, which draws the better graphics."""
+        if int((platform.mac_ver()[0] or "0").split(".")[0]) < 12:
+            self.note("MoltenVK needs macOS 12: the game is built without the better graphics")
+            return ["-DWP_DESKTOP_VULKAN=OFF"]
         package = self.tools / "moltenvk" / "MoltenVK" / "MoltenVK"
         shaders = self.root / "build" / "vk-shaders"
         try:
