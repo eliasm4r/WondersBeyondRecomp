@@ -4683,6 +4683,9 @@ bool probe() {
         return false;
     }
     std::vector<const char*> enabled = {VK_KHR_SWAPCHAIN_EXTENSION_NAME};
+    if (has_extension(device_extensions, "VK_KHR_portability_subset")) {
+        enabled.push_back("VK_KHR_portability_subset"); // Vulkan over Metal
+    }
     static const bool no_load_none = std::getenv("WP_VK_NO_LOAD_NONE") != nullptr;
     if (!no_load_none && has_extension(device_extensions, "VK_KHR_load_store_op_none")) {
         enabled.push_back("VK_KHR_load_store_op_none");

@@ -29,6 +29,37 @@ jobs:
         working-directory: build/out
         run: ./metal_shaders_test
 
+  better-graphics:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Ninja, glslc and NumPy
+        run: |
+          brew install ninja shaderc
+          python3 -m pip install --break-system-packages numpy
+      - name: Get MoltenVK
+        run: |
+          curl -fsSL -o moltenvk.tar https://github.com/KhronosGroup/MoltenVK/releases/download/v1.4.2/MoltenVK-macos.tar
+          echo "f95765a6229cb7b915990a2890ce12ebe36a730b021545d3d52ae69ce4c4024e  moltenvk.tar" | shasum -a 256 -c
+          tar -xf moltenvk.tar
+      - name: Build the small scene
+        run: |
+          library="$(find "$PWD/MoltenVK" -name libMoltenVK.dylib | head -1)"
+          include="$(dirname "$(dirname "$(find "$PWD/MoltenVK" -name vulkan.h | head -1)")")"
+          cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release -DWP_REQUIRE_SDL3=ON -DWP_METAL=OFF -DWP_DESKTOP_VULKAN=ON -DWP_GLSLC="$(command -v glslc)" -DWP_VULKAN_INCLUDE="$include" -DWP_VULKAN_LIBRARY="$library" -DCMAKE_BUILD_RPATH="$(dirname "$library")"
+          cmake --build build/out --target effects_scene_test
+      - name: Draw it
+        run: |
+          mkdir -p scene
+          WP_HEADLESS=1 WP_VK_HIDDEN=1 WP_MUTE=1 WP_LOG_FILE="$PWD/scene/log.txt" "$(find build/out -name effects_scene_test -type f | head -1)" "$PWD/scene" || { cat scene/log.txt; exit 1; }
+          cat scene/log.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: scene-macos
+          path: scene
+          retention-days: 7
+
   setup:
     runs-on: macos-latest
     steps:
