@@ -1962,3 +1962,19 @@ Puppets must be removed as soon as the scene manager's changing flag (0x804bae98
   instead: on Linux `80019b20` called `80267a80` for ever, about 32 s into the park. `-ftrivial-auto-var-init=zero` gives
   those registers a value, and `-fno-strict-return` keeps functions that end without a value from running into the next.
 - `__builtin_shufflevector` is the only spelling both compilers know; `__builtin_shuffle` is GCC's alone.
+
+## Better graphics: Direct3D 11 and Vulkan
+
+- `gx_effects_shader.h` holds the HLSL of every pass, for both. `cmake/vulkan.cmake` cuts it out and compiles each entry
+  for Vulkan, normal and high; `VULKAN` is defined there, and covers the two differences: y points down and the depth is
+  not reversed. `gx_effects_world.inc` (camera, sun, what casts, what is water) is shared by both renderers too.
+- After a change to a shader, `tools/ready_shaders.py` must pack the archive again: the Switch 2 build refuses an old one.
+- Direct3D draws a batch again into the sun, ground and water pictures at once. Vulkan keeps those draws and makes them
+  in one pass per picture (`draw_extras`), since each change of picture costs a render pass. The rings they read from
+  must not turn around before that: `note_extra` draws them early when one is close to it.
+- `finish_world` must run before any copy to a texture, not only before the frame: the game copies the finished world
+  and draws the screen from that copy, so effects made later are lost.
+- `vkGetPipelineCacheData` waits for the pipelines being compiled. Called by the graphics thread, it froze the game up
+  to 3 s; the cache writer thread does it now.
+- `WP_VK_VALIDATE=1` turns on the Khronos layer (`VK_LAYER_PATH`), `WP_VK_HIDDEN=1` keeps Vulkan without a window. Add
+  `WP_VK_COPY_DEPTH=1`, or the layer reports the depth that plain copies bind without reading it.

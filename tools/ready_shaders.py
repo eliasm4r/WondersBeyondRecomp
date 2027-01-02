@@ -1,4 +1,4 @@
-"""The Vulkan shaders in compiled form, so that a Switch 2 build does not need a shader compiler.
+"""The Vulkan shaders in compiled form, so that a Switch 2 or Linux build does not need a shader compiler.
 
 After a change to the shaders, build once with WP_GLSLC and pack the result again:
     python3 tools/ready_shaders.py <build folder>/engine/vk_shaders
@@ -13,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCES = ROOT / "engine" / "src" / "gpu" / "vk_shaders"
 LIST = ROOT / "engine" / "cmake" / "vulkan.cmake"
+EFFECTS = ROOT / "engine" / "src" / "gpu" / "gx_effects_shader.h"
 ARCHIVE = SOURCES / "ready.tar.xz"
 STAMP = "made-from.sha256"
 
@@ -20,13 +21,13 @@ STAMP = "made-from.sha256"
 def made_from():
     """Stands for the shader sources and the way they are compiled; the same with Windows line endings."""
     value = hashlib.sha256()
-    for file in [LIST] + sorted(file for file in SOURCES.iterdir() if file != ARCHIVE):
+    for file in [LIST, EFFECTS] + sorted(file for file in SOURCES.iterdir() if file != ARCHIVE):
         value.update(file.name.encode() + b"\0" + hashlib.sha256(file.read_bytes().replace(b"\r\n", b"\n")).digest())
     return value.hexdigest()
 
 
 def pack(folder):
-    files = {file.name: file.read_bytes() for file in sorted(Path(folder).glob("*.inc")) if file.name != "vk_sized_shaders.inc"}
+    files = {file.name: file.read_bytes() for file in sorted(Path(folder).glob("vk_*.inc")) if file.name != "vk_sized_shaders.inc"}
     if not files:
         sys.exit(f"No compiled shaders in {folder}")
     files[STAMP] = made_from().encode()

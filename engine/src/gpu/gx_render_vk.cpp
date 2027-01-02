@@ -128,7 +128,7 @@ struct EffectsCode {
     ShaderCode level[2];
 };
 
-#include "vk_effects_shaders.inc"
+#include "effects_shaders.inc"
 
 const uint32_t kTevSunVertexCode[] =
 #include "vk_tev_sun_vert.inc"
