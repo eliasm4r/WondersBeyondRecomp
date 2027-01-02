@@ -129,6 +129,7 @@ bool press(int code) {
     if (!g_on) {
         return false;
     }
+    input::note_gamepad(false);
     if (code == kKeyEscape) {
         leave();
     } else if (code == kKeyEnter || input::bindings().has(keymap::Action::Screenshot, code)) {
@@ -169,6 +170,11 @@ void step(float seconds, uint32_t touched) {
         before[i] = now_held;
     }
     touched_before = touched;
+    for (int button = 0; button < padmap::kPhysicalCount; button++) {
+        if (gamepad::physical_held(button)) {
+            input::note_gamepad(true);
+        }
+    }
     static bool pad_shown = false;
     if (bool pad = input::gamepad_in_use(); g_on && pad != pad_shown) {
         pad_shown = pad;

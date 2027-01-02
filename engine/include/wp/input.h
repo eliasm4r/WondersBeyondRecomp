@@ -63,6 +63,8 @@ void upgrade_bindings();
 void set_blocked(bool blocked);
 void set_chat_blocked(bool blocked);
 bool gamepad_in_use();
+/// For a mode that reads the devices itself, while the game gets nothing from them.
+void note_gamepad(bool used);
 uint32_t held(uint32_t channel);
 
 }

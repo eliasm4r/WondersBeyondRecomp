@@ -418,11 +418,25 @@ void drive_virtual(std::array<Virtual, kSlots>& virtuals) {
         }
     }
     bool tap = elapsed % 3000 < 100;
+    // WP_VIRTUAL_GAMEPADS_KEYS=36000-36100:6,36500-36600:0 : from, to (ms) and the number of the SDL button.
+    static const char* keys = std::getenv("WP_VIRTUAL_GAMEPADS_KEYS");
+    bool held[SDL_GAMEPAD_BUTTON_COUNT] = {};
+    for (const char* at = keys; at && *at; at = std::strchr(at, ',') ? std::strchr(at, ',') + 1 : nullptr) {
+        long long from = 0;
+        long long to = 0;
+        int button = 0;
+        if (std::sscanf(at, "%lld-%lld:%d", &from, &to, &button) == 3 && button >= 0 && button < SDL_GAMEPAD_BUTTON_COUNT) {
+            held[button] = held[button] || (elapsed >= from && elapsed < to);
+        }
+    }
     const float accel[3] = {0.0f, kGravity, 0.0f};
     const float gyro[3] = {0.0f, 0.0f, 0.0f};
     for (Virtual& pad : virtuals) {
         if (pad.joystick) {
-            SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, tap);
+            SDL_SetJoystickVirtualButton(pad.joystick, SDL_GAMEPAD_BUTTON_SOUTH, keys ? held[SDL_GAMEPAD_BUTTON_SOUTH] : tap);
+            for (int button = 1; keys && button < SDL_GAMEPAD_BUTTON_COUNT; button++) {
+                SDL_SetJoystickVirtualButton(pad.joystick, button, held[button]);
+            }
             SDL_SendJoystickVirtualSensorData(pad.joystick, SDL_SENSOR_ACCEL, SDL_GetTicksNS(), accel, 3);
             SDL_SendJoystickVirtualSensorData(pad.joystick, SDL_SENSOR_GYRO, SDL_GetTicksNS(), gyro, 3);
         }

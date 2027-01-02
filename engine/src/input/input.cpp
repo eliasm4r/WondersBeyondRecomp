@@ -458,6 +458,10 @@ bool gamepad_in_use() {
     return g_gamepad_in_use;
 }
 
+void note_gamepad(bool used) {
+    g_gamepad_in_use = used;
+}
+
 namespace {
 
 bool blocked() {
