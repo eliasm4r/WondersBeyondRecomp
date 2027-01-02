@@ -1573,7 +1573,13 @@ std::string Menu::handle(Action action) {
         if (next == current) {
             return "";
         }
+        // Every image above 60 would be drawn whole with these effects, which slows the game down: they are generated instead.
+        int limit = key == "video.effects" && settings::text("video.effects", nullptr) == "0" && settings::generated_rate() == 0 ? settings::game_rate() : 0;
         settings::store(key.c_str(), next);
+        if (limit > 60) {
+            settings::store("video.frame_gen", limit >= pacing::highest_hz() ? "1" : std::to_string(limit));
+            settings::store("video.fps", "60");
+        }
         return key;
     }
     }

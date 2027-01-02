@@ -2812,7 +2812,14 @@ void test_options_menu() {
 #ifdef _WIN32
     CHECK(screen[1].key == "video.effects" && screen[1].kind == wp::options::Kind::Choice && screen[1].live && screen[1].value == "Off");
     menu.select(1);
+    std::string limit_before = wp::settings::text("video.fps", nullptr);
+    wp::settings::store("video.fps", "240");
     CHECK(menu.handle(wp::options::Action::Next) == "video.effects" && wp::settings::text("video.effects", nullptr) == "1");
+#ifdef _WIN32
+    CHECK(wp::settings::shown_rate() >= 60 && wp::settings::game_rate() == 60 && wp::settings::text("video.frame_gen", nullptr) != "0");
+#endif
+    wp::settings::store("video.frame_gen", "0");
+    wp::settings::store("video.fps", limit_before);
     size_t closed = menu.rows().size();
     menu.select(2);
     CHECK(menu.rows()[2].key == "video.effects_parts" && closed == screen.size() + 3);
