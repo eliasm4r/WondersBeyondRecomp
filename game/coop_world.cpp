@@ -459,6 +459,7 @@ void place_frame(Cpu& c, bool park) {
     static bool placed = false;
     static float share = 0.0f;
     static std::array<float, 3> origin{};
+    static std::array<float, 3> last{};
     uint32_t hero = controlled_accessor();
     bool starting = step_running() && step_just_shared();
     if (!park || !coop_on() || !(coop_talking() || starting) || coop_alone() || coop_players_here() < 2 || hero == 0) {
@@ -475,6 +476,12 @@ void place_frame(Cpu& c, bool park) {
     uint32_t position = guest.method(posture, kPositionSlot);
     uint32_t rotation = guest.method(posture, kRotationSlot);
     std::array<float, 3> now = {rdf32(position), rdf32(position + 4), rdf32(position + 8)};
+    // The scene moved this hero: it stays there until the first player's own scene has done the same.
+    bool moved = placed ? std::hypot(now[0] - last[0], now[2] - last[2]) > kPlaceJump : !starting;
+    if (moved && std::hypot(now[0] - seat.place[0], now[2] - seat.place[2]) > kPlaceJump) {
+        placed = false;
+        return;
+    }
     if (!placed) {
         placed = true;
         share = 0.0f;
@@ -497,6 +504,7 @@ void place_frame(Cpu& c, bool park) {
         wrf32(position + 4 * i, spot[i]);
     }
     wrf32(rotation + 4, seat.heading);
+    last = spot;
     show_player_at(spot);
 }
 

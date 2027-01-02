@@ -16,7 +16,10 @@ constexpr uint32_t kCollection = 0x1071;
 constexpr uint32_t kCollectionItems = 28;
 constexpr uint32_t kQuills = 0x10c0;
 constexpr uint32_t kQuillBytes = 8;
+constexpr uint32_t kPoint = 0x148c;
+constexpr uint32_t kField = 0x14a6;
 constexpr uint32_t kHeroes = 0x14a8;
+constexpr uint32_t kKind = 0x14aa;
 constexpr uint16_t kFriendPoints = 100;
 constexpr uint16_t kLastChapter = 10999;
 
@@ -134,6 +137,13 @@ size_t event_to_drop(const std::vector<presence::Event>& events) {
         }
     }
     return 0;
+}
+
+Arrival arrival_in(const uint8_t* save, uint32_t zone) {
+    if (save[kField] * 100u + save[kField + 1] != zone) {
+        return {};
+    }
+    return {be16(save + kPoint), save[kKind]};
 }
 
 uint16_t save_chapter(const uint8_t* save) {

@@ -88,3 +88,4 @@ address,name
 0x800bfd60,ChallengeStatus
 0x8009c5c0,HitStep
 0x80050fd0,StepStart
+0x8021c1f0,PokemonAppear

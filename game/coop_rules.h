@@ -42,6 +42,11 @@ private:
 };
 
 size_t event_to_drop(const std::vector<presence::Event>& events);
+struct Arrival {
+    uint16_t point = 0;
+    uint8_t kind = 0;
+};
+Arrival arrival_in(const uint8_t* save, uint32_t zone);
 uint16_t save_chapter(const uint8_t* save);
 bool plausible_save(const uint8_t* save);
 bool merge_progress(uint8_t* mine, const uint8_t* theirs);

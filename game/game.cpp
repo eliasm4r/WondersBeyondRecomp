@@ -426,6 +426,16 @@ void fly(Cpu& c, uint32_t camera, bool start, float mouse_x, float mouse_y, floa
     }
 }
 
+// A story script can call a Pokemon the zone did not load; the game would use the missing one and crash.
+void pokemon_appear(Cpu& c, HleFunction original) {
+    constexpr uint32_t kNoPokemon = 0xffffffffu;
+    if (c.r[4] == kNoPokemon) {
+        log::write("game", "a story script calls a Pokemon that is not in the zone");
+        return;
+    }
+    original(c);
+}
+
 void pad_pressed(Cpu& c, HleFunction original) {
     constexpr uint32_t kActionTalk = 1;
     bool talk = c.lr == kActionPressed && c.r[30] == kActionTalk;
@@ -1134,7 +1144,7 @@ HookFunction hook(const char* name) {
                    {"FindResourceByName", find_resource_by_name},
                    {"FindResourceByNameOther", find_resource_by_name},
                    {"FindResourceByNumber", find_resource_by_number},
-                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"FileMenuInput", file_menu_input}, {"FileListStep", file_list_step}, {"SceneManagerRunBegin", scene_manager_run_begin}, {"LoopPhaseRun", loop_phase_run},
+                   {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"FieldDataLoad", field_data_load}, {"EndScene", end_scene}, {"PickScene", pick_scene}, {"SequencerMultiNext", sequencer_multi_next}, {"StoryStage", story_stage}, {"PokemonAppear", pokemon_appear}, {"FileMenuInput", file_menu_input}, {"FileListStep", file_list_step}, {"SceneManagerRunBegin", scene_manager_run_begin}, {"LoopPhaseRun", loop_phase_run},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step}, {"CharacterStop", puppets_character_stop},
                    {"DanceJudge", dance_judge}, {"BashStep", bash_step}, {"FlightScore", flight_score}, {"CakeScore", cake_score}, {"KPADRead", kpad_read_counted}, {"PokemonChoiceInput", pokemon_choice_input}, {"Rand", rand_hook}, {"MessageTextByIndex", message_text_by_index}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},

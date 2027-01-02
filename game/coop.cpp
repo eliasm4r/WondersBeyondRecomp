@@ -194,7 +194,7 @@ bool coop_challenge_won(Cpu& c, bool challenging) {
     return false;
 }
 
-uint32_t coop_zone_to_join(Cpu& c) {
+uint32_t coop_zone_to_join(Cpu& c, Arrival& arrival) {
     for (const presence::Peer& peer : online::peers()) {
         g_met_host |= peer.hosting && peer.zone != 0 && peer.zone == disc::current_field();
     }
@@ -211,6 +211,7 @@ uint32_t coop_zone_to_join(Cpu& c) {
             if (entry.first == peer.id && peer.zone != 0 && (chapter > best || (chapter == best && peer.hosting && zone == 0 && !g_met_host))) {
                 best = chapter;
                 zone = peer.zone;
+                arrival = arrival_in(entry.second.data(), zone);
             }
         }
     }

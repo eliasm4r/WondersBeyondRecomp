@@ -846,6 +846,12 @@ void test_coop_rules() {
     CHECK(mine[0x28 + 8 * 5 + 1] == 100 && mine[0x10c0] == 0x80 && mine[0x1071 + 2 * 4 + 1] == 1);
     CHECK(mine[0x700] == 0 && wp::game::save_chapter(mine.data()) == 0x0c00);
     CHECK(wp::game::plausible_save(mine.data()));
+    behind[0x14a6] = 6;
+    behind[0x14a7] = 1;
+    behind[0x148d] = 4;
+    behind[0x14aa] = 5;
+    CHECK(wp::game::arrival_in(behind.data(), 601).point == 4 && wp::game::arrival_in(behind.data(), 601).kind == 5);
+    CHECK(wp::game::arrival_in(behind.data(), 101).point == 0 && wp::game::arrival_in(behind.data(), 101).kind == 0);
     std::vector<uint8_t> absurd(0x14c0, 0xff);
     CHECK(!wp::game::plausible_save(absurd.data()));
     std::vector<uint8_t> same = mine;

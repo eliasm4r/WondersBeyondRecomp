@@ -21,6 +21,7 @@
 #include <cstring>
 #include <functional>
 #include <iterator>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -338,6 +339,7 @@ void release_exit() {
     clear_waiting();
 }
 bool g_restoring_field = false;
+std::optional<Arrival> g_joined_arrival;
 constexpr const char* kHeroSettings[] = {"pikachu", "oshawott", "snivy", "tepig"};
 uint64_t g_map_step = 0;
 uint64_t g_choice_step = 0;
@@ -1005,7 +1007,12 @@ void field_data_load(Cpu& c, HleFunction original) {
         c.r[4] = g_field_before_choice >> 8;
         c.r[5] = g_field_before_choice & 0xff;
         wr16(save_data(c) + kSaveField, static_cast<uint16_t>(g_field_before_choice));
+        if (g_joined_arrival) {
+            wr16(save_data(c) + kSavePoint, g_joined_arrival->point);
+            wr8(save_data(c) + kSaveArrivalKind, g_joined_arrival->kind);
+        }
     }
+    g_joined_arrival.reset();
     g_exit_loaded = g_exit_taken;
     if (g_park_from_lobby) {
         g_park_from_lobby = false;
@@ -1545,7 +1552,9 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
     static auto next_join = std::chrono::steady_clock::now();
     if (park && !g_exit_held && !g_in_story && !g_called_to_stay && !coop_talking() && !step_waiting() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
         next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        if (uint32_t zone = coop_zone_to_join(c)) {
+        Arrival arrival;
+        if (uint32_t zone = coop_zone_to_join(c, arrival)) {
+            g_joined_arrival = arrival;
             log::write("online", "going to zone %04u where the other players are", zone);
             g_field_before_choice = (zone / 100) << 8 | (zone % 100);
             g_restoring_field = true;
