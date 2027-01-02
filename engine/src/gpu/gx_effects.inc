@@ -6,10 +6,10 @@ struct EffectsImage {
     uint32_t height = 0;
 };
 
-enum EffectsPass { kDepthPass, kLightPass, kOpenPass, kExposurePass, kStonePass, kHeightPass, kReliefPass, kBouncePass, kBounceSoftenPass, kGrassPass, kMotePass, kMoteShownPass, kShadePass, kSoftenPass, kAirPass, kAirSoftenPass, kCloudPass, kScenePass, kDownPass, kUpPass, kFinalPass, kWaterPass, kEffectsPasses };
+enum EffectsPass { kDepthPass, kLightPass, kOpenPass, kExposurePass, kStonePass, kHeightPass, kReliefPass, kBouncePass, kBounceSoftenPass, kGrassPass, kMotePass, kMoteShownPass, kShadePass, kSoftenPass, kAirPass, kAirSoftenPass, kCloudPass, kScenePass, kDownPass, kUpPass, kFinalPass, kWaterPass, kSolidFallsPass, kBehindPass, kEffectsPasses };
 
 constexpr const char* kEffectsEntries[kEffectsPasses] = {"depth_main", "light_main", "open_main", "exposure_main", "stone_main", "height_main", "relief_main", "bounce_main", "air_soften_main", "grass_main", "mote_main", "mote_shown_main", "shade_main", "soften_main", "air_main", "air_soften_main", "cloud_main",
-                                                         "scene_main", "down_main",   "up_main",  "final_main",      "water_main"};
+                                                         "scene_main", "down_main",   "up_main",  "final_main",      "water_main", "solid_falls_main", "behind_main"};
 constexpr float kEffectsWorldFar = 2000.0f;
 constexpr float kEffectsAttractionFar = 500.0f;
 constexpr uint32_t kAttractionZone = 9000;
@@ -22,7 +22,7 @@ constexpr uint32_t kSunMapSize = 4096;
 constexpr float kSunReach[2] = {450.0f, 2600.0f};
 constexpr float kSunDepth = 3000.0f;
 constexpr int kGlowLevels = 6;
-constexpr UINT kEffectsSources = 24;
+constexpr UINT kEffectsSources = 26;
 constexpr uint32_t kReliefMapSize = 4096;
 constexpr uint32_t kHeightMapSize = 2048;
 constexpr float kReliefReach = 64.0f;
@@ -122,6 +122,11 @@ EffectsImage g_effects_scene;
 EffectsImage g_effects_down[kGlowLevels];
 EffectsImage g_effects_up[kGlowLevels];
 EffectsImage g_effects_water;
+EffectsImage g_effects_falls;
+EffectsImage g_effects_falls_depth;
+ID3D11GeometryShader* g_leaf_shader = nullptr;
+ID3D11Buffer* g_leaf_constants = nullptr;
+ID3D11BlendState* g_falls_blend = nullptr;
 ID3D11PixelShader* g_effects_shader[kEffectsPasses] = {};
 ID3D11Buffer* g_effects_constants = nullptr;
 ID3D11Texture2D* g_sun_map = nullptr;
@@ -154,11 +159,15 @@ bool g_effects_done = false;
 bool g_effects_failed = false;
 bool g_effects_water_clean = false;
 bool g_effects_water_seen = false;
+bool g_effects_falls_seen = false;
+bool g_extra_solid = false;
+bool g_behind_stale = false;
 bool g_effects_behind_kept = false;
 bool g_sun_ready = false;
 uint64_t g_fog_frame = 0;
 uint32_t g_effects_world_runs = 0;
 
+constexpr const char* kLeafEntry = "leaf_grow";
 constexpr const char* kEffectsVertexEntries[3] = {"grass_vertex", "mote_vertex", "stone_vertex"};
 int g_effects_shader_level = 0;
 
@@ -170,7 +179,7 @@ std::string effects_source(int level) {
 bool effects_compiled(int level) {
     static std::atomic<int> left[kHighGraphics + 1] = {};
     static bool started[kHighGraphics + 1] = {};
-    constexpr int kShaders = kEffectsPasses + 3;
+    constexpr int kShaders = kEffectsPasses + 4;
     if (level == 0) {
         return true;
     }
@@ -183,7 +192,8 @@ bool effects_compiled(int level) {
             std::thread([source, next, level] {
                 for (int i = (*next)++; i < kShaders; i = (*next)++) {
                     ID3DBlob* code = nullptr;
-                    compile(source->c_str(), i < 3 ? kEffectsVertexEntries[i] : kEffectsEntries[i - 3], i < 3 ? "vs_5_0" : "ps_5_0", &code);
+                    bool leaf = i == kShaders - 1;
+                    compile(source->c_str(), leaf ? kLeafEntry : i < 3 ? kEffectsVertexEntries[i] : kEffectsEntries[i - 3], leaf ? "gs_5_0" : i < 3 ? "vs_5_0" : "ps_5_0", &code);
                     release(code);
                     left[level]--;
                 }
@@ -212,7 +222,7 @@ void release_effects_image(EffectsImage& image) {
 
 void release_effects() {
     for (EffectsImage* image : {&g_effects_color, &g_effects_behind, &g_effects_behind_depth, &g_effects_shade[0], &g_effects_shade[1], &g_effects_air[0], &g_effects_air[1],
-                                &g_effects_cloud, &g_effects_scene, &g_effects_water, &g_effects_bounce[0], &g_effects_bounce[1], &g_effects_plants, &g_effects_far_depth, &g_effects_far_light, &g_effects_open, &g_ground, &g_relief, &g_heights, &g_effects_flat_depth, &g_effects_relief, &g_effects_exposure}) {
+                                &g_effects_cloud, &g_effects_scene, &g_effects_water, &g_effects_falls, &g_effects_falls_depth, &g_effects_bounce[0], &g_effects_bounce[1], &g_effects_plants, &g_effects_far_depth, &g_effects_far_light, &g_effects_open, &g_ground, &g_relief, &g_heights, &g_effects_flat_depth, &g_effects_relief, &g_effects_exposure}) {
         release_effects_image(*image);
     }
     for (int i = 0; i < kGlowLevels; i++) {
@@ -241,6 +251,9 @@ void release_effects() {
     release(g_grass_shader);
     release(g_mote_shader);
     release(g_stone_shader);
+    release(g_leaf_shader);
+    release(g_leaf_constants);
+    release(g_falls_blend);
     release(g_decal_depth);
     release(g_decal_rasterizer);
     release(g_ground_target);
@@ -302,6 +315,12 @@ bool load_effects_shaders() {
             return false;
         }
     }
+    ID3DBlob* leaf = nullptr;
+    release(g_leaf_shader);
+    if (!compile(source.c_str(), kLeafEntry, "gs_5_0", &leaf) || FAILED(g_device.device->CreateGeometryShader(leaf->GetBufferPointer(), leaf->GetBufferSize(), nullptr, &g_leaf_shader))) {
+        log::write("video", "the better graphics: %s does not compile", kLeafEntry);
+    }
+    release(leaf);
     ID3D11PixelShader* fresh[kEffectsPasses] = {};
     for (int pass = 0; pass < kEffectsPasses; pass++) {
         ID3DBlob* code = nullptr;
@@ -374,6 +393,10 @@ bool create_sun() {
     blend.RenderTarget[0].DestBlend = blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_SRC_ALPHA;
     blend.RenderTarget[0].BlendOp = blend.RenderTarget[0].BlendOpAlpha = D3D11_BLEND_OP_ADD;
     ok = ok && SUCCEEDED(device->CreateBlendState(&blend, &g_mote_blend));
+    blend.RenderTarget[0].SrcBlend = D3D11_BLEND_SRC_ALPHA;
+    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_ALL;
+    ok = ok && SUCCEEDED(device->CreateBlendState(&blend, &g_falls_blend));
+    blend.RenderTarget[0].RenderTargetWriteMask = D3D11_COLOR_WRITE_ENABLE_RED | D3D11_COLOR_WRITE_ENABLE_GREEN | D3D11_COLOR_WRITE_ENABLE_BLUE;
     blend.RenderTarget[0].SrcBlend = blend.RenderTarget[0].SrcBlendAlpha = D3D11_BLEND_BLEND_FACTOR;
     blend.RenderTarget[0].DestBlend = blend.RenderTarget[0].DestBlendAlpha = D3D11_BLEND_INV_BLEND_FACTOR;
     ok = ok && SUCCEEDED(device->CreateBlendState(&blend, &g_adapt_blend));
@@ -439,7 +462,7 @@ bool prepare_effects() {
         constants.Usage = D3D11_USAGE_DEFAULT;
         constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
         g_effects_failed = (!g_effects_shader[0] && !load_effects_shaders()) ||
-                           FAILED(g_device.device->CreateBuffer(&constants, nullptr, &g_effects_constants)) || !create_sun();
+                           FAILED(g_device.device->CreateBuffer(&constants, nullptr, &g_effects_constants)) || FAILED(g_device.device->CreateBuffer(&constants, nullptr, &g_leaf_constants)) || !create_sun();
         if (g_effects_failed) {
             log::write("video", "the better graphics are off: the graphics card refused them");
         }
@@ -448,7 +471,7 @@ bool prepare_effects() {
     uint32_t height = static_cast<uint32_t>(scaled(canvas_height()));
     bool ok = !g_effects_failed && effects_image(g_effects_color, width, height, DXGI_FORMAT_R8G8B8A8_UNORM) &&
               effects_image(g_effects_behind, width, height, DXGI_FORMAT_R8G8B8A8_UNORM) && effects_image(g_effects_behind_depth, width, height, DXGI_FORMAT_R32_FLOAT) &&
-              effects_image(g_effects_water, width, height, DXGI_FORMAT_R32_FLOAT) && effects_image(g_effects_scene, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
+              effects_image(g_effects_water, width, height, DXGI_FORMAT_R32_FLOAT) && effects_image(g_effects_falls, width, height, DXGI_FORMAT_R8G8B8A8_UNORM, true) && effects_image(g_effects_falls_depth, width, height, DXGI_FORMAT_R32_FLOAT) && effects_image(g_effects_scene, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
               effects_image(g_effects_exposure, 1, 1, DXGI_FORMAT_R16_FLOAT) && effects_image(g_effects_plants, width, height, DXGI_FORMAT_R8_UNORM) && effects_image(g_effects_far_depth, width / 2, height / 2, DXGI_FORMAT_R32_FLOAT, true) && effects_image(g_effects_open, width / 2, height / 2, DXGI_FORMAT_R8_UNORM) &&
               effects_image(g_ground, kGroundMapSize, kGroundMapSize, DXGI_FORMAT_R8G8B8A8_UNORM) && effects_image(g_effects_flat_depth, width, height, DXGI_FORMAT_R32_FLOAT) && effects_image(g_effects_relief, width, height, DXGI_FORMAT_R8G8B8A8_UNORM) &&
               effects_image(g_relief, kReliefMapSize, kReliefMapSize, DXGI_FORMAT_R8G8B8A8_UNORM, true) && effects_image(g_heights, kHeightMapSize, kHeightMapSize, DXGI_FORMAT_R16_FLOAT, true) &&
@@ -548,6 +571,7 @@ void effects_replay_start(float t) {
     g_effects_done = false;
     g_effects_water_clean = false;
     g_effects_water_seen = false;
+    g_effects_falls_seen = false;
     g_effects_behind_kept = false;
     if (!g_sun_ready) {
         return;
@@ -556,6 +580,7 @@ void effects_replay_start(float t) {
     g_refresh_ground = g_refresh_relief = g_refresh_far = false;
     clear_sun();
     g_between_camera = effects_camera_at(t);
+    g_device.context->UpdateSubresource(g_leaf_constants, 0, nullptr, &g_between_camera, 0, 0);
     Matrix world_from_eye;
     Matrix sun_from_world;
     std::memcpy(world_from_eye.data(), g_between_camera.world_from_eye, sizeof(Matrix));
@@ -570,11 +595,34 @@ void effects_frame_start() {
     g_effects_world_runs = 0;
     g_effects_water_clean = false;
     g_effects_water_seen = false;
+    g_effects_falls_seen = false;
     g_effects_behind_kept = false;
 }
 
+void effects_draw(EffectsPass pass, ID3D11RenderTargetView* const* targets, UINT count, ID3D11DepthStencilView* depth, uint32_t width, uint32_t height, ID3D11ShaderResourceView* color,
+                  ID3D11ShaderResourceView* more);
+
 void keep_behind_water(const BatchState& batch) {
-    if (!batch.water || g_extra_pass != kNoExtra || g_effects_behind_kept || g_effects_done || !effects_wanted() || !prepare_effects()) {
+    if (g_extra_pass != kNoExtra || g_effects_done) {
+        return;
+    }
+    g_behind_stale = g_behind_stale || batch.casts;
+    if (!batch.water || (g_effects_behind_kept && !g_behind_stale) || !effects_wanted() || !prepare_effects() || !create_present_pipeline()) {
+        return;
+    }
+    g_behind_stale = false;
+    if (g_effects_behind_kept) {
+        // Another pond, whose bed was drawn since: the beds under the water already there stay as they were kept.
+        ID3D11DeviceContext* context = g_device.context;
+        context->CopyResource(g_effects_color.texture, g_device.target);
+        context->RSSetState(g_device.present_rasterizer);
+        context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+        context->OMSetDepthStencilState(nullptr, 0);
+        context->IASetInputLayout(nullptr);
+        context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        context->VSSetShader(g_device.present_vertex, nullptr, 0);
+        ID3D11RenderTargetView* targets[2] = {g_effects_behind.target, g_effects_behind_depth.target};
+        effects_draw(kBehindPass, targets, 2, nullptr, g_effects_behind.width, g_effects_behind.height, g_effects_color.view, nullptr);
         return;
     }
     g_device.context->CopyResource(g_effects_behind.texture, g_device.target);
@@ -582,7 +630,27 @@ void keep_behind_water(const BatchState& batch) {
     g_effects_behind_kept = true;
 }
 
+bool falls_taken(const BatchState& batch) {
+    return batch.falls && g_sun_ready && !g_effects_done && effects_wanted() && prepare_effects();
+}
+
 bool extra_wanted(const BatchState& batch, int pass) {
+    if (pass == kExtraFalls || pass == kExtraFallsDepth) {
+        if (!falls_taken(batch)) {
+            return false;
+        }
+        g_extra_solid = (batch.blend & 1) == 0;
+        if (!g_effects_falls_seen) {
+            const float none[4] = {};
+            g_device.context->ClearRenderTargetView(g_effects_falls.target, none);
+            g_device.context->ClearRenderTargetView(g_effects_falls_depth.target, none);
+            g_effects_falls_seen = true;
+        }
+        return true;
+    }
+    if (pass == kExtraLeaves) {
+        return batch.leaves && g_sun_ready && !g_effects_done && effects_wanted() && prepare_effects() && g_leaf_shader;
+    }
     g_extra_decal = pass == kExtraRelief && batch.decal;
     if (g_effects_done || !(pass == kExtraWater ? batch.water : batch.casts || g_extra_decal) || !effects_wanted() || !prepare_effects()) {
         return false;
@@ -609,12 +677,26 @@ bool extra_wanted(const BatchState& batch, int pass) {
 
 void extra_state(bool moved) {
     ID3D11DeviceContext* context = g_device.context;
+    if (g_extra_pass == kExtraLeaves) {
+        context->GSSetShader(g_leaf_shader, nullptr, 0);
+        context->GSSetConstantBuffers(0, 1, &g_leaf_constants);
+        return;
+    }
+    if (g_extra_pass == kExtraFalls) {
+        context->OMSetRenderTargets(1, &g_effects_falls.target, g_device.depth_view);
+        context->OMSetBlendState(g_falls_blend, nullptr, 0xFFFFFFFF);
+        if (g_extra_solid) {
+            context->OMSetDepthStencilState(depth_for(1 | 3 << 1), 0);
+            context->PSSetShader(g_effects_shader[kSolidFallsPass], nullptr, 0);
+        }
+        return;
+    }
     if (!g_extra_decal) {
         context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     }
-    if (g_extra_pass == kExtraWater) {
+    if (g_extra_pass == kExtraWater || g_extra_pass == kExtraFallsDepth) {
         constexpr uint32_t kTestOnly = 1 | 3 << 1;
-        context->OMSetRenderTargets(1, &g_effects_water.target, g_device.depth_view);
+        context->OMSetRenderTargets(1, g_extra_pass == kExtraWater ? &g_effects_water.target : &g_effects_falls_depth.target, g_device.depth_view);
         context->OMSetDepthStencilState(depth_for(kTestOnly), 0);
         context->PSSetShader(g_effects_shader[kWaterPass], nullptr, 0);
         return;
@@ -667,7 +749,9 @@ void effects_draw(EffectsPass pass, ID3D11RenderTargetView* const* targets, UINT
                                                           read(g_effects_color),
                                                           read(g_effects_far_depth),
                                                           read(g_effects_far_light),
-                                                          read(g_effects_open)};
+                                                          read(g_effects_open),
+                                                          read(g_effects_falls),
+                                                          read(g_effects_falls_depth)};
     context->PSSetShaderResources(0, kEffectsSources, sources);
     context->Draw(3, 0);
     ID3D11ShaderResourceView* none[kEffectsSources] = {};
@@ -771,6 +855,7 @@ void effects_state(const EffectsCamera& camera) {
     constants.size[2] = 1.0f / constants.size[0];
     constants.size[3] = 1.0f / constants.size[1];
     constants.switches[0] = g_effects_water_seen ? 1.0f : 0.0f;
+    constants.switches[1] = g_effects_falls_seen ? 1.0f : 0.0f;
     ID3D11DeviceContext* context = g_device.context;
     context->UpdateSubresource(g_effects_constants, 0, nullptr, &constants, 0, 0);
     context->RSSetState(g_device.present_rasterizer);
@@ -799,6 +884,9 @@ void run_effects(const EffectsCamera& camera, bool between) {
     effects_state(camera);
     ID3D11DeviceContext* context = g_device.context;
     bool high = effects_level() == kHighGraphics;
+    if (g_effects_falls_seen) {
+        context->GenerateMips(g_effects_falls.view);
+    }
     if (g_sun_ready) {
         context->CopyResource(g_effects_color.texture, g_device.target);
         carve_ground();
@@ -1020,6 +1108,7 @@ void place_sun(EffectsCamera& camera) {
     camera.switches[3] = std::chrono::duration<float>(std::chrono::steady_clock::now() - started).count();
     camera.sun[3] = 1.0f;
     clear_sun();
+    g_device.context->UpdateSubresource(g_leaf_constants, 0, nullptr, &camera, 0, 0);
     g_sun_ready = true;
 }
 

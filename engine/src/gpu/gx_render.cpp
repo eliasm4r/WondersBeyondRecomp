@@ -40,6 +40,7 @@
 #include "wp/game.h"
 #include "wp/gx_state.h"
 #include "gx_effects_shader.h"
+#include "gx_effects_textures.h"
 #include "gx_framegen_shader.h"
 #include "wp/attraction.h"
 #include "wp/disc.h"
@@ -683,6 +684,7 @@ struct CachedTexture {
     uint64_t verified_epoch = ~0ull;
     bool mipmaps = false;
     bool custom = false;
+    TextureKind kind = kPlainTexture;
 };
 
 struct CustomTexture {
@@ -853,6 +855,8 @@ struct BatchState {
     uint32_t scissor_offset = 0;
     int canvas_kind = kInPicture;
     bool water = false;
+    bool falls = false;
+    bool leaves = false;
     bool casts = false;
     bool solid = false;
     bool decal = false;
@@ -1773,6 +1777,8 @@ void preload_variants();
 
 bool g_recovering = false;
 
+bool effects_wanted();
+
 bool initialize() {
     if (g_device.ready) {
         return true;
@@ -1824,6 +1830,7 @@ bool initialize() {
     prepare_texture_pack();
     preload_variants();
     g_device.ready = true;
+    effects_wanted(); // starts compiling its shaders, if they are on
     return true;
 }
 
@@ -1910,7 +1917,17 @@ ID3D11ShaderResourceView* custom_texture(const std::string& key, bool mipmaps) {
     return custom.view;
 }
 
+TextureKind kind_of(const custom_textures::TextureName& name) {
+    uint64_t hash = std::strtoull(name.texture.c_str(), nullptr, 16);
+    auto holds = [hash](const auto& hashes) { return std::find(std::begin(hashes), std::end(hashes), hash) != std::end(hashes); };
+    return holds(kFallsTextures) ? kFallsTexture : holds(kLeafTextures) ? kLeafTexture : kPlainTexture;
+}
+
+/// What the last texture that texture_for() gave shows.
+TextureKind g_texture_kind = kPlainTexture;
+
 ID3D11ShaderResourceView* texture_for(uint32_t map) {
+    g_texture_kind = kPlainTexture;
     g_custom_maps &= ~(1u << map);
     TextureRequest request = describe_texture(map);
     if (!request.supported && !g_logged_palette) {
@@ -1957,6 +1974,7 @@ ID3D11ShaderResourceView* texture_for(uint32_t map) {
         if (texture.custom) {
             g_custom_maps |= 1u << map;
         }
+        g_texture_kind = texture.kind;
         return texture.view;
     };
     if (entry.view && entry.verified_epoch == g_texture_epoch && entry.width == width && entry.height == height && entry.format == format &&
@@ -1973,6 +1991,7 @@ ID3D11ShaderResourceView* texture_for(uint32_t map) {
     release(entry.view);
     release(entry.texture);
     entry.custom = false;
+    entry.kind = kPlainTexture;
     auto finish = [&]() {
         entry.hash = hash;
         entry.width = width;
@@ -1986,8 +2005,11 @@ ID3D11ShaderResourceView* texture_for(uint32_t map) {
     bool named = request.supported && copied == g_device.copies.end() && (g_pack.dump || g_pack.load);
     custom_textures::TextureName name;
     ID3D11ShaderResourceView* custom = nullptr;
-    if (named) {
+    if (request.supported && copied == g_device.copies.end()) {
         name = custom_textures::name_texture(source, size, width, height, format, mipmaps, tlut);
+        entry.kind = kind_of(name);
+    }
+    if (named) {
         if (g_pack.load) {
             std::string resolved = g_pack.index.resolve(name);
             if (!resolved.empty()) {
@@ -2379,13 +2401,14 @@ ID3D11Buffer* constant_buffer(const void* data, size_t size) {
     return found->second.buffer;
 }
 
-enum ExtraPass { kNoExtra, kExtraWater, kExtraSunNear, kExtraSunFar, kExtraGround, kExtraRelief, kExtraPasses };
+enum ExtraPass { kNoExtra, kExtraWater, kExtraFalls, kExtraFallsDepth, kExtraLeaves, kExtraSunNear, kExtraSunFar, kExtraGround, kExtraRelief, kExtraPasses };
 extern int g_extra_pass;
 extern bool g_effects_world;
 extern ID3D11VertexShader* g_sun_run_shader;
 bool extra_wanted(const BatchState& batch, int pass);
 void extra_state(bool moved);
 void keep_behind_water(const BatchState& batch);
+bool falls_taken(const BatchState& batch);
 bool effects_wanted();
 
 void set_batch_state(const BatchState& pending, bool moved);
@@ -2398,6 +2421,7 @@ void extra_passes(const BatchState& batch, bool moved, Draw draw) {
             set_batch_state(batch, moved);
             draw();
             g_extra_pass = kNoExtra;
+            g_device.context->GSSetShader(nullptr, nullptr, 0);
         }
     }
 }
@@ -2452,7 +2476,8 @@ void set_batch_state(const BatchState& pending, bool moved) {
     context->RSSetScissorRects(1, &scissor);
     context->RSSetState(g_device.rasterizer);
     float blend_factor[4] = {1, 1, 1, 1};
-    context->OMSetBlendState(blend_for(pending.blend), blend_factor, 0xFFFFFFFF);
+    // The effects draw the falling water themselves.
+    context->OMSetBlendState(blend_for((pending.blend & 1) != 0 && falls_taken(pending) ? 0u : pending.blend), blend_factor, 0xFFFFFFFF);
     context->OMSetDepthStencilState(depth_for(pending.depth), 0);
     ID3D11Buffer* buffers[2] = {g_device.vertex_buffer, g_device.moved_buffer};
     UINT strides[2] = {sizeof(ScreenVertex), sizeof(MovedVertex)};
@@ -2646,7 +2671,7 @@ void issue_runs(const RunDraw* draws, size_t count, uint32_t vertex_start, uint3
                 context->IASetIndexBuffer(wanted, DXGI_FORMAT_R16_UINT, 0);
             }
         }
-        if (draw.cull != cull && !sunlit) {
+        if (draw.cull != cull && !sunlit && g_extra_pass != kExtraLeaves) {
             cull = draw.cull;
             context->RSSetState(cull == 0 ? g_device.rasterizer : g_device.run_culling[cull - 1]);
         }
@@ -2833,9 +2858,11 @@ void select_batch() {
     ID3D11ShaderResourceView* views[kTextureMaps] = {};
     ID3D11SamplerState* samplers[kTextureMaps] = {};
     uint32_t used = used_maps(constants);
+    uint32_t kinds = 0;
     for (uint32_t map = 0; map < kTextureMaps; map++) {
         if (used & (1u << map)) {
             views[map] = texture_for(map);
+            kinds |= g_texture_kind;
             if (views[map]) {
                 views[map]->AddRef();
             }
@@ -2848,16 +2875,18 @@ void select_batch() {
                      (static_cast<uint32_t>(!alpha_test.can_pass) << 18);
     uint32_t depth = bp[0x40] & 0x1F;
     bool early_depth = (depth & 1) != 0 && (bp[0x43] & (1u << 6)) != 0 && alpha_test.can_pass && alpha_test.can_fail;
-    bool water = g_effects_world && (constants.indirect[0] & 7) != 0;
+    bool falls = g_effects_world && (kinds & kFallsTexture) != 0;
+    bool water = g_effects_world && !falls && (constants.indirect[0] & 7) != 0;
     // The painted sky of the dream world is the only thing there without fog nor light: pushed to the far end, the effects paint over it.
     uint32_t zone = disc::current_field();
     bool sky = g_effects_world && (zone / 100 == 6 || zone / 1000 == 6) && ((bp[0xF1] >> 21) & 7) == 0 && xf_registers()[0x100E] == 0x701 && depth == 0x17;
     bool casts = g_effects_world && !water && !sky && (depth & 1) != 0 && (depth & 16) != 0 && (blend & 1) == 0;
     bool solid = casts && !alpha_test.can_fail;
+    bool leaves = casts && (kinds & kLeafTexture) != 0;
     // Rails and path edges are laid on the ground with ordinary transparency.
-    bool decal = g_effects_world && !water && (depth & 1) != 0 && (blend & 1) != 0 && ((blend >> 5) & 0x3F) == (5 | 4 << 3);
+    bool decal = g_effects_world && !water && !falls && (depth & 1) != 0 && (blend & 1) != 0 && ((blend >> 5) & 0x3F) == (5 | 4 << 3);
     bool same = !batch_empty() && pending.blend == blend && pending.depth == depth && pending.early_depth == early_depth && pending.top_left == bp[0x20] &&
-                pending.bottom_right == bp[0x21] && pending.scissor_offset == bp[kBpScissorOffset] && pending.canvas_kind == g_canvas_kind && pending.water == water && pending.casts == casts && pending.sky == sky && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
+                pending.bottom_right == bp[0x21] && pending.scissor_offset == bp[kBpScissorOffset] && pending.canvas_kind == g_canvas_kind && pending.water == water && pending.falls == falls && pending.casts == casts && pending.sky == sky && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
                 std::memcmp(pending.views, views, sizeof views) == 0 && std::memcmp(pending.samplers, samplers, sizeof samplers) == 0;
     if (same) {
         for (ID3D11ShaderResourceView*& view : views) {
@@ -2879,6 +2908,8 @@ void select_batch() {
         pending.scissor_offset = bp[kBpScissorOffset];
         pending.canvas_kind = g_canvas_kind;
         pending.water = water;
+        pending.falls = falls;
+        pending.leaves = leaves;
         pending.casts = casts;
         pending.solid = solid;
         pending.decal = decal;

@@ -41,6 +41,8 @@ Texture2D plain_source : register(t20);
 Texture2D<float> far_depth : register(t21);
 Texture2D far_light : register(t22);
 Texture2D<float> open_source : register(t23);
+Texture2D falls_source : register(t24);
+Texture2D<float> falls_depth : register(t25);
 SamplerState linear_clamp : register(s0);
 SamplerComparisonState sun_compare : register(s1);
 
@@ -853,6 +855,15 @@ float3 water_color(float2 uv, float depth, float2 pixel, Mood mood, out float le
     float distance = length(world - eye_place.xyz);
     float calm = saturate(1 - distance / (420 * unit));
     float2 slope = wave_slope(world.xz, switches.w, 6) * lerp(0.05, 0.22, calm);
+    float churn = 0;
+    if (switches.y > 0) {
+        // Where falling water lands the surface boils.
+        float reach = lens.z * unit / max(-eye.z, 1);
+        for (int i = 0; i < 3; i++) {
+            churn += falls_source.SampleLevel(linear_clamp, centered(uv - float2(0, 0.10 * i * reach)), clamp(log2(reach * size.y * 0.16), 1, 7)).a * 0.4;
+        }
+        slope += (float2(noise2(world.xz * 0.9 + switches.w * 4), noise2(world.xz * 0.9 + 37 - switches.w * 4)) - 0.5) * 0.7 * saturate(churn * 2);
+    }
     float3 normal = normalize(float3(-slope.x, 1, -slope.y));
 
     float2 bent = inside(uv + slope * float2(0.35, 0.5) * saturate(6 * unit / distance));
@@ -890,9 +901,54 @@ float3 water_color(float2 uv, float depth, float2 pixel, Mood mood, out float le
     float edge = drop / (0.75 * unit);
     float froth = noise2(world.xz / (0.20 * unit) + slope * 3 + switches.w * 0.25) * 0.6 + noise2(world.xz / (0.08 * unit) - switches.w * 0.4) * 0.4;
     float band = saturate(1 - edge) * (0.65 + 0.35 * sin(edge * 9 - switches.w * 1.6));
-    float foam = smoothstep(0.38, 0.88, froth * 0.55 + band * 0.62) * saturate(1.15 - edge);
+    float foam = smoothstep(0.38, 0.88, froth * 0.55 + band * 0.62) * saturate(1.15 - edge) * saturate(drop * 2);
+    if (churn > 0.02) {
+        float boil = noise2(world.xz / (0.16 * unit) + float2(switches.w * 1.7, -switches.w * 1.3)) * 0.6 + froth * 0.5;
+        foam = max(foam, smoothstep(0.55, 0.85, boil * 0.7 + churn * 1.1) * saturate(churn * 4));
+    }
     color = lerp(color, 0.72 * (mood.sun * lit * 0.55 + mood.shade), foam * 0.85);
     return color;
+}
+
+float3 falls_eye(float2 uv, float3 other) {
+    float depth = falls_depth.SampleLevel(linear_clamp, centered(uv), 0);
+    return depth > 0 ? eye_at(uv, depth) : other;
+}
+
+// Falling water: strands that stretch as they fall, white where they break, with the rock behind seen bent through the clear parts.
+float4 falls_color(float2 uv, float depth, float2 pixel, Mood mood, float cover, float soft, float steep) {
+    float3 eye = eye_at(uv, depth);
+    float3 world = to_world(eye);
+    float3 right = normalize(turn_to_world(float3(1, 0, 0)) * float3(1, 0, 1));
+    float3 view = normalize(world - eye_place.xyz);
+    float time = switches.w;
+    float3 spot = world / unit;
+    float2 bend = float2(noise3(float3(spot.xz * 1.1, spot.y * 0.5 + time * 0.9)), noise3(float3(spot.zx * 1.1 + 9, spot.y * 0.5 + time * 0.9))) - 0.5;
+    float2 place = spot.xz + bend * 0.35;
+    float strands = noise3(float3(place * 5.5, spot.y * 0.55 + time * 2.0));
+    float beside = noise3(float3((place + right.xz * 0.05) * 5.5, spot.y * 0.55 + time * 2.0));
+    float fine = noise3(float3(place * 16, spot.y * 1.6 + time * 4.2));
+    float thread = noise3(float3(place * 38, spot.y * 3.4 + time * 8.0));
+    float drops = noise3(float3(spot.xz * 34, spot.y * 9.0 + time * 15.0));
+    float gusts = noise3(float3(spot.xz * 1.8, spot.y * 1.3 + time * 3.4));
+    float sheet = strands * 0.40 + fine * 0.34 + thread * 0.26;
+    float slope = (beside - strands) * 3 + (fine - thread) * 1.0;
+    float white = smoothstep(0.42, 0.74, sheet + (soft - 0.6) * 0.16 + (gusts - 0.5) * 0.30) * steep * 0.92;
+
+    float lit = sunlight(world, normalize(-view * float3(1, 0, 1) + float3(0, 0.3, 0)), pixel);
+    float3 light = mood.sun * lit * 0.75 + mood.shade * 1.25;
+    float2 bent = inside(uv + float2(slope * 0.022, slope * 0.008) * saturate(8 * unit / max(-eye.z, 1)));
+    float3 behind = to_light(color_source.SampleLevel(linear_clamp, bent, 0).rgb) * (mood.sun * lit * 0.5 + mood.shade) * float3(0.55, 0.82, 0.92);
+    float3 body = behind * 0.75 + mood.deep * light * 0.55;
+    float3 normal = normalize(-view * float3(1, 0, 1) + right * slope * 1.6 + float3(0, 0.35, 0));
+    float3 mirror = sky_color(reflect(view, normal), mood);
+    body = lerp(body, mirror, 0.06 + 0.5 * pow(1 - saturate(dot(-view, normal)), 4));
+    float through = pow(saturate(dot(view, sun.xyz)), 3) * lit;
+    float3 color = lerp(body, 0.80 * light + mood.sun * through * 0.5, white);
+    color += mood.sun * lit * pow(saturate(dot(normalize(sun.xyz - view), normal)), 90) * 2.5;
+    color += mood.sun * lit * step(0.93, drops) * white * 1.2;
+    float ragged = smoothstep(0.06, 0.24, cover * (0.1 + 1.5 * sheet));
+    return float4(color, ragged * lerp(0.62, 0.96, white) * lerp(0.45, 1, steep));
 }
 
 float cloudy(float3 p, int octaves) {
@@ -1245,7 +1301,32 @@ float4 scene_main(Input input) : SV_Target {
     if (water) {
         float level;
         float3 wet = water_color(uv, water_depth, input.position.xy, mood, level);
+        if (level < 1) {
+            c = lerp(c, falls_color(uv, water_depth, input.position.xy, mood, 1, 0.55, 1).rgb, 0.95 * mood.water);
+        }
         c = lerp(c, wet, level * mood.water);
+    }
+    if (switches.y > 0) {
+        float fall = falls_depth.SampleLevel(linear_clamp, centered(uv), 0);
+        if (fall > 0 && fall >= depth - 1e-7) {
+            // Where it still runs level, over the edge, the water is clear.
+            float2 wide = size.zw * 3;
+            float3 there = eye_at(uv, fall);
+            float3 facing = turn_to_world(cross(falls_eye(uv + float2(wide.x, 0), there) - falls_eye(uv - float2(wide.x, 0), there), falls_eye(uv + float2(0, wide.y), there) - falls_eye(uv - float2(0, wide.y), there)));
+            float steep = smoothstep(0.15, 0.6, 1 - abs(facing.y) / max(length(facing), 1e-6));
+            float4 falling = falls_color(uv, fall, input.position.xy, mood, falls_source.SampleLevel(linear_clamp, centered(uv), 0).a, falls_source.SampleLevel(linear_clamp, centered(uv), 2).a, steep);
+            c = lerp(c, falling.rgb, falling.a);
+        }
+        // Spray hangs around the water, thicker under it.
+        float spray = 0;
+        float near = lens.z / max(-eye.z, 1) * unit;
+        float broad = clamp(log2(near * size.y * 0.14), 1, 7);
+        for (int i = 0; i < 4; i++) {
+            spray += falls_source.SampleLevel(linear_clamp, centered(uv - float2(0, (i - 0.5) * 0.12 * near)), broad).a * 0.25;
+        }
+        float3 spot = to_world(eye) / unit;
+        spray *= 0.35 + 0.65 * noise2(float2(dot(spot.xz, 0.9) + switches.w * 0.25, spot.y * 0.8 - switches.w * 0.35));
+        c = lerp(c, mood.sun * 0.35 + mood.shade * 1.1, saturate(spray * 0.45));
     }
     c = c * air.a + air.rgb;
     return float4(c * mood.exposure, 1);
@@ -1796,8 +1877,96 @@ float4 mote_shown_main(Mote mote) : SV_Target {
 }
 
 
+struct Drawn {
+    float4 position : SV_Position;
+    float4 c0 : COLOR0;
+    float4 c1 : COLOR1;
+    float3 uv[8] : TEXCOORD0;
+};
+
+float3 world_of(float4 position) {
+    float3 eye;
+    eye.z = -position.w;
+    eye.x = ((position.x - position.w * screen.y) / screen.x - lens.y * eye.z) / lens.x;
+    eye.y = ((position.y - position.w * screen.w) / screen.z - lens.w * eye.z) / lens.z;
+    return to_world(eye);
+}
+
+// Leaves stand out of the painted crowns and bushes: each takes the color of the place where it grows.
+[instance(8)]
+[maxvertexcount(24)]
+void leaf_grow(triangle Drawn corners[3], uint turn : SV_GSInstanceID, inout TriangleStream<Drawn> leaves) {
+    float3 a = world_of(corners[0].position);
+    float3 b = world_of(corners[1].position);
+    float3 c = world_of(corners[2].position);
+    float3 over = cross(b - a, c - a);
+    float area = length(over) * 0.5;
+    float3 middle = (a + b + c) / 3;
+    float away = distance(middle, eye_place.xyz);
+    if (area < 0.01 || away > 420 || min(corners[0].position.w, min(corners[1].position.w, corners[2].position.w)) < 1) {
+        return;
+    }
+    float3 normal = over / (2 * area);
+    normal *= dot(normal, eye_place.xyz - middle) < 0 ? -1 : 1;
+    float near = saturate(1 - away / 420);
+    float wanted = min(area * (HIGH ? 0.55 : 0.28) * near * near, 48);
+    float long = sqrt(clamp(area / max(wanted, 1), 1.2, 9)) * 1.25;
+    float2 key = frac((corners[0].uv[0].xy + corners[1].uv[0].xy * 1.7 + corners[2].uv[0].xy * 2.3) * 7.31) * 91;
+    float time = switches.w;
+    for (int i = 0; i < 6; i++) {
+        uint id = turn + i * 8;
+        if (id + hash2(key + 5.5) >= wanted) {
+            break;
+        }
+        float2 place = frac(float2(hash2(key), hash2(key + 3.1)) + float2(0.7548777, 0.5698403) * id);
+        place = place.x + place.y > 1 ? 1 - place : place;
+        float3 part = float3(1 - place.x - place.y, place);
+        float3 seed = float3(hash2(key + id * 1.37), hash2(key + id * 2.11 + 9), hash2(key + id * 0.73 + 21));
+        float3 root = a * part.x + b * part.y + c * part.z;
+        float wind = 0.6 + 0.8 * noise2(root.xz * 0.02 - time * float2(0.5, 0.35));
+        float3 sway = float3(sin(time * 2.1 + root.x * 0.2 + seed.x * 5), 0.5 * sin(time * 2.9 + seed.y * 20), sin(time * 1.7 + root.z * 0.2 + seed.z * 5)) * 0.16 * wind;
+        float3 way = normalize(normal * (0.55 + 0.7 * seed.x) + float3(0, -0.55, 0) + (seed - 0.5) * 1.3 + sway);
+        float3 side = normalize(cross(way, normalize(normal + (seed.zxy - 0.5) * 1.1)));
+        float size = long * (0.7 + 0.6 * seed.y);
+        float3 spots[4] = {root - normal * size * 0.15, root + way * size * 0.42 + side * size * 0.24, root + way * size * 0.42 - side * size * 0.24, root + way * size};
+        static const float shades[4] = {0.62, 1.0, 0.92, 1.22};
+        Drawn leaf;
+        leaf.c0 = corners[0].c0 * part.x + corners[1].c0 * part.y + corners[2].c0 * part.z;
+        leaf.c1 = corners[0].c1 * part.x + corners[1].c1 * part.y + corners[2].c1 * part.z;
+        for (int t = 0; t < 8; t++) {
+            leaf.uv[t] = corners[0].uv[t] * part.x + corners[1].uv[t] * part.y + corners[2].uv[t] * part.z;
+        }
+        float3 base = leaf.c0.rgb;
+        for (int k = 0; k < 4; k++) {
+            leaf.position = to_screen(spots[k]);
+            leaf.c0.rgb = base * shades[k] * (0.85 + 0.3 * seed.z);
+            leaves.Append(leaf);
+        }
+        leaves.RestartStrip();
+    }
+}
+
 float water_main(float4 position : SV_Position) : SV_Target {
     return position.z;
+}
+
+struct Behind {
+    float4 color : SV_Target0;
+    float depth : SV_Target1;
+};
+
+Behind behind_main(float4 position : SV_Position) {
+    int3 at = int3(position.xy, 0);
+    Behind behind;
+    behind.color = color_source.Load(at);
+    behind.depth = depth_source.Load(at);
+    float water = water_source.Load(at);
+    clip(water > 0 && water >= behind.depth ? -1 : 1);
+    return behind;
+}
+
+float4 solid_falls_main(float4 position : SV_Position) : SV_Target {
+    return 1;
 }
 )HLSL";
 
