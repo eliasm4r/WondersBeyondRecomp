@@ -194,6 +194,10 @@ bool coop_challenge_won(Cpu& c, bool challenging) {
     return false;
 }
 
+void coop_look_for_host() {
+    g_met_host = false;
+}
+
 uint32_t coop_zone_to_join(Cpu& c, Arrival& arrival) {
     for (const presence::Peer& peer : online::peers()) {
         g_met_host |= peer.hosting && peer.zone != 0 && peer.zone == disc::current_field();

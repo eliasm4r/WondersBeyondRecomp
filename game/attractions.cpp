@@ -262,7 +262,8 @@ int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach
         float dy = peer.position[1] - here[1];
         float dz = peer.position[2] - here[2];
         bool waiting_elsewhere = peer.pose.waiting != presence::kNotWaiting && peer.pose.waiting != kind;
-        if (!waiting_elsewhere && (peer.pose.waiting != kind || dx * dx + dy * dy + dz * dz > reach * reach)) {
+        bool near = kind == presence::kWaitingExit || dx * dx + dy * dy + dz * dz <= reach * reach;
+        if (!waiting_elsewhere && (peer.pose.waiting != kind || !near)) {
             missing++;
             if (away) {
                 away->push_back(peer.id);
@@ -270,6 +271,17 @@ int exit_waiting_for(const std::array<float, 3>& here, uint8_t kind, float reach
         }
     }
     return missing;
+}
+
+// Two players who took different exits at the same time both leave; the host's zone is joined afterwards.
+void leave_by_exit() {
+    std::array<float, 3> here = keep_publishing();
+    for (const presence::Peer& peer : online::peers()) {
+        if (peer.hosting && peer.zone != 0 && peer.zone == disc::current_field() && peer.pose.waiting == presence::kWaitingExit &&
+            std::hypot(peer.position[0] - here[0], peer.position[1] - here[1], peer.position[2] - here[2]) > kExitReach) {
+            coop_look_for_host();
+        }
+    }
 }
 
 std::vector<uint32_t> players_at_attraction() {
@@ -998,6 +1010,9 @@ void end_scene(Cpu& c, HleFunction original) {
         log::write("online", g_exit_to_attraction ? "waiting for the other players at the attraction" : "waiting for the other players at the zone exit");
         return;
     }
+    if (exit && coop_on() && !g_exit_to_attraction) {
+        leave_by_exit();
+    }
     original(c);
 }
 
@@ -1550,7 +1565,7 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
         call(c, kEndScene);
     }
     static auto next_join = std::chrono::steady_clock::now();
-    if (park && !g_exit_held && !g_in_story && !g_called_to_stay && !coop_talking() && !step_waiting() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
+    if (park && !g_exit_held && !g_exit_taken && !g_in_story && !g_called_to_stay && !coop_talking() && !step_waiting() && g_held_for == presence::kNotWaiting && !in_challenge() && !g_choosing_hero && !g_restoring_field && std::chrono::steady_clock::now() >= next_join) {
         next_join = std::chrono::steady_clock::now() + std::chrono::seconds(10);
         Arrival arrival;
         if (uint32_t zone = coop_zone_to_join(c, arrival)) {
@@ -1576,6 +1591,8 @@ void scene_manager_run_begin(Cpu& c, HleFunction original) {
                 add_scene_parameter_to(c, kLobbyParameters, kLobbySkipName, 0);
                 add_scene_parameter_to(c, kLobbyParameters, kLobbyHeroName, 0);
                 g_attraction_asked = false;
+            } else if (!g_exit_to_attraction) {
+                leave_by_exit();
             }
             call(c, kSceneManagerGet);
             call(c, kEndScene);
