@@ -3792,6 +3792,14 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     const std::vector<uint32_t>& command_partner = command_partners();
     BatchState swapped;
     BatchState blended;
+    // The light of the two frames covers the whole world: until then only its depth counts, save for the pictures taken on the way.
+    size_t covered_from = 0;
+    size_t covered_to = 0;
+    for (size_t c = 0; g_carrying && covered_to == 0 && c < g_record.commands.size(); c++) {
+        RecordedCommand::Kind kind = g_record.commands[c].kind;
+        covered_from = kind == RecordedCommand::kCopy ? c + 1 : covered_from;
+        covered_to = kind == RecordedCommand::kEffects ? c : 0;
+    }
     for (size_t c = 0; c < g_record.commands.size(); c++) {
         if ((c & 7) == 0) {
             service_deferred();
@@ -3812,16 +3820,24 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
                     }
                 }
             }
+            bool covered = c >= covered_from && c < covered_to;
+            bool drawn = !covered || (command.batch.depth & 17) == 17;
+            if (drawn) {
+                set_batch_state(*state, command.kind == RecordedCommand::kBatch);
+            }
+            if (covered && command.batch.solid) {
+                context->PSSetShader(nullptr, nullptr, 0);
+            }
             if (command.kind == RecordedCommand::kRuns) {
-                set_batch_state(*state, false);
-                if (!replay_runs(command, t)) {
+                if (drawn && !replay_runs(command, t)) {
                     return false;
                 }
                 extra_passes(*state, false, [&] { replay_runs(command, t); });
                 break;
             }
-            set_batch_state(*state, true);
-            context->Draw(static_cast<UINT>(command.end - command.begin), static_cast<UINT>(command.begin));
+            if (drawn) {
+                context->Draw(static_cast<UINT>(command.end - command.begin), static_cast<UINT>(command.begin));
+            }
             extra_passes(*state, true, [&] { context->Draw(static_cast<UINT>(command.end - command.begin), static_cast<UINT>(command.begin)); });
             break;
         }

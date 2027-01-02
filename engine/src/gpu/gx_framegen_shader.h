@@ -150,7 +150,7 @@ bool was_seen(int camera, float3 seen) {
     for (int n = 0; n < 4; n++) {
         miss = min(miss, abs(-depth_at(camera, seen.xy - 0.5 + float2(n & 1, n >> 1)) - seen.z));
     }
-    return miss < 0.8 + 0.01 * seen.z;
+    return miss < 0.3 + 0.008 * seen.z;
 }
 
 float4 between_main(float4 position : SV_Position) : SV_Target {

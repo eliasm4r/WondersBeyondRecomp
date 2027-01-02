@@ -230,8 +230,12 @@ void motion_state(bool moved) {
     }
 }
 
-/// The depth of the image is the one the game just drew: first what moved by itself writes where it was and will be.
+/// The depth of the image is the one the game just drew, and the grass: first what moved by itself writes where it was and will be.
 void start_motion(float t) {
+    if (g_sun_ready) {
+        effects_state(effects_camera_at(t));
+        grow_grass();
+    }
     framegen_camera(2, between_camera(g_world_before.camera, g_world_now.camera, t));
     g_framegen.t = t;
     ID3D11DeviceContext* context = g_device.context;
@@ -243,11 +247,6 @@ void start_motion(float t) {
 
 /// Then every pixel takes its light from the two frames.
 void carry_light(float t) {
-    EffectsCamera camera = effects_camera_at(t);
-    if (g_sun_ready) {
-        effects_state(camera);
-        grow_grass();
-    }
     framegen_pass(kBetweenPass, g_world_now.color, g_device.target_view, g_effects_keep_alpha);
-    motes_over(camera);
+    motes_over(effects_camera_at(t));
 }
