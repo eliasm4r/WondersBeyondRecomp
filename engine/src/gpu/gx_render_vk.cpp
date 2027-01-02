@@ -2010,8 +2010,7 @@ void open_records() {
     }
 }
 
-#ifdef __SWITCH__
-// Opening a file on the SD card takes 10 ms and more, so a thread of its own keeps the files.
+// Opening a file on an SD card takes 10 ms and more, and taking the cache out of a busy driver seconds: a thread of its own keeps the files.
 struct CacheWriter {
     std::mutex lock;
     std::condition_variable changed;
@@ -2065,7 +2064,6 @@ void write_later(uint64_t key, const std::string& variant) {
     records.append(variant);
     wake_cache_writer();
 }
-#endif
 
 void note_record(uint64_t key, const std::string& variant) {
     if (g_records.path.empty()) {
@@ -2076,17 +2074,7 @@ void note_record(uint64_t key, const std::string& variant) {
         return;
     }
     g_records.written[name] = true;
-#ifdef __SWITCH__
     write_later(key, variant);
-    return;
-#endif
-    uint32_t length = static_cast<uint32_t>(variant.size());
-    if (FILE* file = std::fopen(g_records.path.c_str(), "ab")) {
-        std::fwrite(&key, 1, 8, file);
-        std::fwrite(&length, 1, 4, file);
-        std::fwrite(variant.data(), 1, variant.size(), file);
-        std::fclose(file);
-    }
 }
 
 std::string cache_path() {
@@ -4513,13 +4501,9 @@ void maybe_save_cache() {
     if (ready != g_saved_ready && (now - saved >= std::chrono::seconds(20) || (idle && now - saved >= std::chrono::seconds(5)))) {
         g_saved_ready = ready;
         saved = now;
-#ifdef __SWITCH__
         std::lock_guard<std::mutex> hold(g_cache_writer.lock);
         g_cache_writer.save_cache = true;
         wake_cache_writer();
-#else
-        save_pipeline_cache();
-#endif
     }
 }
 
