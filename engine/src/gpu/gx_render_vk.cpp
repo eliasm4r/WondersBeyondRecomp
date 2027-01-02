@@ -48,6 +48,7 @@
 #include "wp/options.h"
 #include "wp/perf.h"
 #include "wp/perf_overlay.h"
+#include "wp/photo_mode.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
 #ifndef __SWITCH__
@@ -2426,7 +2427,7 @@ int requested_scale() {
 #ifdef __SWITCH2__
     return std::clamp(wanted == 0 ? g_auto_scale.load() : wanted, 1, 6);
 #else
-    return std::clamp(wanted == 0 ? 2 : wanted, 1, 6);
+    return photo_mode::scale(std::clamp(wanted == 0 ? 2 : wanted, 1, 6));
 #endif
 }
 

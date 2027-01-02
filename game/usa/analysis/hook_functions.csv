@@ -66,3 +66,4 @@ address,name
 0x800bb430,SlotSearch
 0x800c46c0,VisibilityStep
 0x802eab70,KPADRead
+0x8002e5b0,FrameStep

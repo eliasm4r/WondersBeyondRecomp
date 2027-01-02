@@ -36,6 +36,7 @@
 #include "wp/perf_overlay.h"
 #include "wp/play_time.h"
 #include "wp/color.h"
+#include "wp/photo_mode.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
 #include "wp/ui_text.h"
@@ -153,12 +154,18 @@ int side_key(WPARAM key, LPARAM lparam) {
 }
 
 void note_press(int code, int side = 0) {
+    if (photo_mode::press(code)) {
+        return;
+    }
     const keymap::Bindings& keys = input::bindings();
     if (keys.has(keymap::Action::Screenshot, code) || (side != 0 && keys.has(keymap::Action::Screenshot, side))) {
         g_screenshot_requested = true;
     }
     if (keys.has(keymap::Action::FlyCamera, code) || (side != 0 && keys.has(keymap::Action::FlyCamera, side))) {
         free_camera::toggle_fly();
+    }
+    if (keys.has(keymap::Action::Photo, code) || (side != 0 && keys.has(keymap::Action::Photo, side))) {
+        photo_mode::toggle();
     }
     if (keys.has(keymap::Action::PlayerList, code) || (side != 0 && keys.has(keymap::Action::PlayerList, side))) {
         ghosts::toggle_list();
@@ -623,7 +630,7 @@ std::tm local_time() {
     return time;
 }
 
-void save_screenshot() {
+void save_screenshot(double aspect) {
     std::vector<uint32_t> pixels;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -631,6 +638,7 @@ void save_screenshot() {
         return;
     }
     color::apply(pixels, color::current());
+    screenshot::to_shape(pixels, width, height, aspect);
     CreateDirectoryA(screenshot::kFolder, nullptr);
     std::tm time = local_time();
     std::string path;
@@ -659,6 +667,9 @@ void save_screenshot() {
         std::fprintf(stderr, ok ? "screenshot saved to %s" : "screenshot could not be written to %s", path.c_str());
         std::fputc(10, stderr);
         log::write("video", ok ? "screenshot saved to %s" : "screenshot could not be written to %s", path.c_str());
+        if (photo_mode::on()) {
+            photo_mode::photo_saved(ok);
+        }
     }).detach();
 }
 
@@ -692,8 +703,11 @@ void present_on_gpu(HWND window, double aspect) {
         recent_at = comma ? comma + 1 : nullptr;
         save_recent_images();
     }
+    if (photo_mode::photo_ready()) {
+        save_screenshot(aspect);
+    }
     if (g_screenshot_requested.exchange(false)) {
-        save_screenshot();
+        save_screenshot(aspect);
         save_recent_images();
     }
     if (!g_next_frame_path.empty()) {

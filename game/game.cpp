@@ -27,6 +27,7 @@
 #include "wp/log.h"
 #include "wp/memory.h"
 #include "wp/padmap.h"
+#include "wp/photo_mode.h"
 #include "wp/runtime.h"
 #include "wp/settings.h"
 #include "wp/touch.h"
@@ -208,6 +209,15 @@ namespace {
 constexpr uint32_t kCameraEye = 0x0c;
 constexpr uint32_t kCameraShownEye = 0x18;
 constexpr uint32_t kCameraTarget = 0x28;
+// The game has its own pause, asked for by what opens over the world. The cameras are then no longer moved.
+constexpr uint32_t kWorldState = 0xffff8288;
+constexpr uint32_t kWorldRuns = 3;
+constexpr uint32_t kMenuPause = 0;
+constexpr uint32_t kStepCameras = 0x8001efd0;
+constexpr uint32_t kCameraAngle = 0x3c;
+constexpr uint32_t kCameraMatrix = 0x48;
+constexpr uint32_t kCameraWidth = 0x78;
+constexpr uint32_t kCameraHeight = 0x8c;
 constexpr uint32_t kFollowHandle = 0x8001a610;
 constexpr uint32_t kFollowFrame = 0x40;
 constexpr uint32_t kGroundProbe = 0x800277b0;
@@ -341,25 +351,36 @@ constexpr uint32_t kNobodyFollowed = 0xFFFFFFFF;
 
 uint32_t g_flown_camera = 0;
 
+void lean(uint32_t matrix);
+
 void camera_view(Cpu& c, HleFunction original) {
     uint32_t camera = c.r[3];
     if (camera == 0 || camera != g_flown_camera || !free_camera::flying()) {
         original(c);
         return;
     }
+    uint32_t drawn = c.r[4];
     uint32_t followed = rd32(camera + kCameraFollowed);
     wr32(camera + kCameraFollowed, kNobodyFollowed);
     original(c);
     wr32(camera + kCameraFollowed, followed);
+    lean(camera + kCameraMatrix);
+    if (drawn != 0 && rd32(drawn) != 0) {
+        lean(rd32(drawn));
+    }
 }
 
 constexpr int kKeyShift = 0x10;
 constexpr int kKeyRise = 0x20;
 constexpr int kKeySink = 'C';
 
+bool typed(int key) {
+    return video::window_focused() && video::key_down(key);
+}
+
 float fly_key(keymap::Action action) {
     for (int code : input::bindings().of(action)) {
-        if (code > 0 && code < 0x100 && video::key_down(code)) {
+        if (code > 0 && code < 0x100 && typed(code)) {
             return 1.0f;
         }
     }
@@ -369,6 +390,9 @@ float fly_key(keymap::Action action) {
 void fly(Cpu& c, uint32_t camera, bool start, float mouse_x, float mouse_y, float seconds, float eye[3], float target[3]) {
     static float yaw = 0.0f;
     static float pitch = 0.0f;
+    photo_mode::Lens lens = photo_mode::lens();
+    mouse_x /= std::max(lens.zoom, 1.0f);
+    mouse_y /= std::max(lens.zoom, 1.0f);
     if (start) {
         float look[3];
         for (uint32_t i = 0; i < 3; i++) {
@@ -395,14 +419,15 @@ void fly(Cpu& c, uint32_t camera, bool start, float mouse_x, float mouse_y, floa
     bool pad_fast = false;
     gamepad::fly_controls(pad_along, pad_side, pad_rise, pad_fast);
     touch::State fingers = touch::poll(false);
+    photo_mode::step(seconds, fingers.buttons);
     pad_along -= fingers.stick_y;
     pad_side += fingers.stick_x;
     pad_rise += ((fingers.buttons & input::kButtonA) ? 1.0f : 0.0f) - ((fingers.buttons & input::kButtonB) ? 1.0f : 0.0f);
     pad_fast = pad_fast || (fingers.buttons & input::kButtonTwo) != 0;
     float along = std::clamp(fly_key(keymap::Action::Up) - fly_key(keymap::Action::Down) + pad_along, -1.0f, 1.0f);
     float side = std::clamp(fly_key(keymap::Action::Right) - fly_key(keymap::Action::Left) + pad_side, -1.0f, 1.0f);
-    float rise = std::clamp((video::key_down(kKeyRise) ? 1.0f : 0.0f) - (video::key_down(kKeySink) ? 1.0f : 0.0f) + pad_rise, -1.0f, 1.0f);
-    float step = kFlySpeed * seconds * (video::key_down(kKeyShift) || pad_fast ? kFlyFast : 1.0f);
+    float rise = std::clamp((typed(kKeyRise) ? 1.0f : 0.0f) - (typed(kKeySink) ? 1.0f : 0.0f) + pad_rise, -1.0f, 1.0f);
+    float step = kFlySpeed * seconds * (typed(kKeyShift) || pad_fast ? kFlyFast : 1.0f);
     for (int i = 0; i < 3; i++) {
         eye[i] += (forward[i] * along + right[i] * side + (i == 1 ? rise : 0.0f)) * step;
     }
@@ -414,6 +439,80 @@ void fly(Cpu& c, uint32_t camera, bool start, float mouse_x, float mouse_y, floa
     for (int i = 0; i < 3; i++) {
         target[i] = eye[i] + forward[i];
     }
+}
+
+// The zoom of the photo mode: the angle for what the game leaves out of the picture, and the two sizes of its projection.
+void fit_lens(uint32_t camera) {
+    constexpr uint32_t kPlaces[3] = {kCameraAngle, kCameraWidth, kCameraHeight};
+    static uint32_t fitted = 0;
+    static float kept[3] = {};
+    if (fitted != 0 && (fitted != camera || !photo_mode::on())) {
+        for (int i = 0; i < 3; i++) {
+            wrf32(fitted + kPlaces[i], kept[i]);
+        }
+        fitted = 0;
+    }
+    if (!photo_mode::on()) {
+        return;
+    }
+    if (fitted == 0) {
+        fitted = camera;
+        for (int i = 0; i < 3; i++) {
+            kept[i] = rdf32(camera + kPlaces[i]);
+        }
+    }
+    float zoom = photo_mode::lens().zoom;
+    constexpr float kHalfDegree = 3.14159265f / 360.0f;
+    wrf32(camera + kCameraAngle, std::atan(std::tan(kept[0] * kHalfDegree) / zoom) / kHalfDegree);
+    wrf32(camera + kCameraWidth, kept[1] * zoom);
+    wrf32(camera + kCameraHeight, kept[2] * zoom);
+}
+
+// Leans the picture: turns the first two rows of a camera's matrix.
+void lean(uint32_t matrix) {
+    float tilt = photo_mode::lens().tilt * 3.14159265f / 180.0f;
+    if (tilt == 0.0f) {
+        return;
+    }
+    float s = std::sin(tilt);
+    float k = std::cos(tilt);
+    for (uint32_t i = matrix; i < matrix + 16; i += 4) {
+        float x = rdf32(i);
+        float y = rdf32(i + 16);
+        wrf32(i, k * x - s * y);
+        wrf32(i + 16, s * x + k * y);
+    }
+}
+
+void photo_frame(Cpu& c) {
+    static bool paused = false;
+    uint32_t state = c.r[13] + kWorldState;
+    if (photo_mode::on() && (!in_park() || (!paused && rd32(state) != kWorldRuns))) {
+        photo_mode::refuse();
+    }
+    if (paused == photo_mode::on() && !paused) {
+        return;
+    }
+    uint32_t r3 = c.r[3];
+    uint32_t r4 = c.r[4];
+    if (paused != photo_mode::on()) {
+        paused = !paused;
+        c.r[3] = kMenuPause;
+        c.r[4] = 0;
+        call(c, paused ? kPauseWorld : kResumeWorld);
+    }
+    if (paused) {
+        call(c, kCameraManager);
+        call(c, kStepCameras);
+    }
+    c.r[3] = r3;
+    c.r[4] = r4;
+}
+
+// The main loop passes here every frame, even while the world is paused.
+void frame_step(Cpu& c, HleFunction original) {
+    photo_frame(c);
+    original(c);
 }
 
 void kpad_read(Cpu& c, HleFunction original) {
@@ -454,6 +553,7 @@ void field_camera(Cpu& c, HleFunction original) {
     free_camera::take_mouse(mouse_x, mouse_y);
     bool recenter = free_camera::take_recenter();
     static bool flew = false;
+    fit_lens(camera);
     if (free_camera::flying()) {
         float moved = 0.0f;
         for (uint32_t i = 0; i < 3; i++) {
@@ -1091,7 +1191,7 @@ HookFunction hook(const char* name) {
                    {"EffectPlaced", effect_placed}, {"ShotStart", shot_start}, {"ShotEffectAt", shot_effect_at}, {"AddSceneParameter", add_scene_parameter}, {"PickScene", pick_scene}, {"SceneManagerRunBegin", scene_manager_run_begin},
                    {"DanceFrame", dance_frame}, {"DanceFrameSecondPart", dance_frame_second_part},
                    {"TargetFirst", puppets_skip_in_search}, {"TargetNext", puppets_skip_in_search}, {"TargetNearest", puppets_skip_in_search}, {"TargetAround", puppets_skip_in_search}, {"SlotSearch", puppets_skip_in_search}, {"VisibilityStep", puppets_visibility_step},
-                   {"DanceJudge", dance_judge}, {"KPADRead", kpad_read}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
+                   {"DanceJudge", dance_judge}, {"KPADRead", kpad_read}, {"FrameStep", frame_step}, {"CullingFrustum", culling_frustum}, {"CameraView", camera_view},
                    {"DialogueWriterStep", dialogue_writer_step}, {"MovieSceneUpdate", movie_scene_update},
                    {"FontResource", font_resource}, {"TextureBind", texture_bind}, {"MessageUpdate", message_update}, {"LayoutDraw", layout_draw},
                    {"KineticEnergyUpdate", kinetic_energy_update}, {"ChaseStep", chase_step}, {"PlayerMove", player_move}, {"MotionStart", motion_start}, {"SoundPlay", sound_play}, {"BeamStart", beam_start}, {"EffectManagerSetUp", puppets_widen_beams}, {"BeamSet", beam_set}, {"BeamMove", beam_move}, {"BeamStop", beam_stop}, {"MinimapUpdate", minimap_update}, {"SoundStop", sound_stop}, {"SoundStopAll", sound_stop_all}, {"EffectAt", effect_at}, {"EffectOn", effect_on}, {"EffectStop0", effect_stop<0xa4>}, {"EffectStop1", effect_stop<0xa8>}, {"EffectStop2", effect_stop<0x98>}, {"EffectStop3", effect_stop<0x9c>}, {"EffectStop4", effect_stop<0xc0>}, {"LifeDamage", life_damage},

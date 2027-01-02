@@ -55,6 +55,7 @@ bool pointer_held();
 void note_driving();
 bool driving();
 void toggle_fly();
+void fly(bool on);
 bool flying();
 
 }

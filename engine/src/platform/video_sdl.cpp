@@ -45,6 +45,7 @@
 #include "wp/perf_overlay.h"
 #include "wp/play_time.h"
 #include "wp/color.h"
+#include "wp/photo_mode.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
 #include "wp/ui_text.h"
@@ -200,11 +201,17 @@ void set_fullscreen(SDL_Window* window, bool enable) {
 }
 
 void note_press(int code) {
+    if (photo_mode::press(code)) {
+        return;
+    }
     if (code != 0 && input::bindings().has(keymap::Action::Screenshot, code)) {
         g_screenshot_requested = true;
     }
     if (code != 0 && input::bindings().has(keymap::Action::FlyCamera, code)) {
         free_camera::toggle_fly();
+    }
+    if (code != 0 && input::bindings().has(keymap::Action::Photo, code)) {
+        photo_mode::toggle();
     }
     if (code != 0 && input::bindings().has(keymap::Action::PlayerList, code)) {
         ghosts::toggle_list();
@@ -744,7 +751,7 @@ std::tm local_time() {
     return time;
 }
 
-void save_screenshot() {
+void save_screenshot(double aspect) {
     std::vector<uint32_t> pixels;
     uint32_t width = 0;
     uint32_t height = 0;
@@ -752,6 +759,7 @@ void save_screenshot() {
         return;
     }
     color::apply(pixels, color::current());
+    screenshot::to_shape(pixels, width, height, aspect);
     std::error_code error;
     std::filesystem::create_directories(screenshot::kFolder, error);
     std::tm time = local_time();
@@ -778,6 +786,9 @@ void save_screenshot() {
         }
         std::fprintf(stderr, ok ? "screenshot saved to %s\n" : "screenshot could not be written to %s\n", path.c_str());
         log::write("video", ok ? "screenshot saved to %s" : "screenshot could not be written to %s", path.c_str());
+        if (photo_mode::on()) {
+            photo_mode::photo_saved(ok);
+        }
     }).detach();
 }
 
@@ -787,8 +798,11 @@ void present_on_gpu(SDL_Window* window, double aspect) {
     if (window) {
         gx::render::present_frame(window, aspect);
     }
+    if (photo_mode::photo_ready()) {
+        save_screenshot(aspect);
+    }
     if (g_screenshot_requested.exchange(false)) {
-        save_screenshot();
+        save_screenshot(aspect);
     }
     if (!g_next_frame_path.empty()) {
         std::vector<uint32_t> pixels;

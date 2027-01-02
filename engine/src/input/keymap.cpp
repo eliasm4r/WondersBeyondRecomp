@@ -39,6 +39,7 @@ constexpr ActionInfo kActions[kActionCount] = {
     {"pointer", 0, "Ctrl"},
     {"overlay", 0, "F2"},
     {"fly_camera", 0, "F6"},
+    {"photo", 0, "F7"},
     {"player_list", 0, "F3"},
     {"chat", 0, "T"},
 };

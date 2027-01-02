@@ -50,6 +50,7 @@
 #include "wp/ghosts.h"
 #include "wp/hint.h"
 #include "wp/perf_overlay.h"
+#include "wp/photo_mode.h"
 #include "wp/screenshot.h"
 #include "wp/perf.h"
 #include "wp/settings.h"
@@ -1740,7 +1741,7 @@ int automatic_scale() {
 int requested_scale() {
     static const settings::LiveNumber scale("video.scale", "WP_SCALE");
     int wanted = scale();
-    return std::clamp(wanted == 0 ? automatic_scale() : wanted, 1, 6);
+    return photo_mode::scale(std::clamp(wanted == 0 ? automatic_scale() : wanted, 1, 6));
 }
 
 IDXGIAdapter* fastest_adapter() {

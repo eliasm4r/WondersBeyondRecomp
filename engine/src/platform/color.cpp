@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "wp/photo_mode.h"
 #include "wp/settings.h"
 
 namespace wp::color {
@@ -20,7 +21,7 @@ Adjust current() {
     static const settings::LiveNumber contrast(kContrast.key, nullptr);
     static const settings::LiveNumber saturation(kSaturation.key, nullptr);
     static const settings::LiveNumber gamma(kGamma.key, nullptr);
-    return {fraction(brightness, kBrightness), fraction(contrast, kContrast), fraction(saturation, kSaturation), fraction(gamma, kGamma)};
+    return photo_mode::filtered({fraction(brightness, kBrightness), fraction(contrast, kContrast), fraction(saturation, kSaturation), fraction(gamma, kGamma)});
 }
 
 bool neutral(const Adjust& adjust) {

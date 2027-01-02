@@ -60,6 +60,7 @@
 #include "wp/ghosts.h"
 #include "wp/hint.h"
 #include "wp/perf_overlay.h"
+#include "wp/photo_mode.h"
 #include "wp/screenshot.h"
 
 #include "gl_known_state.h"
@@ -2713,7 +2714,7 @@ void prepare_texture_pack() {
 int requested_scale() {
     static const settings::LiveNumber scale("video.scale", "WP_SCALE");
     int wanted = scale();
-    return std::clamp(wanted == 0 ? auto_scale() : wanted, 1, 6);
+    return photo_mode::scale(std::clamp(wanted == 0 ? auto_scale() : wanted, 1, 6));
 }
 
 void APIENTRY report_gl_message(GLenum, GLenum type, GLuint id, GLenum severity, GLsizei, const GLchar* message, const void*) {

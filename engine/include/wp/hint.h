@@ -2,6 +2,7 @@
 
 #include <cstdint>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "wp/options.h"
@@ -13,6 +14,9 @@ void busy(const char* label_key, const std::string& button);
 void hide();
 void tip(const char* label_key, const std::string& button, bool working = false);
 void clear_tip();
+// The keys of a mode and what they do: {key, what}.
+void keys(const std::vector<std::pair<std::string, std::string>>& list);
+options::Image keys_preview(const std::vector<std::pair<std::string, std::string>>& list, int client_height);
 void note(const std::vector<std::string>& lines, double progress);
 void clear_note();
 void toast(const std::string& title, const std::string& text, int tier, int earned, int total);

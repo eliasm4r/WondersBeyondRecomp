@@ -24,6 +24,7 @@
 #include "wp/gx.h"
 #include "wp/log.h"
 #include "wp/memory.h"
+#include "wp/photo_mode.h"
 
 namespace wp::game {
 
@@ -116,6 +117,10 @@ void add_scene_parameter(Cpu& c, HleFunction original) {
     original(c);
 }
 
+bool in_park() {
+    return g_scene == kScenePark;
+}
+
 bool hud_away() {
     constexpr auto kLoadingAfter = std::chrono::milliseconds(250);
     return std::chrono::steady_clock::now() - g_hud_drawn > kLoadingAfter;
@@ -138,6 +143,9 @@ void layout_draw(Cpu& c, HleFunction original) {
                    guest_text_is(c.r[3] + kLayoutName, "MnFdListQuiz") || guest_text_is(c.r[3] + kLayoutName, "MnFdBattleWindow")) {
             g_choice_step = g_hud_step;
         }
+    }
+    if (hud && photo_mode::on()) {
+        return;
     }
     if (minimap) {
         gx::mark_right_anchor(true);

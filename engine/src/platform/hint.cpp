@@ -36,7 +36,7 @@ constexpr double kEnterSeconds = 0.26;
 constexpr double kLeaveSeconds = 0.2;
 constexpr double kSlide = 46.0;
 
-enum class Look { Key, Textures, Achievement, Player };
+enum class Look { Key, Keys, Textures, Achievement, Player };
 enum class Motion { Still, Timed, Busy };
 
 using Time = std::chrono::steady_clock::time_point;
@@ -155,6 +155,40 @@ options::Image render_key(const Entry& entry, float scale) {
         canvas.text(face, menu_art::kWhite, entry.button, air + left, top, air + left + button, top + key_height, Align::Center, false);
     }
     canvas.text(face, menu_art::kInk, entry.lines[0], air + text_left, air, air + text_left + text + 1, air + height, Align::Left, false);
+    return finished(sheet);
+}
+
+options::Image render_keys(const Entry& entry, float scale) {
+    auto px = [&](double size) { return static_cast<int>(std::lround(size * scale)); };
+    constexpr size_t kPerRow = 3;
+    canvas::Face face = canvas::make_face(FontId::Heavy, px(21));
+    size_t count = entry.lines.size() / 2;
+    size_t rows = (count + kPerRow - 1) / kPerRow;
+    auto cap_width = [&](size_t i) { return std::max(px(44), width_of(face, entry.lines[i * 2]) + px(24)); };
+    int columns[kPerRow] = {};
+    for (size_t i = 0; i < count; i++) {
+        columns[i % kPerRow] = std::max(columns[i % kPerRow], cap_width(i) + px(10) + width_of(face, entry.lines[i * 2 + 1]) + px(28));
+    }
+    int width = px(20) + columns[0] + columns[1] + columns[2];
+    int line = px(46);
+    int height = px(28) + line * static_cast<int>(rows);
+    Sheet sheet = hint::sheet(scale, width, height);
+    Canvas& canvas = sheet.canvas;
+    int air = px(kAir);
+    menu_art::panel(canvas, air, air, air + width, air + height, px(22), px(4));
+    for (size_t i = 0; i < count; i++) {
+        int left = air + px(20);
+        for (size_t column = 0; column < i % kPerRow; column++) {
+            left += columns[column];
+        }
+        int top = air + px(14) + line * static_cast<int>(i / kPerRow) + px(4);
+        int bottom = top + line - px(8);
+        int cap = cap_width(i);
+        canvas.fill_round(left, top, left + cap, bottom, px(10), menu_art::kOrangeEdge);
+        canvas.fill_round(left + px(2), top + px(2), left + cap - px(2), bottom - px(2), px(8), menu_art::kOrange);
+        canvas.text(face, menu_art::kWhite, entry.lines[i * 2], left, top, left + cap, bottom, Align::Center, false);
+        canvas.text(face, menu_art::kInk, entry.lines[i * 2 + 1], left + cap + px(10), top, left + columns[i % kPerRow], bottom, Align::Left, false);
+    }
     return finished(sheet);
 }
 
@@ -299,6 +333,8 @@ options::Image render(const Entry& entry, int client_height) {
     }
     float scale = scale_for(client_height);
     switch (entry.look) {
+    case Look::Keys:
+        return render_keys(entry, scale);
     case Look::Textures:
         return render_textures(entry, scale);
     case Look::Achievement:
@@ -359,6 +395,17 @@ void refresh(std::unique_lock<std::mutex>& lock) {
         g_changed = true;
         return;
     }
+}
+
+Entry keys_entry(const std::vector<std::pair<std::string, std::string>>& list) {
+    Entry entry;
+    entry.on = true;
+    entry.look = Look::Keys;
+    for (const auto& [key, what] : list) {
+        entry.lines.push_back(key);
+        entry.lines.push_back(what);
+    }
+    return entry;
 }
 
 int step_of(double progress, int steps) {
@@ -518,6 +565,16 @@ void tip(const char* label_key, const std::string& button, bool working) {
     g_tip.steps = kBusySteps;
     g_tip.started = std::chrono::steady_clock::now();
     refresh(lock);
+}
+
+void keys(const std::vector<std::pair<std::string, std::string>>& list) {
+    std::unique_lock<std::mutex> lock(g_mutex);
+    g_tip = keys_entry(list);
+    refresh(lock);
+}
+
+options::Image keys_preview(const std::vector<std::pair<std::string, std::string>>& list, int client_height) {
+    return render(keys_entry(list), client_height);
 }
 
 void clear_tip() {

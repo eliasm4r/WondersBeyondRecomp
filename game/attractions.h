@@ -16,5 +16,6 @@ void layout_draw(Cpu& c, HleFunction original);
 
 // True while the game draws no hearts, map or berries, as on its loading screens.
 bool hud_away();
+bool in_park();
 
 }

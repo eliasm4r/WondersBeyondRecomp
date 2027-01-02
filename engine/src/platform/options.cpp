@@ -24,6 +24,7 @@
 #include "wp/hd_textures.h"
 #include "wp/keymap.h"
 #include "wp/padmap.h"
+#include "wp/photo_mode.h"
 #include "wp/play_time.h"
 #include "wp/ghosts.h"
 #include "wp/online.h"
@@ -129,6 +130,7 @@ constexpr const char* kResetColors = "video.colors_reset";
 constexpr const char* kPickEffects = "video.effects_parts";
 constexpr const char* kAutoSetup = "video.auto_setup";
 constexpr const char* kFlyCamera = "cheats.fly_camera";
+constexpr const char* kPhotoMode = "game.photo_mode";
 constexpr const char* kUpdate = "system.update";
 
 constexpr const char* kCloudStatus = "saves.cloud_status";
@@ -743,12 +745,13 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
         return keys;
     }
     case 1: {
-        std::vector<std::string> keys = {"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", kPlayTime};
+        std::vector<std::string> keys = {kPhotoMode, "game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", kPlayTime};
         if (kPhone || kConsole) {
             keys.erase(std::find(keys.begin(), keys.end(), "system.discord"));
         }
         if (kConsole) {
             keys.erase(std::find(keys.begin(), keys.end(), "game.save_photos"));
+            keys.erase(keys.begin());
         }
         return keys;
     }
@@ -845,7 +848,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
 }
 
 Kind kind(const std::string& key) {
-    if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kPickEffects || key == kAutoSetup || key == kHdTextures || key == kFlyCamera || key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel || key == kCloudCreate || key == kCloudEnter ||
+    if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kPickEffects || key == kAutoSetup || key == kPhotoMode || key == kHdTextures || key == kFlyCamera || key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel || key == kCloudCreate || key == kCloudEnter ||
         key == kCloudAdd || key == kCloudErase || key == kCloudCancel || key == kCloudKeepHere || key == kCloudKeepOther || key == kCloudOff || key == kOnlineName ||
         key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
@@ -870,7 +873,7 @@ Kind kind(const std::string& key) {
 }
 
 bool live(const std::string& key) {
-    if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.") || starts_with(key, "video.fx_") || key == kPickEffects || key == kAutoSetup || starts_with(key, kAchievementPrefix) || key == kAchievementCount) {
+    if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.") || starts_with(key, "video.fx_") || key == kPickEffects || key == kAutoSetup || key == kPhotoMode || starts_with(key, kAchievementPrefix) || key == kAchievementCount) {
         return true;
     }
     for (const char* entry : kLiveKeys) {
@@ -1309,6 +1312,8 @@ std::vector<Row> Menu::rows() const {
             row.value = ui::label("video.auto.start");
         } else if (key == kPickEffects) {
             row.value = ui::label(g_picking_effects ? "menu.pick.close" : "menu.pick");
+        } else if (key == kPhotoMode) {
+            row.value = kPhone ? ui::label("video.auto.start") : shown_value("keys.photo", settings::text("keys.photo", nullptr));
         } else if (key == kFlyCamera) {
             row.value = shown_value("keys.fly_camera", settings::text("keys.fly_camera", nullptr));
         } else if (row.kind != Kind::Button) {
@@ -1511,6 +1516,11 @@ std::string Menu::handle(Action action) {
                     auto_setup::start();
                     open_ = false;
                 }
+                return "";
+            }
+            if (key == kPhotoMode) {
+                photo_mode::toggle();
+                open_ = false;
                 return "";
             }
             if (key == kFlyCamera) {

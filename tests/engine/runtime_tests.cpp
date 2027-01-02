@@ -57,6 +57,7 @@
 #include "wp/frame_pacing.h"
 #include "wp/free_camera.h"
 #include "wp/perf.h"
+#include "wp/photo_mode.h"
 #include "wp/perf_overlay.h"
 #include "wp/play_time.h"
 #include "wp/input.h"
@@ -2609,7 +2610,7 @@ void test_options_menu() {
     CHECK(wp::options::shown_value("video.effects", "0") == "Off" && wp::options::shown_value("video.effects", "2") == "High");
     CHECK(std::strcmp(wp::ui::label("video.colors_reset", wp::ui::Language::French), "Couleurs d'origine") == 0);
     CHECK(std::strcmp(wp::ui::label("video.brightness", wp::ui::Language::French), "Luminosité") == 0);
-    CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", "stats.play_time"}));
+    CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.photo_mode", "game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", "stats.play_time"}));
     CHECK((wp::options::tab_keys(7) == std::vector<std::string>{"saves.cloud_status", "saves.cloud_create", "saves.cloud_enter", "saves.backups"}));
     CHECK((wp::options::tab_keys(2) == std::vector<std::string>{"audio.volume", "audio.mute", "audio.wiimote_speaker"}));
     CHECK((wp::options::tab_keys(6) == std::vector<std::string>{"cheats.fly_camera", "cheats.need_save"}));
@@ -2700,25 +2701,25 @@ void test_options_menu() {
     CHECK(menu.handle(wp::options::Action::TabNext).empty());
     CHECK(menu.tab() == 1 && menu.selection() == 0);
     rows = menu.rows();
-    CHECK(rows[0].key == "game.text_speed" && rows[0].kind == wp::options::Kind::Choice && rows[0].live && rows[0].value == "Original");
-    menu.select(0);
+    CHECK(rows[1].key == "game.text_speed" && rows[1].kind == wp::options::Kind::Choice && rows[1].live && rows[1].value == "Original");
+    menu.select(1);
     CHECK(menu.handle(wp::options::Action::Next) == "game.text_speed" && wp::settings::number("game.text_speed", nullptr) == 2);
-    CHECK(menu.rows()[0].value == "2x");
+    CHECK(menu.rows()[1].value == "2x");
     CHECK(menu.handle(wp::options::Action::Next) == "game.text_speed" && menu.handle(wp::options::Action::Next) == "game.text_speed");
-    CHECK(wp::settings::number("game.text_speed", nullptr) == 0 && menu.rows()[0].value == "Instant");
+    CHECK(wp::settings::number("game.text_speed", nullptr) == 0 && menu.rows()[1].value == "Instant");
     wp::settings::store("game.text_speed", "1");
     rows = menu.rows();
-    CHECK(rows[1].key == "game.skip_movies" && rows[1].kind == wp::options::Kind::Toggle && rows[1].live);
+    CHECK(rows[2].key == "game.skip_movies" && rows[2].kind == wp::options::Kind::Toggle && rows[2].live);
     CHECK(wp::settings::flag("game.skip_movies", nullptr));
-    CHECK(rows[2].key == "game.button_icons" && rows[2].kind == wp::options::Kind::Toggle && rows[2].live);
+    CHECK(rows[3].key == "game.button_icons" && rows[3].kind == wp::options::Kind::Toggle && rows[3].live);
     CHECK(wp::settings::flag("game.button_icons", nullptr));
-    CHECK(rows[3].key == "game.save_photos" && rows[3].kind == wp::options::Kind::Toggle && rows[3].live);
+    CHECK(rows[4].key == "game.save_photos" && rows[4].kind == wp::options::Kind::Toggle && rows[4].live);
     CHECK(wp::settings::flag("game.save_photos", nullptr));
-    CHECK(rows[4].key == "game.hard_mode" && rows[4].kind == wp::options::Kind::Toggle && rows[4].live);
+    CHECK(rows[5].key == "game.hard_mode" && rows[5].kind == wp::options::Kind::Toggle && rows[5].live);
     CHECK(!wp::settings::flag("game.hard_mode", nullptr));
-    menu.select(6);
+    menu.select(7);
     rows = menu.rows();
-    CHECK(rows[6].kind == wp::options::Kind::Info && !rows[6].value.empty() && rows[6].live);
+    CHECK(rows[7].kind == wp::options::Kind::Info && !rows[7].value.empty() && rows[7].live);
     CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.handle(wp::options::Action::Next).empty());
     CHECK(menu.handle(wp::options::Action::Previous).empty() && !menu.capturing());
 
@@ -3368,6 +3369,42 @@ void test_perf_overlay() {
     CHECK(!wp::options::menu_capturing());
 }
 
+void test_photo_mode() {
+    using namespace wp;
+    std::vector<uint32_t> narrow = {0xFF000000, 0xFF0000FF, 0xFF0000FF, 0xFF000000};
+    uint32_t narrow_width = 2;
+    screenshot::to_shape(narrow, narrow_width, 2, 2.0);
+    CHECK(narrow_width == 4 && narrow.size() == 8 && narrow[0] == 0xFF000000 && narrow[3] == 0xFF0000FF && narrow[1] > narrow[0] && narrow[1] < narrow[2] && narrow[7] == 0xFF000000);
+    CHECK(!photo_mode::press('H') && photo_mode::scale(3) == 3 && photo_mode::lens().zoom == 1.0f);
+    free_camera::note_driving();
+    photo_mode::toggle();
+    CHECK(photo_mode::on() && free_camera::flying());
+    CHECK(photo_mode::press(keymap::kWheelUp) && photo_mode::lens().zoom > 1.0f);
+    for (int i = 0; i < 99; i++) {
+        photo_mode::press(keymap::kWheelDown);
+    }
+    CHECK(photo_mode::lens().zoom > 0.5f && photo_mode::lens().zoom < 1.0f);
+    CHECK(color::neutral(photo_mode::filtered({})));
+    for (int i = 0; i < photo_mode::kFilters - 1; i++) {
+        photo_mode::press('3');
+    }
+    CHECK(photo_mode::filtered({}).saturation == 0.0f);
+    photo_mode::press('3');
+    CHECK(color::neutral(photo_mode::filtered({})));
+    CHECK(!photo_mode::photo_ready() && photo_mode::scale(2) == 2);
+    photo_mode::press(13);
+    CHECK(photo_mode::scale(2) == 4 && photo_mode::scale(5) == 6 && !photo_mode::photo_ready());
+    std::this_thread::sleep_for(std::chrono::milliseconds(550));
+    CHECK(photo_mode::photo_ready() && !photo_mode::photo_ready() && photo_mode::scale(2) == 2);
+    photo_mode::press(27);
+    CHECK(!photo_mode::on() && !free_camera::flying() && color::neutral(photo_mode::filtered({})));
+    options::Image keys = hint::keys_preview({{"Enter", "take the photo"}, {"Wheel", "zoom"}, {"1  2", "tilt"}, {"3", "filter: black and white"}, {"H", "hide this"}, {"Esc", "leave"}}, 1080);
+    CHECK(keys.width > 300 && keys.width < 1400 && keys.height > 60 && keys.height < 240);
+    if (const char* prefix = std::getenv("WP_MENU_PNG")) {
+        save_menu_png(keys, std::string(prefix) + "_photo_keys.png");
+    }
+}
+
 void test_auto_setup() {
     using wp::auto_setup::Choice;
     CHECK((wp::auto_setup::choices(true, 4) == std::vector<Choice>{{2, 0}, {2, 2}, {1, 0}, {1, 3}, {0, 0}, {0, 3}, {0, 2}, {0, 1}}));
@@ -3840,6 +3877,7 @@ int main() {
     test_frame_pacing();
     test_update_check();
     test_system_stats();
+    test_photo_mode();
     test_auto_setup();
     test_options_render();
     test_perf_overlay();

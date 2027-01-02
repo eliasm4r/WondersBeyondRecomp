@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -25,6 +26,27 @@ std::string stamped(const char* prefix, const std::tm& time) {
     return std::string(prefix) + stamp;
 }
 
+}
+
+void to_shape(std::vector<uint32_t>& pixels, uint32_t& width, uint32_t height, double aspect) {
+    uint32_t wanted = static_cast<uint32_t>(std::lround(height * aspect));
+    if (wanted == width || width < 2 || wanted < 2 || pixels.size() < static_cast<size_t>(width) * height) {
+        return;
+    }
+    std::vector<uint32_t> shaped(static_cast<size_t>(wanted) * height);
+    for (uint32_t x = 0; x < wanted; x++) {
+        double at = std::clamp((x + 0.5) * width / wanted - 0.5, 0.0, width - 1.0);
+        uint32_t left = std::min(static_cast<uint32_t>(at), width - 2);
+        uint32_t part = static_cast<uint32_t>((at - left) * 256.0);
+        for (uint32_t y = 0; y < height; y++) {
+            const uint32_t* from = &pixels[static_cast<size_t>(y) * width + left];
+            uint32_t even = (((from[0] & 0xFF00FF) * (256 - part) + (from[1] & 0xFF00FF) * part) >> 8) & 0xFF00FF;
+            uint32_t odd = ((from[0] >> 8 & 0xFF00FF) * (256 - part) + (from[1] >> 8 & 0xFF00FF) * part) & 0xFF00FF00;
+            shaped[static_cast<size_t>(y) * wanted + x] = even | odd;
+        }
+    }
+    pixels = std::move(shaped);
+    width = wanted;
 }
 
 uint32_t recent_level(uint32_t width) {

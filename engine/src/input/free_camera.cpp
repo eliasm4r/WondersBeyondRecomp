@@ -222,6 +222,10 @@ void toggle_fly() {
     g_fly = !g_fly.load();
 }
 
+void fly(bool on) {
+    g_fly = on;
+}
+
 bool flying() {
     return g_fly.load();
 }
