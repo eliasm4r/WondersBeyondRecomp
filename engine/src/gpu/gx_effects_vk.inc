@@ -98,9 +98,25 @@ VkShaderModule effects_module(const char* name, int level) {
 }
 
 /// A render pass with one or two colors, or none. What the picture held is kept unless it is cleared.
+bool drawn_and_read(VkFormat format, bool shrunk) {
+    VkFormatFeatureFlags needed = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
+    if (shrunk) {
+        needed |= VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
+    }
+    VkFormatProperties properties{};
+    vkGetPhysicalDeviceFormatProperties(g_vk.physical, format, &properties);
+    return (properties.optimalTilingFeatures & needed) == needed;
+}
+
+/// The small format of the glow is the only one that Vulkan does not promise: a larger one stands in for it.
+VkFormat usable(VkFormat format) {
+    static const bool glow = drawn_and_read(kFxGlow, true);
+    return format == kFxGlow && !glow ? kFxLight : format;
+}
+
 VkRenderPass effects_render_pass(std::initializer_list<VkFormat> colors, bool depth, bool clear) {
     std::array<uint64_t, 5> key{colors.size(), 0, 0, depth, clear};
-    std::copy(colors.begin(), colors.end(), key.begin() + 1);
+    std::transform(colors.begin(), colors.end(), key.begin() + 1, usable);
     VkRenderPass& pass = g_effects_passes[key];
     if (pass) {
         return pass;
@@ -120,7 +136,7 @@ VkRenderPass effects_render_pass(std::initializer_list<VkFormat> colors, bool de
         count++;
     };
     for (VkFormat format : colors) {
-        attach(format, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
+        attach(usable(format), VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL);
     }
     if (depth) {
         attach(g_vk.depth_format, VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
@@ -177,6 +193,7 @@ VkImageView effects_view(const Image& image, uint32_t layer) {
 }
 
 bool effects_image(EffectsImage& image, uint32_t width, uint32_t height, VkFormat format, bool smaller = false) {
+    format = usable(format);
     width = std::max(width, 1u);
     height = std::max(height, 1u);
     if (image.image && image.width == width && image.height == height) {
@@ -201,16 +218,30 @@ bool effects_image(EffectsImage& image, uint32_t width, uint32_t height, VkForma
 /// The formats that the effects need, drawn into and read between their pixels.
 bool effects_possible() {
 #ifdef WP_VK_EFFECTS
-    auto can = [](VkFormat format, VkFormatFeatureFlags needed) {
-        VkFormatProperties properties{};
-        vkGetPhysicalDeviceFormatProperties(g_vk.physical, format, &properties);
-        return (properties.optimalTilingFeatures & needed) == needed;
+    VkFormatProperties depth{};
+    vkGetPhysicalDeviceFormatProperties(g_vk.physical, g_vk.depth_format, &depth);
+    const VkPhysicalDeviceLimits& limits = g_vk.properties.limits;
+    const std::pair<const char*, bool> needs[] = {
+        {"blending of its own for each picture", g_vk.independent_blend},
+        {"copies of its depth", g_vk.depth_copies},
+        {"enough pictures in one shader", limits.maxPerStageDescriptorSampledImages >= kEffectsSources},
+        {"large enough pictures", limits.maxImageDimension2D >= kSunMapSize},
+        {"color pictures", drawn_and_read(kFxColor, true)},
+        {"depth values in pictures", drawn_and_read(kFxDepth, true)},
+        {"glow pictures", drawn_and_read(usable(kFxGlow), true)},
+        {"height pictures", drawn_and_read(kFxHeight, true)},
+        {"light pictures", drawn_and_read(kFxLight, false)},
+        {"amount pictures", drawn_and_read(kFxAmount, false)},
+        {"soft reads of its depth", (depth.optimalTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT) != 0},
     };
-    const VkFormatFeatureFlags drawn = VK_FORMAT_FEATURE_COLOR_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT;
-    const VkFormatFeatureFlags shrunk = drawn | VK_FORMAT_FEATURE_BLIT_SRC_BIT | VK_FORMAT_FEATURE_BLIT_DST_BIT;
-    return g_vk.independent_blend && g_vk.depth_copies && g_vk.properties.limits.maxPerStageDescriptorSampledImages >= kEffectsSources &&
-           g_vk.properties.limits.maxImageDimension2D >= kSunMapSize && can(kFxColor, shrunk) && can(kFxDepth, shrunk) && can(kFxGlow, shrunk) && can(kFxHeight, shrunk) &&
-           can(kFxLight, drawn) && can(kFxAmount, drawn) && can(g_vk.depth_format, VK_FORMAT_FEATURE_SAMPLED_IMAGE_FILTER_LINEAR_BIT);
+    bool all = true;
+    for (const auto& [name, there] : needs) {
+        if (!there) {
+            log::write("video", "the better graphics need something this graphics card lacks: %s", name);
+            all = false;
+        }
+    }
+    return all;
 #else
     return false;
 #endif
