@@ -56,6 +56,19 @@ static const float unit = 8;
 static const float pi = 3.14159265;
 static const float sky_distance = int(switches.z + 0.5) == 9003 ? 300 : 2600;
 
+// Vulkan keeps the depth the other way around, and its screen goes down.
+#ifdef VULKAN
+static const float screen_up = -1;
+float scene_depth(float depth) {
+    return 1 - depth;
+}
+#else
+static const float screen_up = 1;
+float scene_depth(float depth) {
+    return depth;
+}
+#endif
+
 struct Input {
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
@@ -373,7 +386,7 @@ float2 centered(float2 uv) {
 }
 
 float depth_at(float2 uv) {
-    return depth_source.SampleLevel(linear_clamp, centered(uv), 0);
+    return scene_depth(depth_source.SampleLevel(linear_clamp, centered(uv), 0));
 }
 
 float3 eye_here(float2 uv) {
@@ -545,7 +558,7 @@ struct Carved {
 
 Carved relief_main(Input input) {
     Carved result;
-    float depth = flat_depth.SampleLevel(linear_clamp, centered(input.uv), 0);
+    float depth = scene_depth(flat_depth.SampleLevel(linear_clamp, centered(input.uv), 0));
     float3 world = to_world(eye_at(input.uv, depth));
     float2 at = (world.xz - relief.xy) / relief.z;
     float edge = max(abs(at.x), abs(at.y));
@@ -589,7 +602,7 @@ Carved relief_main(Input input) {
     float3 top = hit + plane * ((0.75 - h) * tall);
     float3 top_eye = turn_to_eye(top - eye_place.xyz);
     float2 from = uv_of(top_eye);
-    float3 seen = eye_at(from, flat_depth.SampleLevel(linear_clamp, centered(from), 0));
+    float3 seen = eye_at(from, scene_depth(flat_depth.SampleLevel(linear_clamp, centered(from), 0)));
     bool found = all(from > 0) && all(from < 1) && abs(to_world(seen).y - top.y) < 0.05 + away * 0.002 && abs(seen.z - top_eye.z) < 0.5 + away * 0.02;
     float3 c = found ? color_source.SampleLevel(linear_clamp, from, 0).rgb : relief_source.SampleLevel(linear_clamp, relief_uv(top.xz), lod).rgb;
 
@@ -608,7 +621,7 @@ Carved relief_main(Input input) {
     result.color = float4(c * lerp(0.58, 1, cavity), 1);
     result.relief = float4(normal.xz * 0.5 + 0.5, 1 - saturate(hidden * 5), 0.5 + 0.5 * h);
     float z = min(turn_to_eye(hit - eye_place.xyz).z, -0.01);
-    result.depth = range.w + range.x * range.z + range.y * range.z / z;
+    result.depth = scene_depth(range.w + range.x * range.z + range.y * range.z / z);
     return result;
 }
 
@@ -1703,7 +1716,7 @@ float4 to_screen(float3 world) {
     float3 eye = turn_to_eye(world - eye_place.xyz);
     float w = -eye.z;
     float depth = range.w + range.x * range.z + range.y * range.z / min(eye.z, -0.01);
-    return float4((lens.x * eye.x + lens.y * eye.z) * screen.x + w * screen.y, (lens.z * eye.y + lens.w * eye.z) * screen.z + w * screen.w, depth * w, w);
+    return float4((lens.x * eye.x + lens.y * eye.z) * screen.x + w * screen.y, ((lens.z * eye.y + lens.w * eye.z) * screen.z + w * screen.w) * screen_up, scene_depth(depth) * w, w);
 }
 
 Blade grass_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
@@ -1920,7 +1933,7 @@ Carved stone_main(Stone stone) {
     float ridge = stone.color.a > 0 ? 0.82 + 0.18 * sin(atan2(on.z, on.x + 1.1) * 22) : 0.85 + 0.3 * noise2(on.xz * 4 + stone.shape.w * 9);
     result.color = float4(saturate(stone.color.rgb * ridge * (0.55 + 0.45 * saturate(on.y * 1.6))), 1);
     result.relief = float4(normal.xz * 0.5 + 0.5, 1, 1);
-    result.depth = depth;
+    result.depth = scene_depth(depth);
     return result;
 }
 
@@ -2129,7 +2142,7 @@ float3 world_of(float4 position) {
     float3 eye;
     eye.z = -position.w;
     eye.x = ((position.x - position.w * screen.y) / screen.x - lens.y * eye.z) / lens.x;
-    eye.y = ((position.y - position.w * screen.w) / screen.z - lens.w * eye.z) / lens.z;
+    eye.y = ((position.y * screen_up - position.w * screen.w) / screen.z - lens.w * eye.z) / lens.z;
     return to_world(eye);
 }
 
@@ -2151,7 +2164,7 @@ void leaf_grow(triangle Drawn corners[3], uint turn : SV_GSInstanceID, inout Tri
     normal *= dot(normal, eye_place.xyz - middle) < 0 ? -1 : 1;
     float near = saturate(1 - away / 420);
     float wanted = min(area * (HIGH ? 0.55 : 0.28) * near * near, 48);
-    float long = sqrt(clamp(area / max(wanted, 1), 1.2, 9)) * 1.25;
+    float reach_along = sqrt(clamp(area / max(wanted, 1), 1.2, 9)) * 1.25;
     float2 key = frac((corners[0].uv[0].xy + corners[1].uv[0].xy * 1.7 + corners[2].uv[0].xy * 2.3) * 7.31) * 91;
     float time = switches.w;
     for (int i = 0; i < 6; i++) {
@@ -2168,7 +2181,7 @@ void leaf_grow(triangle Drawn corners[3], uint turn : SV_GSInstanceID, inout Tri
         float3 sway = float3(sin(time * 2.1 + root.x * 0.2 + seed.x * 5), 0.5 * sin(time * 2.9 + seed.y * 20), sin(time * 1.7 + root.z * 0.2 + seed.z * 5)) * 0.16 * wind;
         float3 way = normalize(normal * (0.55 + 0.7 * seed.x) + float3(0, -0.55, 0) + (seed - 0.5) * 1.3 + sway);
         float3 side = normalize(cross(way, normalize(normal + (seed.zxy - 0.5) * 1.1)));
-        float size = long * (0.7 + 0.6 * seed.y);
+        float size = reach_along * (0.7 + 0.6 * seed.y);
         float3 spots[4] = {root - normal * size * 0.15, root + way * size * 0.42 + side * size * 0.24, root + way * size * 0.42 - side * size * 0.24, root + way * size};
         static const float shades[4] = {0.62, 1.0, 0.92, 1.22};
         Drawn leaf;
@@ -2188,7 +2201,7 @@ void leaf_grow(triangle Drawn corners[3], uint turn : SV_GSInstanceID, inout Tri
 }
 
 float water_main(float4 position : SV_Position) : SV_Target {
-    return position.z;
+    return scene_depth(position.z);
 }
 
 struct Behind {
@@ -2200,7 +2213,7 @@ Behind behind_main(float4 position : SV_Position) {
     int3 at = int3(position.xy, 0);
     Behind behind;
     behind.color = color_source.Load(at);
-    behind.depth = depth_source.Load(at);
+    behind.depth = scene_depth(depth_source.Load(at));
     float water = water_source.Load(at);
     clip(water > 0 && water >= behind.depth ? -1 : 1);
     return behind;

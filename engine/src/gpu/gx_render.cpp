@@ -40,7 +40,7 @@
 #include "wp/game.h"
 #include "wp/gx_state.h"
 #include "gx_effects_shader.h"
-#include "gx_effects_textures.h"
+#include "gx_effects.h"
 #include "gx_framegen_shader.h"
 #include "wp/attraction.h"
 #include "wp/disc.h"
@@ -845,7 +845,7 @@ struct Device {
     bool ready = false;
 };
 
-struct BatchState {
+struct BatchState : Surface {
     Constants constants;
     // Owned references: a later texture lookup may replace the cache entry a view came from.
     ID3D11ShaderResourceView* views[kTextureMaps] = {};
@@ -857,13 +857,6 @@ struct BatchState {
     uint32_t bottom_right = 0;
     uint32_t scissor_offset = 0;
     int canvas_kind = kInPicture;
-    bool water = false;
-    bool falls = false;
-    bool leaves = false;
-    bool casts = false;
-    bool solid = false;
-    bool decal = false;
-    bool sky = false;
 };
 
 struct PendingBatch : BatchState {
@@ -928,24 +921,6 @@ struct RunDraw {
 struct RecordedRun {
     RunDraw draw;
     uint32_t match = ~0u;
-};
-
-struct EffectsCamera {
-    float lens[4] = {};
-    float screen[4] = {};
-    float range[4] = {};
-    float size[4] = {};
-    float sun[4] = {};
-    float switches[4] = {};
-    float world_from_eye[4][4] = {};
-    float sun_from_world[2][4][4] = {};
-    float eye_place[4] = {};
-    float ground[4] = {};
-    float relief[4] = {};
-    uint32_t parts[4] = {~0u, 0, 0, 0};
-    float hour[4] = {};
-    float weather[4] = {};
-    float star[4] = {};
 };
 
 struct RecordedCommand {
@@ -1924,12 +1899,6 @@ ID3D11ShaderResourceView* custom_texture(const std::string& key, bool mipmaps) {
     return custom.view;
 }
 
-TextureKind kind_of(const custom_textures::TextureName& name) {
-    uint64_t hash = std::strtoull(name.texture.c_str(), nullptr, 16);
-    auto holds = [hash](const auto& hashes) { return std::find(std::begin(hashes), std::end(hashes), hash) != std::end(hashes); };
-    return holds(kFallsTextures) ? kFallsTexture : holds(kLeafTextures) ? kLeafTexture : kPlainTexture;
-}
-
 /// What the last texture that texture_for() gave shows.
 TextureKind g_texture_kind = kPlainTexture;
 
@@ -2408,7 +2377,6 @@ ID3D11Buffer* constant_buffer(const void* data, size_t size) {
     return found->second.buffer;
 }
 
-enum ExtraPass { kNoExtra, kExtraWater, kExtraFalls, kExtraFallsDepth, kExtraLeaves, kExtraSunNear, kExtraSunFar, kExtraGround, kExtraRelief, kExtraPasses };
 extern int g_extra_pass;
 extern bool g_effects_world;
 extern uint64_t g_fog_frame;
@@ -2420,6 +2388,7 @@ bool extra_wanted(const BatchState& batch, int pass);
 void extra_state(bool moved);
 void keep_behind_water(const BatchState& batch);
 bool falls_taken(const BatchState& batch);
+Surface surface_of(uint32_t kinds, const Constants& constants, const AlphaTestResult& alpha_test, uint32_t& blend, uint32_t& depth);
 bool effects_wanted();
 
 void set_batch_state(const BatchState& pending, bool moved);
@@ -2885,26 +2854,10 @@ void select_batch() {
     uint32_t blend = (bp[0x41] & 0xFFFF) | (static_cast<uint32_t>(pixel_format == 1) << 16) | (((bp[0x42] >> 8) & 1) << 17) |
                      (static_cast<uint32_t>(!alpha_test.can_pass) << 18);
     uint32_t depth = bp[0x40] & 0x1F;
-    // Over the finished world the game lays a filter with the colors of its own hour, the only solid thing there without fog: it goes when the player chose another light.
-    if (g_effects_world && g_effects_done && (blend & 1) == 0 && (((bp[0xF1] >> 21) & 7) == 0 || disc::current_field() == 801) && other_light()) {
-        blend &= ~0x18u;
-        depth &= ~0x10u;
-    }
+    Surface surface = surface_of(kinds, constants, alpha_test, blend, depth);
     bool early_depth = (depth & 1) != 0 && (bp[0x43] & (1u << 6)) != 0 && alpha_test.can_pass && alpha_test.can_fail;
-    bool falls = g_effects_world && (kinds & kFallsTexture) != 0;
-    bool water = g_effects_world && !falls && (constants.indirect[0] & 7) != 0;
-    // The painted sky of the dream world is the only thing there without fog nor light: pushed to the far end, the effects paint over it.
-    uint32_t zone = disc::current_field();
-    bool sky = g_effects_world && (zone / 100 == 6 || zone / 1000 == 6) && ((bp[0xF1] >> 21) & 7) == 0 && xf_registers()[0x100E] == 0x701 && depth == 0x17;
-    // Elsewhere it is the only thing without fog; in these zones a part of it stands nearer than the far hills.
-    sky = sky || (g_effects_world && (zone == 302 || zone == 401 || zone == 402) && ((bp[0xF1] >> 21) & 7) == 0 && (depth & 17) == 17 && (blend & 1) == 0 && g_frame - g_fog_frame < 3 && effects_wanted());
-    bool casts = g_effects_world && !water && !sky && (depth & 1) != 0 && (depth & 16) != 0 && (blend & 1) == 0;
-    bool solid = casts && !alpha_test.can_fail;
-    bool leaves = casts && (kinds & kLeafTexture) != 0;
-    // Rails and path edges are laid on the ground with ordinary transparency.
-    bool decal = g_effects_world && !water && !falls && (depth & 1) != 0 && (blend & 1) != 0 && ((blend >> 5) & 0x3F) == (5 | 4 << 3);
     bool same = !batch_empty() && pending.blend == blend && pending.depth == depth && pending.early_depth == early_depth && pending.top_left == bp[0x20] &&
-                pending.bottom_right == bp[0x21] && pending.scissor_offset == bp[kBpScissorOffset] && pending.canvas_kind == g_canvas_kind && pending.water == water && pending.falls == falls && pending.casts == casts && pending.sky == sky && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
+                pending.bottom_right == bp[0x21] && pending.scissor_offset == bp[kBpScissorOffset] && pending.canvas_kind == g_canvas_kind && static_cast<const Surface&>(pending) == surface && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
                 std::memcmp(pending.views, views, sizeof views) == 0 && std::memcmp(pending.samplers, samplers, sizeof samplers) == 0;
     if (same) {
         for (ID3D11ShaderResourceView*& view : views) {
@@ -2925,13 +2878,7 @@ void select_batch() {
         pending.bottom_right = bp[0x21];
         pending.scissor_offset = bp[kBpScissorOffset];
         pending.canvas_kind = g_canvas_kind;
-        pending.water = water;
-        pending.falls = falls;
-        pending.leaves = leaves;
-        pending.casts = casts;
-        pending.solid = solid;
-        pending.decal = decal;
-        pending.sky = sky;
+        static_cast<Surface&>(pending) = surface;
     }
     batched_serial = register_serial();
     batched_epoch = g_texture_epoch;

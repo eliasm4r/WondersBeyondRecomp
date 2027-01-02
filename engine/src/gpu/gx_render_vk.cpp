@@ -1,6 +1,7 @@
 #include "wp/gx_render.h"
 #include "wp/gx.h"
 
+#include "gx_effects.h"
 #include "gx_render_common.h"
 #include "../platform/gl_window.h"
 
@@ -36,8 +37,10 @@
 #include <unordered_map>
 #include <vector>
 
+#include "wp/attraction.h"
 #include "wp/color.h"
 #include "wp/custom_textures.h"
+#include "wp/disc.h"
 #include "wp/frame_pacing.h"
 #include "wp/game.h"
 #include "wp/gx_state.h"
@@ -51,6 +54,7 @@
 #include "wp/photo_mode.h"
 #include "wp/screenshot.h"
 #include "wp/settings.h"
+#include "wp/sky.h"
 #ifndef __SWITCH__
 #include "wp/titlebar.h"
 #endif
@@ -118,6 +122,22 @@ struct ShaderCode {
 
 #include "vk_sized_shaders.inc"
 
+#ifdef WP_VK_EFFECTS
+struct EffectsCode {
+    const char* name;
+    ShaderCode level[2];
+};
+
+#include "vk_effects_shaders.inc"
+
+const uint32_t kTevSunVertexCode[] =
+#include "vk_tev_sun_vert.inc"
+    ;
+const uint32_t kRunSunVertexCode[] =
+#include "vk_run_sun_vert.inc"
+    ;
+#endif
+
 #ifdef __SWITCH__
 using HostWindow = void; // An NWindow.
 
@@ -169,7 +189,9 @@ constexpr VkFormat kImageFormat = VK_FORMAT_B8G8R8A8_UNORM;
 constexpr VkDeviceSize kBlockBytes = 64ull << 20;
 constexpr size_t kMaxSubmissions = 8;
 constexpr uint32_t kSetsPerPool = 1024;
+constexpr uint32_t kEffectsSetsPerPool = 192;
 constexpr uint32_t kSpecConstants = 91;
+constexpr uint32_t kDrawPushBytes = 80; // The draw, then the sun's matrix for the effects.
 constexpr uint32_t kScreenWords = sizeof(ScreenVertex) / sizeof(float);
 constexpr uint32_t kMovedRingBytes = 64u << 20;
 constexpr size_t kMaxBetween = 3;
@@ -193,6 +215,8 @@ struct Context {
     bool load_none = false;
     bool anisotropy = false;
     bool depth_copies = false;
+    bool independent_blend = false;
+    bool geometry_shader = false;
     bool high_priority = false;
     VkDeviceSize uniform_alignment = 256;
     VkDeviceSize storage_alignment = 256;
@@ -233,6 +257,8 @@ struct Image {
     uint32_t width = 0;
     uint32_t height = 0;
     uint32_t levels = 1;
+    uint32_t layers = 1;
+    bool vertex_reads = false; // The vertex shaders read it too.
     VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
 };
@@ -255,6 +281,7 @@ struct CachedTexture {
     TextureMemory memory;
     bool mipmaps = false;
     bool custom = false;
+    TextureKind kind = kPlainTexture;
 };
 
 struct TexturePack {
@@ -426,7 +453,7 @@ struct Device {
     bool ready = false;
 };
 
-struct BatchState {
+struct BatchState : Surface {
     Constants constants;
     Image* views[kTextureMaps] = {};
     VkSampler samplers[kTextureMaps] = {};
@@ -911,8 +938,10 @@ uint64_t recording_serial() {
     return g_current ? g_current->serial : g_next_serial - 1;
 }
 
+bool g_extras_wait = false; // Draws of this frame that the effects still have to make.
+
 void retire(std::function<void()> destroy) {
-    if (g_recording) {
+    if (g_recording || g_extras_wait) {
         g_held_retired.push_back(std::move(destroy));
         return;
     }
@@ -949,12 +978,13 @@ void retire_image(Image* image) {
     }
 }
 
-Image* make_image(uint32_t width, uint32_t height, uint32_t levels, VkFormat format, VkImageUsageFlags usage) {
+Image* make_image(uint32_t width, uint32_t height, uint32_t levels, VkFormat format, VkImageUsageFlags usage, uint32_t layers = 1) {
     Image* image = new Image;
     image->format = format;
     image->width = std::max(width, 1u);
     image->height = std::max(height, 1u);
     image->levels = std::max(levels, 1u);
+    image->layers = layers;
     bool depth = format == g_vk.depth_format;
     image->aspect = depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT;
     VkImageCreateInfo info{VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO};
@@ -962,7 +992,7 @@ Image* make_image(uint32_t width, uint32_t height, uint32_t levels, VkFormat for
     info.format = format;
     info.extent = {image->width, image->height, 1};
     info.mipLevels = image->levels;
-    info.arrayLayers = 1;
+    info.arrayLayers = layers;
     info.samples = VK_SAMPLE_COUNT_1_BIT;
     info.tiling = VK_IMAGE_TILING_OPTIMAL;
     info.usage = usage;
@@ -980,9 +1010,9 @@ Image* make_image(uint32_t width, uint32_t height, uint32_t levels, VkFormat for
     }
     VkImageViewCreateInfo view{VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO};
     view.image = image->image;
-    view.viewType = VK_IMAGE_VIEW_TYPE_2D;
+    view.viewType = layers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
     view.format = format;
-    view.subresourceRange = {image->aspect, 0, image->levels, 0, 1};
+    view.subresourceRange = {image->aspect, 0, image->levels, 0, layers};
     if (vkCreateImageView(device(), &view, nullptr, &image->view) != VK_SUCCESS) {
         destroy_image(image);
         return nullptr;
@@ -1029,12 +1059,17 @@ void transition(VkCommandBuffer command, Image& image, VkImageLayout to) {
     VkImageMemoryBarrier barrier{VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER};
     layout_scope(image.layout, false, source_stage, barrier.srcAccessMask);
     layout_scope(to, true, destination_stage, barrier.dstAccessMask);
+    if (image.vertex_reads && destination_stage == VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) {
+        destination_stage |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+    } else if (image.vertex_reads && source_stage == VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT) {
+        source_stage |= VK_PIPELINE_STAGE_VERTEX_SHADER_BIT;
+    }
     barrier.oldLayout = image.layout;
     barrier.newLayout = to;
     barrier.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
     barrier.image = image.image;
-    barrier.subresourceRange = {image.aspect, 0, image.levels, 0, 1};
+    barrier.subresourceRange = {image.aspect, 0, image.levels, 0, image.layers};
     vkCmdPipelineBarrier(command, source_stage, destination_stage, 0, 0, nullptr, 0, nullptr, 1, &barrier);
     image.layout = to;
 }
@@ -1365,16 +1400,18 @@ void wait_idle() {
 }
 
 VkDescriptorPool make_descriptor_pool(uint32_t sets, bool freeable) {
-    VkDescriptorPoolSize sizes[4] = {
+    VkDescriptorPoolSize sizes[6] = {
         {VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, sets * kTextureMaps},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER_DYNAMIC, sets},
         {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, sets * 2},
         {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 4},
+        {VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, freeable ? 1u : kEffectsSetsPerPool * 26},
+        {VK_DESCRIPTOR_TYPE_SAMPLER, freeable ? 1u : kEffectsSetsPerPool * 2},
     };
     VkDescriptorPoolCreateInfo info{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     info.flags = freeable ? VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT : 0;
     info.maxSets = sets;
-    info.poolSizeCount = 4;
+    info.poolSizeCount = 6;
     info.pPoolSizes = sizes;
     VkDescriptorPool pool = VK_NULL_HANDLE;
     vkCreateDescriptorPool(device(), &info, nullptr, &pool);
@@ -1678,20 +1715,38 @@ struct PipelineShape {
     VkCompareOp depth_compare = VK_COMPARE_OP_ALWAYS;
     VkCullModeFlags cull = VK_CULL_MODE_NONE;
     bool depth_attachment = false;
+    const char* vertex_entry = "main";
+    const char* fragment_entry = "main";
+    VkShaderModule geometry = VK_NULL_HANDLE;
+    const char* geometry_entry = nullptr;
+    uint32_t colors = 1;
+    VkPipelineColorBlendAttachmentState second_blend{};
+    bool clamp = true;
+    bool paced = false; // Blends by the constants of the command buffer.
+    float slope_bias = 0.0f;
+    float bias = 0.0f;
 };
 
 VkPipeline build_pipeline(const PipelineShape& shape) {
-    VkPipelineShaderStageCreateInfo stages[2]{};
+    VkPipelineShaderStageCreateInfo stages[3]{};
     stages[0].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[0].stage = VK_SHADER_STAGE_VERTEX_BIT;
     stages[0].module = shape.vertex;
-    stages[0].pName = "main";
+    stages[0].pName = shape.vertex_entry;
     stages[0].pSpecializationInfo = shape.vertex_specialization;
     stages[1].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
     stages[1].stage = VK_SHADER_STAGE_FRAGMENT_BIT;
     stages[1].module = shape.fragment;
-    stages[1].pName = "main";
+    stages[1].pName = shape.fragment_entry;
     stages[1].pSpecializationInfo = shape.specialization;
+    uint32_t stage_count = shape.fragment ? 2 : 1;
+    if (shape.geometry) {
+        stages[stage_count].sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
+        stages[stage_count].stage = VK_SHADER_STAGE_GEOMETRY_BIT;
+        stages[stage_count].module = shape.geometry;
+        stages[stage_count].pName = shape.geometry_entry;
+        stage_count++;
+    }
     VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
     VkPipelineInputAssemblyStateCreateInfo assembly{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
     assembly.topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
@@ -1699,7 +1754,10 @@ VkPipeline build_pipeline(const PipelineShape& shape) {
     viewport.viewportCount = 1;
     viewport.scissorCount = 1;
     VkPipelineRasterizationStateCreateInfo raster{VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_STATE_CREATE_INFO};
-    raster.depthClampEnable = shape.depth_attachment && g_vk.depth_clamp ? VK_TRUE : VK_FALSE;
+    raster.depthClampEnable = shape.depth_attachment && shape.clamp && g_vk.depth_clamp ? VK_TRUE : VK_FALSE;
+    raster.depthBiasEnable = shape.slope_bias != 0.0f || shape.bias != 0.0f ? VK_TRUE : VK_FALSE;
+    raster.depthBiasSlopeFactor = shape.slope_bias;
+    raster.depthBiasConstantFactor = shape.bias;
     raster.polygonMode = VK_POLYGON_MODE_FILL;
     raster.cullMode = shape.cull;
     raster.frontFace = VK_FRONT_FACE_CLOCKWISE;
@@ -1713,14 +1771,15 @@ VkPipeline build_pipeline(const PipelineShape& shape) {
     depth.minDepthBounds = 0.0f;
     depth.maxDepthBounds = 1.0f;
     VkPipelineColorBlendStateCreateInfo blend{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
-    blend.attachmentCount = 1;
-    blend.pAttachments = &shape.blend;
-    VkDynamicState dynamic_states[2] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR};
+    const VkPipelineColorBlendAttachmentState blends[2] = {shape.blend, shape.second_blend};
+    blend.attachmentCount = shape.colors;
+    blend.pAttachments = blends;
+    VkDynamicState dynamic_states[3] = {VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_BLEND_CONSTANTS};
     VkPipelineDynamicStateCreateInfo dynamic{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
-    dynamic.dynamicStateCount = 2;
+    dynamic.dynamicStateCount = shape.paced ? 3 : 2;
     dynamic.pDynamicStates = dynamic_states;
     VkGraphicsPipelineCreateInfo info{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO};
-    info.stageCount = 2;
+    info.stageCount = stage_count;
     info.pStages = stages;
     info.pVertexInputState = &input;
     info.pInputAssemblyState = &assembly;
@@ -1783,13 +1842,19 @@ void fill_specialization(Specialization& specialization, const std::string& name
     }
 }
 
+// The top of a pipeline's key: how the effects draw what the game draws.
+enum DrawClass : uint64_t { kGameClass, kShadowClass, kMapClass, kDecalClass, kMeasureClass, kFallsClass, kSolidFallsClass, kLeavesClass };
+constexpr int kClassShift = 52;
+
+void shape_class(PipelineShape& shape, DrawClass drawing, int kind, bool keeps_all);
+
 VkPipeline build_tev(uint64_t key, const std::string& name) {
     bool early = (key & 1) != 0;
     int kind = static_cast<int>((key >> 1) & 1);
     bool keeps_all = (key & 4) != 0;
     uint32_t cull = static_cast<uint32_t>((key >> 4) & 3);
     uint32_t depth = static_cast<uint32_t>((key >> 8) & 0xFF);
-    uint32_t blend = static_cast<uint32_t>(key >> 16);
+    uint32_t blend = static_cast<uint32_t>(key >> 16) & 0xFFFFF;
     Specialization specialization;
     fill_specialization(specialization, name, keeps_all);
     PipelineShape shape;
@@ -1813,6 +1878,11 @@ VkPipeline build_tev(uint64_t key, const std::string& name) {
     shape.depth_write = shape.depth_test && (depth & (1u << 4)) != 0;
     shape.depth_compare = static_cast<VkCompareOp>((depth >> 1) & 7);
     shape.cull = cull == 1 ? VK_CULL_MODE_BACK_BIT : (cull == 2 ? VK_CULL_MODE_FRONT_BIT : VK_CULL_MODE_NONE);
+    if (key >> kClassShift) {
+        shape.fragment = g_device.tev_fragment[early ? 1 : 0];
+        shape.vertex = kind ? g_device.run_vertex : g_device.tev_vertex;
+        shape_class(shape, static_cast<DrawClass>(key >> kClassShift), kind, keeps_all);
+    }
     return build_pipeline(shape);
 }
 
@@ -2137,17 +2207,37 @@ VkPipeline generic_pipeline(uint64_t key) {
         return pipe.pipeline;
     }
     pipe.pipeline = pipeline;
-    note_record(key, std::string());
+    if ((key >> kClassShift) == 0) {
+        note_record(key, std::string());
+    }
     if (!pipeline) {
         log::write("video", "a Vulkan drawing pipeline did not build");
     }
     return pipeline;
 }
 
+bool falls_taken(const BatchState& batch);
+
+DrawClass g_draw_class = kGameClass;
+
+uint64_t class_key(const BatchState& pending, int kind, uint32_t cull) {
+    constexpr uint32_t kTestOnly = 1 | 3 << 1;
+    bool from_sun = g_draw_class == kShadowClass || g_draw_class == kMapClass || g_draw_class == kDecalClass;
+    bool blended = g_draw_class == kDecalClass || g_draw_class == kLeavesClass;
+    uint32_t depth = g_draw_class == kLeavesClass ? depth_key(pending.depth) : g_draw_class == kFallsClass ? depth_key(pending.depth) & 0xF : from_sun ? 0 : kTestOnly;
+    return static_cast<uint64_t>(g_draw_class) << kClassShift |
+           pipe_key(kind, pending.early_depth, pending.keeps_all, blended ? canonical_blend(pending.blend) : 0, depth, from_sun || g_draw_class == kLeavesClass ? 0 : cull);
+}
+
 VkPipeline tev_pipeline(const BatchState& pending, int kind, uint32_t cull) {
     static const bool generic_only = std::getenv("WP_GENERIC_SHADER") != nullptr;
-    uint32_t blend = canonical_blend(pending.blend);
-    uint64_t key = pipe_key(kind, pending.early_depth, pending.keeps_all, blend, depth_key(pending.depth), cull);
+    bool extra = g_draw_class != kGameClass;
+    // The effects draw the falling water themselves.
+    uint32_t blend = extra ? 0 : canonical_blend((pending.blend & 1) != 0 && falls_taken(pending) ? 0u : pending.blend);
+    uint64_t key = extra ? class_key(pending, kind, cull) : pipe_key(kind, pending.early_depth, pending.keeps_all, blend, depth_key(pending.depth), cull);
+    if (g_draw_class == kMeasureClass || g_draw_class == kSolidFallsClass || (g_draw_class == kShadowClass && pending.keeps_all)) {
+        return generic_pipeline(key & ~uint64_t{1}); // Their own small shader, or none.
+    }
     if (!generic_only) {
         std::string name = variant_key(pending.constants, pending.early_depth);
         std::lock_guard<std::mutex> hold(g_compile_lock);
@@ -2159,10 +2249,15 @@ VkPipeline tev_pipeline(const BatchState& pending, int kind, uint32_t cull) {
             pipe.pending = true;
             pipe.wanted = true;
             queue_job(key, name, true);
-            note_record(key, name);
+            if (!extra) {
+                note_record(key, name);
+            }
         } else if (pipe.pending && !pipe.wanted) {
             pipe.wanted = true;
             hurry_job(key, name);
+        }
+        if (extra) {
+            return VK_NULL_HANDLE; // Ready a few frames later: nobody misses one shadow until then.
         }
     }
     return generic_pipeline(key);
@@ -2272,9 +2367,12 @@ void turn_to_screen(float& x, float& y, float& width, float& height) {
     y = turned_y;
 }
 
-void set_viewport(float x, float y, float width, float height) {
+bool g_sky_viewport = false; // Everything drawn with it lies at the far end.
+
+void set_viewport(float x, float y, float width, float height, bool sky = false) {
     turn_to_screen(x, y, width, height);
-    VkViewport viewport{x, y, width, height, 0.0f, 1.0f};
+    VkViewport viewport{x, y, width, height, sky ? 1.0f : 0.0f, 1.0f};
+    g_sky_viewport = sky;
     vkCmdSetViewport(g_current->draw, 0, 1, &viewport);
 }
 
@@ -2376,8 +2474,11 @@ bool create_efb() {
     return true;
 }
 
+void drop_effects_framebuffers();
+
 void release_efb() {
     end_pass();
+    drop_effects_framebuffers();
     Image* color = g_device.efb_color;
     Image* depth = g_device.efb_depth;
     VkFramebuffer framebuffer = g_device.efb_framebuffer;
@@ -2487,7 +2588,7 @@ bool create_layouts() {
         return vkCreatePipelineLayout(device(), &info, nullptr, &layout) == VK_SUCCESS;
     };
     VkDescriptorSetLayout tev_sets[2] = {g_device.draw_layout, g_device.maps_layout};
-    return make_layout(tev_sets, 2, VK_SHADER_STAGE_VERTEX_BIT, 16, g_device.tev_layout) &&
+    return make_layout(tev_sets, 2, VK_SHADER_STAGE_VERTEX_BIT, kDrawPushBytes, g_device.tev_layout) &&
            make_layout(&g_device.copy_layout, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 80, g_device.copy_pipeline_layout) &&
            make_layout(&g_device.single_layout, 1, VK_SHADER_STAGE_FRAGMENT_BIT, 16, g_device.single_pipeline_layout) &&
            make_layout(nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, 32, g_device.clear_layout);
@@ -2830,7 +2931,11 @@ void release_cached(CachedTexture& entry) {
     entry.texture = nullptr;
 }
 
+/// What the last texture that texture_for() gave shows.
+TextureKind g_texture_kind = kPlainTexture;
+
 Image* texture_for(uint32_t map) {
+    g_texture_kind = kPlainTexture;
     g_custom_maps &= ~(1u << map);
     TextureRequest request = describe_texture(map);
     if (!request.supported && !g_logged_palette) {
@@ -2875,6 +2980,7 @@ Image* texture_for(uint32_t map) {
         if (texture.custom) {
             g_custom_maps |= 1u << map;
         }
+        g_texture_kind = texture.kind;
         return texture.texture;
     };
     auto matches = [&]() {
@@ -2895,6 +3001,7 @@ Image* texture_for(uint32_t map) {
     release_cached(entry);
     entry.custom = false;
     entry.owned = true;
+    entry.kind = kPlainTexture;
     auto finish = [&]() {
         entry.hash = hash;
         entry.width = width;
@@ -2908,8 +3015,16 @@ Image* texture_for(uint32_t map) {
     bool named = request.supported && copied == g_device.copies.end() && (g_pack.dump || g_pack.load);
     custom_textures::TextureName name;
     Image* custom = nullptr;
-    if (named) {
+#ifdef WP_VK_EFFECTS
+    bool known = request.supported && copied == g_device.copies.end();
+#else
+    bool known = named;
+#endif
+    if (known) {
         name = custom_textures::name_texture(source, request.size, width, height, format, mipmaps, request.tlut);
+        entry.kind = kind_of(name);
+    }
+    if (named) {
         if (g_pack.load) {
             std::string resolved = g_pack.index.resolve(name);
             if (!resolved.empty()) {
@@ -3064,7 +3179,7 @@ struct RecordedRun {
 };
 
 struct RecordedCommand {
-    enum Kind { kBatch, kCopy, kClear, kRuns } kind = kBatch;
+    enum Kind { kBatch, kCopy, kClear, kRuns, kEffects } kind = kBatch;
     BatchState batch;
     size_t begin = 0;
     size_t end = 0;
@@ -3229,13 +3344,22 @@ bool batch_scissor(const BatchState& pending, VkRect2D& rect) {
     return true;
 }
 
+void keep_behind_water(const BatchState& batch);
+void note_runs(const BatchState& batch, const RunDraw* draws, size_t count, uint32_t vertex_start, uint32_t index_start, uint32_t first_row, uint32_t uniform);
+void note_vertices(const BatchState& batch, const DrawConstants& constants, uint32_t count, uint32_t uniform, int source);
+Surface surface_of(uint32_t kinds, const Constants& constants, const AlphaTestResult& alpha_test, uint32_t& blend, uint32_t& depth);
+
 bool set_batch_state(const BatchState& pending, uint32_t uniform, int source) {
     VkRect2D rect{};
     if (!batch_scissor(pending, rect)) {
         return false;
     }
+    keep_behind_water(pending);
     prepare_views(pending);
     begin_efb((pending.depth & 1) != 0);
+    if (pending.sky != g_sky_viewport) {
+        set_viewport(0, 0, static_cast<float>(scaled(canvas_width())), static_cast<float>(scaled(canvas_height())), pending.sky);
+    }
     VkDescriptorSet maps = maps_set(pending);
     if (!maps) {
         g_dropped[0]++;
@@ -3333,6 +3457,7 @@ void draw_runs() {
     }
     if (ok && set_batch_state(g_pending, uniform, 1)) {
         issue_runs(g_run_draws.data(), g_run_draws.size(), vertex_start, first_index_word, row_start / static_cast<uint32_t>(sizeof(float[4])), uniform, g_pending);
+        note_runs(g_pending, g_run_draws.data(), g_run_draws.size(), vertex_start, first_index_word, row_start / static_cast<uint32_t>(sizeof(float[4])), uniform);
     }
     if (g_recording) {
         g_record_broken = g_record_broken || !ok;
@@ -3380,6 +3505,7 @@ void flush_pending() {
                 DrawConstants constants{start / 4, kScreenWords, 0, 0};
                 vkCmdPushConstants(g_current->draw, g_device.tev_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof constants, &constants);
                 vkCmdDraw(g_current->draw, batch, 1, 0, 0);
+                note_vertices(pending, constants, batch, uniform, 0);
             }
             if (g_recording) {
                 RecordedCommand command;
@@ -3420,9 +3546,11 @@ void select_batch() {
     Image* views[kTextureMaps] = {};
     VkSampler samplers[kTextureMaps] = {};
     uint32_t used = used_maps(constants);
+    uint32_t kinds = 0;
     for (uint32_t map = 0; map < kTextureMaps; map++) {
         if (used & (1u << map)) {
             views[map] = texture_for(map);
+            kinds |= g_texture_kind;
             samplers[map] = sampler_for(map);
         }
     }
@@ -3431,11 +3559,12 @@ void select_batch() {
     uint32_t blend = (bp[0x41] & 0xFFFF) | (static_cast<uint32_t>(pixel_format == 1) << 16) | (((bp[0x42] >> 8) & 1) << 17) |
                      (static_cast<uint32_t>(!alpha_test.can_pass) << 18);
     uint32_t depth = bp[0x40] & 0x1F;
+    Surface surface = surface_of(kinds, constants, alpha_test, blend, depth);
     bool early_depth = (depth & 1) != 0 && (bp[0x43] & (1u << 6)) != 0 && alpha_test.can_pass && alpha_test.can_fail;
     bool keeps_all = alpha_test.can_pass && !alpha_test.can_fail;
     bool same = !batch_empty() && pending.blend == blend && pending.depth == depth && pending.early_depth == early_depth && pending.keeps_all == keeps_all &&
                 pending.top_left == bp[0x20] && pending.bottom_right == bp[0x21] && pending.scissor_offset == bp[kBpScissorOffset] &&
-                pending.canvas_kind == g_canvas_kind && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
+                pending.canvas_kind == g_canvas_kind && static_cast<const Surface&>(pending) == surface && std::memcmp(&pending.constants, &constants, sizeof constants) == 0 &&
                 std::memcmp(pending.views, views, sizeof views) == 0 && std::memcmp(pending.samplers, samplers, sizeof samplers) == 0;
     if (!same) {
         flush_pending();
@@ -3446,6 +3575,7 @@ void select_batch() {
         pending.depth = depth;
         pending.early_depth = early_depth;
         pending.keeps_all = keeps_all;
+        static_cast<Surface&>(pending) = surface;
         pending.top_left = bp[0x20];
         pending.bottom_right = bp[0x21];
         pending.scissor_offset = bp[kBpScissorOffset];
@@ -3772,6 +3902,8 @@ void dump_copy(const CopiedTexture& entry) {
     dump_target(g_device.efb_color, static_cast<uint32_t>(scaled(canvas_width())), static_cast<uint32_t>(scaled(canvas_height())), "_efb");
     dump_target(entry.converted.image, entry.converted.width, entry.converted.height, "");
 }
+
+#include "gx_effects_vk.inc"
 
 void apply_anisotropy() {
     static const settings::LiveNumber setting("video.anisotropy", "WP_ANISOTROPY");
@@ -4574,6 +4706,10 @@ bool probe() {
     wanted.dualSrcBlend = features.dualSrcBlend;
     wanted.depthClamp = features.depthClamp;
     wanted.samplerAnisotropy = features.samplerAnisotropy;
+    wanted.independentBlend = features.independentBlend;
+    wanted.geometryShader = features.geometryShader;
+    g_vk.independent_blend = features.independentBlend == VK_TRUE;
+    g_vk.geometry_shader = features.geometryShader == VK_TRUE;
     g_vk.anisotropy = features.samplerAnisotropy == VK_TRUE;
     g_vk.dual_source = features.dualSrcBlend == VK_TRUE;
     g_vk.depth_clamp = features.depthClamp == VK_TRUE;
@@ -4758,6 +4894,7 @@ Canvas shared_canvas() {
 }
 
 void set_canvas_kind(int kind) {
+    note_projection();
     g_canvas_kind = kind;
     g_world_drawn |= kind == kWorld;
     g_kinds_since_clear |= 1u << kind;
@@ -4966,6 +5103,16 @@ bool interpolated_targets() {
     return true;
 }
 
+void finish_world();
+void effects_frame_start();
+void effects_replay_start(float t);
+void run_effects(const EffectsCamera& camera, bool between);
+bool effects_wanted();
+extern EffectsCamera g_between_camera;
+extern EffectsCamera g_effects_drawn;
+extern bool g_sun_ready;
+extern bool g_effects_done;
+
 const BatchState* g_replay_state = nullptr;
 uint32_t g_replay_uniform = 0;
 
@@ -4977,6 +5124,7 @@ bool send_replayed() {
     bool ok = upload(g_device.run_rows, g_replay_rows.data(), static_cast<uint32_t>(g_replay_rows.size() * sizeof(float[4])), 16, start);
     if (ok && set_batch_state(*g_replay_state, g_replay_uniform, 1)) {
         issue_runs(g_replay_draws.data(), g_replay_draws.size(), 0, 0, start / static_cast<uint32_t>(sizeof(float[4])), g_replay_uniform, *g_replay_state);
+        note_runs(*g_replay_state, g_replay_draws.data(), g_replay_draws.size(), 0, 0, start / static_cast<uint32_t>(sizeof(float[4])), g_replay_uniform);
     }
     g_replay_draws.clear();
     g_replay_rows.clear();
@@ -5085,6 +5233,7 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     } else if (g_pass == Pass::Efb) {
         end_pass();
     }
+    effects_replay_start(t);
     static std::vector<std::pair<const RecordedTarget*, ReplayTarget*>> twins;
     twins.clear();
     for (const RecordedTarget& recorded : g_record.targets) {
@@ -5144,6 +5293,7 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
                 DrawConstants constants{command.base, static_cast<uint32_t>(command.begin), 1, moved_row};
                 vkCmdPushConstants(g_current->draw, g_device.tev_layout, VK_SHADER_STAGE_VERTEX_BIT, 0, sizeof constants, &constants);
                 vkCmdDraw(g_current->draw, static_cast<uint32_t>(command.end - command.begin), 1, 0, 0);
+                note_vertices(*state, constants, static_cast<uint32_t>(command.end - command.begin), uniform, 3);
             }
             break;
         }
@@ -5155,6 +5305,12 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
         }
         case RecordedCommand::kClear:
             run_clear(command.clear);
+            break;
+        case RecordedCommand::kEffects:
+            if (effects_wanted()) {
+                run_effects(g_sun_ready ? g_between_camera : g_effects_drawn, true);
+            }
+            g_effects_done = true;
             break;
         }
     }
@@ -5664,6 +5820,7 @@ void finish_frame() {
             if (!cleared) {
                 load_efb(g_efb_after);
             }
+            effects_frame_start();
         }
         if (!cleared) {
             std::swap(g_efb_before, g_efb_after);
@@ -5779,6 +5936,7 @@ void copy_to_texture(uint32_t address, uint32_t stride, int x, int y, int width,
     if (!initialize()) {
         return;
     }
+    finish_world();
     if (format > 12) {
         if (!g_logged_copy_format) {
             g_logged_copy_format = true;
@@ -5878,8 +6036,10 @@ void copy_to_framebuffer(int x, int y, int width, int height, bool depth, const 
     if (period > 0.004 && period < 0.1) {
         g_period = g_period * 0.9 + std::min(period, 0.05) * 0.1;
     }
+    finish_world();
     finish_frame();
     bool copied = copy_frame(x, y, width, height, depth, filter);
+    effects_frame_start();
     g_interpolated_ready = 0;
     g_frame_end = {true, copied, x, y, width, height, depth, filter, false, {}};
 }

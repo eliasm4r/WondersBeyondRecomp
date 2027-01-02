@@ -17,6 +17,9 @@ layout(push_constant) uniform Draw {
     uint stride;
     uint layout_bits;
     uint row;
+#ifdef WP_SUN
+    layout(offset = 16, row_major) mat4 sun_from_clip;
+#endif
 };
 
 layout(location = 0) out vec4 v_c0;
@@ -47,7 +50,12 @@ void main() {
             position = shift;
         }
     }
+#ifdef WP_SUN
+    vec4 seen = sun_from_clip * vec4(position.x, position.y, position.w, 1.0);
+    gl_Position = vec4(seen.x, -seen.y, seen.z, seen.w);
+#else
     gl_Position = vec4(position.x, -position.y, position.z, position.w);
+#endif
     v_c0 = c0;
     v_c1 = c1;
 #if TEX_IO > 0
