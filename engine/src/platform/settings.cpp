@@ -49,6 +49,15 @@ const Option kBaseOptions[] = {
     {"video.show_fps", "1"},
     {"video.smooth", "1"},
     {"video.effects", "0"},
+    {"video.fx_grass", "1"},
+    {"video.fx_flowers", "1"},
+    {"video.fx_leaves", "1"},
+    {"video.fx_shadows", "1"},
+    {"video.fx_ground", "1"},
+    {"video.fx_water", "1"},
+    {"video.fx_sky", "1"},
+    {"video.fx_haze", "1"},
+    {"video.fx_life", "1"},
     {"video.frame_gen", "0"},
     {"video.anisotropy", "1"},
     {"video.brightness", "100"},
@@ -466,6 +475,19 @@ int LiveNumber::operator()() const {
         cache_.store(cached, std::memory_order_release);
     }
     return static_cast<int>(static_cast<uint32_t>(cached));
+}
+
+uint32_t graphics_parts() {
+    static const LiveNumber forced("", "WP_FX");
+    static const LiveFlag flags[] = {{kGraphicsParts[0], nullptr}, {kGraphicsParts[1], nullptr}, {kGraphicsParts[2], nullptr}, {kGraphicsParts[3], nullptr}, {kGraphicsParts[4], nullptr}, {kGraphicsParts[5], nullptr}, {kGraphicsParts[6], nullptr}, {kGraphicsParts[7], nullptr}, {kGraphicsParts[8], nullptr}};
+    if (std::getenv("WP_FX")) {
+        return static_cast<uint32_t>(forced());
+    }
+    uint32_t parts = 0;
+    for (size_t i = 0; i < std::size(flags); i++) {
+        parts |= flags[i]() ? 1u << i : 0u;
+    }
+    return parts;
 }
 
 int generated_rate() {

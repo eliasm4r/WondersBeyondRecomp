@@ -164,6 +164,7 @@ bool g_extra_solid = false;
 bool g_behind_stale = false;
 bool g_effects_behind_kept = false;
 bool g_sun_ready = false;
+uint32_t g_effects_parts = ~0u;
 uint64_t g_fog_frame = 0;
 uint32_t g_effects_world_runs = 0;
 
@@ -590,6 +591,7 @@ void effects_replay_start(float t) {
 }
 
 void effects_frame_start() {
+    perf::g_effects_shown = effects_level();
     g_effects_done = false;
     g_effects_world = false;
     g_effects_world_runs = 0;
@@ -607,7 +609,7 @@ void keep_behind_water(const BatchState& batch) {
         return;
     }
     g_behind_stale = g_behind_stale || batch.casts;
-    if (!batch.water || (g_effects_behind_kept && !g_behind_stale) || !effects_wanted() || !prepare_effects() || !create_present_pipeline()) {
+    if (!batch.water || !(g_effects_parts & settings::kFxWater) || (g_effects_behind_kept && !g_behind_stale) || !effects_wanted() || !prepare_effects() || !create_present_pipeline()) {
         return;
     }
     g_behind_stale = false;
@@ -631,7 +633,7 @@ void keep_behind_water(const BatchState& batch) {
 }
 
 bool falls_taken(const BatchState& batch) {
-    return batch.falls && g_sun_ready && !g_effects_done && effects_wanted() && prepare_effects();
+    return batch.falls && (g_effects_parts & settings::kFxWater) && g_sun_ready && !g_effects_done && effects_wanted() && prepare_effects();
 }
 
 bool extra_wanted(const BatchState& batch, int pass) {
@@ -649,10 +651,10 @@ bool extra_wanted(const BatchState& batch, int pass) {
         return true;
     }
     if (pass == kExtraLeaves) {
-        return batch.leaves && g_sun_ready && !g_effects_done && effects_wanted() && prepare_effects() && g_leaf_shader;
+        return batch.leaves && (g_effects_parts & settings::kFxLeaves) && g_sun_ready && !g_effects_done && effects_wanted() && prepare_effects() && g_leaf_shader;
     }
     g_extra_decal = pass == kExtraRelief && batch.decal;
-    if (g_effects_done || !(pass == kExtraWater ? batch.water : batch.casts || g_extra_decal) || !effects_wanted() || !prepare_effects()) {
+    if (g_effects_done || !(pass == kExtraWater ? batch.water && (g_effects_parts & settings::kFxWater) : batch.casts || g_extra_decal) || !effects_wanted() || !prepare_effects()) {
         return false;
     }
     if (pass != kExtraWater) {
@@ -772,6 +774,9 @@ void carve_ground() {
     }
     const float none[4] = {};
     context->ClearRenderTargetView(g_effects_relief.target, none);
+    if (!(g_effects_parts & settings::kFxGround)) {
+        return;
+    }
     ID3D11RenderTargetView* targets[2] = {g_device.target_view, g_effects_relief.target};
     context->OMSetDepthStencilState(g_carve_depth, 0);
     context->OMSetBlendState(g_effects_keep_alpha, nullptr, 0xFFFFFFFF);
@@ -800,6 +805,9 @@ void grow_grass() {
     ID3D11DeviceContext* context = g_device.context;
     const float none[4] = {};
     context->ClearRenderTargetView(g_effects_plants.target, none);
+    if (!(g_effects_parts & (settings::kFxGrass | settings::kFxFlowers))) {
+        return;
+    }
     ID3D11RenderTargetView* targets[2] = {g_device.target_view, g_effects_plants.target};
     context->OMSetRenderTargets(2, targets, g_device.depth_view);
     D3D11_VIEWPORT viewport{0, 0, static_cast<float>(g_effects_color.width), static_cast<float>(g_effects_color.height), 0.0f, 1.0f};
@@ -871,7 +879,7 @@ void effects_state(const EffectsCamera& camera) {
 
 /// With frame generation the small things in the air are drawn over each image at their own place, not guessed from two.
 void motes_over(const EffectsCamera& camera) {
-    if (generating() && effects_wanted() && g_sun_ready && prepare_effects()) {
+    if (generating() && (g_effects_parts & settings::kFxLife) && effects_wanted() && g_sun_ready && prepare_effects()) {
         effects_state(camera);
         float_motes(true);
     }
@@ -911,7 +919,7 @@ void run_effects(const EffectsCamera& camera, bool between) {
     effects_pass(kAirSoftenPass, g_effects_air[0], picture, g_effects_air[1].view);
     effects_pass(kCloudPass, g_effects_cloud, picture);
     effects_pass(kScenePass, g_effects_scene, picture);
-    if (g_sun_ready && !generating()) {
+    if (g_sun_ready && (g_effects_parts & settings::kFxLife) && !generating()) {
         float_motes(false);
     }
     const EffectsImage* from = &g_effects_scene;
@@ -1010,6 +1018,8 @@ bool view_place(Matrix& world_from_eye) {
 
 void place_sun(EffectsCamera& camera) {
     g_sun_ready = false;
+    g_effects_parts = settings::graphics_parts();
+    camera.parts[0] = g_effects_parts;
     Matrix world_from_eye;
     if (!prepare_effects() || !view_place(world_from_eye)) {
         return;

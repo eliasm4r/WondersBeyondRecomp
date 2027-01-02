@@ -36,6 +36,7 @@
 #include "gx_render_common.h"
 #include "vertex_columns.h"
 #include "vertex_format.h"
+#include "wp/auto_setup.h"
 #include "wp/ghosts.h"
 #include "wp/gx_lighting.h"
 #include "wp/gx_render.h"
@@ -96,6 +97,7 @@ void publish_performance(double fps, double game_fps, double seconds, double gam
     sample.scale = scale() == 0 ? render::auto_scale() : scale();
     sample.vsync = vsync();
     perf::publish(sample);
+    auto_setup::step(sample);
 }
 
 size_t private_memory_mb() {

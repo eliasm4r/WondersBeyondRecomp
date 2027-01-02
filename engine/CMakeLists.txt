@@ -53,6 +53,7 @@ add_library(wp_engine STATIC
     src/platform/screenshot.cpp
     src/platform/settings.cpp
     src/platform/play_time.cpp
+    src/platform/auto_setup.cpp
     src/platform/perf.cpp
     src/platform/perf_overlay.cpp
     src/platform/ghosts.cpp

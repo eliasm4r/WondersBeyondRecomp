@@ -74,6 +74,87 @@
       "defaults": { "video/effects": "0" }
     },
     {
+      "id": "fx_grass", "label": "Better graphics: grass",
+      "help": "Blades of grass on every lawn. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_grass": "0" } },
+        { "label": "On", "set": { "video/fx_grass": "1" } }
+      ],
+      "defaults": { "video/fx_grass": "1" }
+    },
+    {
+      "id": "fx_flowers", "label": "Better graphics: flowers",
+      "help": "Flowers in the grass, with High. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_flowers": "0" } },
+        { "label": "On", "set": { "video/fx_flowers": "1" } }
+      ],
+      "defaults": { "video/fx_flowers": "1" }
+    },
+    {
+      "id": "fx_leaves", "label": "Better graphics: moving leaves",
+      "help": "Trees with leaves that stand out and move in the wind. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_leaves": "0" } },
+        { "label": "On", "set": { "video/fx_leaves": "1" } }
+      ],
+      "defaults": { "video/fx_leaves": "1" }
+    },
+    {
+      "id": "fx_shadows", "label": "Better graphics: sun shadows",
+      "help": "Shadows cast by the sun. The heaviest part. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_shadows": "0" } },
+        { "label": "On", "set": { "video/fx_shadows": "1" } }
+      ],
+      "defaults": { "video/fx_shadows": "1" }
+    },
+    {
+      "id": "fx_ground", "label": "Better graphics: ground with relief",
+      "help": "Stones, sand and earth with real bumps. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_ground": "0" } },
+        { "label": "On", "set": { "video/fx_ground": "1" } }
+      ],
+      "defaults": { "video/fx_ground": "1" }
+    },
+    {
+      "id": "fx_water", "label": "Better graphics: water",
+      "help": "Clear water, waves, foam and waterfalls. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_water": "0" } },
+        { "label": "On", "set": { "video/fx_water": "1" } }
+      ],
+      "defaults": { "video/fx_water": "1" }
+    },
+    {
+      "id": "fx_sky", "label": "Better graphics: skies",
+      "help": "A new sky in every world. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_sky": "0" } },
+        { "label": "On", "set": { "video/fx_sky": "1" } }
+      ],
+      "defaults": { "video/fx_sky": "1" }
+    },
+    {
+      "id": "fx_haze", "label": "Better graphics: haze and sunbeams",
+      "help": "Light mist and rays of sunlight between the trees. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_haze": "0" } },
+        { "label": "On", "set": { "video/fx_haze": "1" } }
+      ],
+      "defaults": { "video/fx_haze": "1" }
+    },
+    {
+      "id": "fx_life", "label": "Better graphics: small life in the air",
+      "help": "Leaves, butterflies, birds, snow and dust in the light. Only counts when better graphics are on.",
+      "choices": [
+        { "label": "Off", "set": { "video/fx_life": "0" } },
+        { "label": "On", "set": { "video/fx_life": "1" } }
+      ],
+      "defaults": { "video/fx_life": "1" }
+    },
+    {
       "id": "frame_rate", "label": "Frame rate",
       "help": "30 or 60 as on the Wii (60 works perfectly), 45 in between. 90 to 240 add images between the game's own frames, up to your screen's refresh rate. Movies and cutscenes stay at 30.",
       "choices": [

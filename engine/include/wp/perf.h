@@ -1,5 +1,6 @@
 #pragma once
 
+#include <atomic>
 #include <cstdint>
 #include <string>
 
@@ -36,6 +37,10 @@ struct SystemFigures {
     double ram_used_gb = -1;
     double ram_total_gb = -1;
 };
+
+// The level of the better graphics on screen now, which can be behind the one asked for.
+inline std::atomic<int> g_effects_shown{0};
+inline int effects_shown() { return g_effects_shown; }
 
 void publish(const Sample& sample);
 Sample latest();

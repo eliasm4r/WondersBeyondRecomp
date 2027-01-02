@@ -508,12 +508,15 @@ void hide() {
     clear(g_hint);
 }
 
-void tip(const char* label_key, const std::string& button) {
+void tip(const char* label_key, const std::string& button, bool working) {
     std::unique_lock<std::mutex> lock(g_mutex);
     g_tip = Entry{};
     g_tip.on = true;
     g_tip.lines.assign(1, ui::label(label_key));
     g_tip.button = button;
+    g_tip.motion = working ? Motion::Busy : Motion::Still;
+    g_tip.steps = kBusySteps;
+    g_tip.started = std::chrono::steady_clock::now();
     refresh(lock);
 }
 
@@ -562,7 +565,9 @@ options::Image key_preview(const char* label_key, const std::string& button, dou
 
 bool take(uint64_t& version, options::Image& image, bool& visible) {
     std::unique_lock<std::mutex> lock(g_mutex);
-    if (advance(g_hint) || next_toast()) {
+    bool moved = advance(g_hint);
+    moved = advance(g_tip) || moved;
+    if (next_toast() || moved) {
         refresh(lock);
     }
     fade();

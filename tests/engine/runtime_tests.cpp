@@ -33,6 +33,7 @@
 #include "wp/hint.h"
 #include "wp/hollywood.h"
 #include "wp/achievements.h"
+#include "wp/auto_setup.h"
 #include "wp/gx.h"
 #include "wp/gx_state.h"
 #include "wp/input.h"
@@ -2602,6 +2603,7 @@ void test_options_menu() {
     screen_keys.insert(screen_keys.begin(), "video.effects");
     screen_keys.insert(screen_keys.begin() + 9, "video.frame_gen");
 #endif
+    screen_keys.insert(screen_keys.begin(), "video.auto_setup");
     CHECK(wp::options::tab_keys(0) == screen_keys);
     CHECK((wp::options::choices("video.effects") == std::vector<std::string>{"0", "1", "2"}) && wp::options::live("video.effects"));
     CHECK(wp::options::shown_value("video.effects", "0") == "Off" && wp::options::shown_value("video.effects", "2") == "High");
@@ -2677,11 +2679,11 @@ void test_options_menu() {
     menu.set_open(true);
     std::vector<wp::options::Row> rows = menu.rows();
 #ifdef _WIN32
-    constexpr size_t kMore = 1;
-    constexpr size_t kLater = 2;
+    constexpr size_t kMore = 2;
+    constexpr size_t kLater = 3;
 #else
-    constexpr size_t kMore = 0;
-    constexpr size_t kLater = 0;
+    constexpr size_t kMore = 1;
+    constexpr size_t kLater = 1;
 #endif
     CHECK(rows[kMore].key == "video.scale" && rows[kMore].value == "Auto (4x)" && rows[kMore].live);
     menu.select(kMore);
@@ -2806,16 +2808,26 @@ void test_options_menu() {
     menu.select_tab(0);
     std::vector<wp::options::Row> screen = menu.rows();
 #ifdef _WIN32
-    CHECK(screen[0].key == "video.effects" && screen[0].kind == wp::options::Kind::Choice && screen[0].live && screen[0].value == "Off");
-    menu.select(0);
+    CHECK(screen[1].key == "video.effects" && screen[1].kind == wp::options::Kind::Choice && screen[1].live && screen[1].value == "Off");
+    menu.select(1);
     CHECK(menu.handle(wp::options::Action::Next) == "video.effects" && wp::settings::text("video.effects", nullptr) == "1");
+    size_t closed = menu.rows().size();
+    menu.select(2);
+    CHECK(menu.rows()[2].key == "video.effects_parts" && closed == screen.size() + 1);
+    CHECK(menu.handle(wp::options::Action::Accept).empty() && menu.rows().size() == closed + 9 && menu.selection() == 2);
+    CHECK(wp::settings::graphics_parts() == 0x1FF);
+    menu.select(6);
+    CHECK(menu.rows()[6].key == "video.fx_shadows" && menu.handle(wp::options::Action::Accept) == "video.fx_shadows" && wp::settings::graphics_parts() == (0x1FFu & ~wp::settings::kFxShadows));
+    wp::settings::store("video.fx_shadows", "1");
+    menu.select(2);
+    CHECK(menu.handle(wp::options::Action::Next).empty() && menu.rows().size() == closed);
     wp::settings::store("video.effects", "0");
-    CHECK(screen[9].key == "video.frame_gen" && screen[9].live && screen[9].value == "Off" && wp::settings::generated_rate() == 0);
+    CHECK(screen[10].key == "video.frame_gen" && screen[10].live && screen[10].value == "Off" && wp::settings::generated_rate() == 0);
     wp::settings::store("video.fps", "30");
     wp::settings::store("video.frame_gen", "240");
     CHECK(wp::settings::game_rate() == 60 && wp::settings::shown_rate() == 240);
-    CHECK(menu.rows()[8].key == "video.fps" && menu.rows()[8].kind == wp::options::Kind::Info && menu.rows()[8].value == "60");
-    menu.select(8);
+    CHECK(menu.rows()[9].key == "video.fps" && menu.rows()[9].kind == wp::options::Kind::Info && menu.rows()[9].value == "60");
+    menu.select(9);
     CHECK(menu.handle(wp::options::Action::Next).empty() && wp::settings::text("video.fps", nullptr) == "30");
     wp::settings::store("video.frame_gen", "0");
     CHECK(wp::settings::game_rate() == 30 && wp::settings::shown_rate() == 30);
@@ -3356,6 +3368,25 @@ void test_perf_overlay() {
     CHECK(!wp::options::menu_capturing());
 }
 
+void test_auto_setup() {
+    using wp::auto_setup::Choice;
+    CHECK((wp::auto_setup::choices(true, 4) == std::vector<Choice>{{2, 0}, {2, 2}, {1, 0}, {1, 3}, {0, 0}, {0, 3}, {0, 2}, {0, 1}}));
+    CHECK((wp::auto_setup::choices(true, 1) == std::vector<Choice>{{2, 0}, {1, 0}, {0, 0}}));
+    CHECK((wp::auto_setup::choices(false, 3) == std::vector<Choice>{{0, 0}, {0, 2}, {0, 1}}));
+    wp::perf::Sample sample;
+    sample.fps = sample.game_fps = 60;
+    sample.gpu_percent = 70;
+    CHECK(wp::auto_setup::smooth(sample, 60) && !wp::auto_setup::smooth(sample, 120));
+    sample.gpu_percent = 95;
+    CHECK(!wp::auto_setup::smooth(sample, 60));
+    sample.gpu_percent = -1;
+    CHECK(wp::auto_setup::smooth(sample, 60));
+    sample.game_fps = 50;
+    CHECK(!wp::auto_setup::smooth(sample, 60));
+    wp::auto_setup::start();
+    CHECK(!wp::auto_setup::running());
+}
+
 void test_options_render() {
     wp::settings::load("");
     const char* prefix = std::getenv("WP_MENU_PNG");
@@ -3809,6 +3840,7 @@ int main() {
     test_frame_pacing();
     test_update_check();
     test_system_stats();
+    test_auto_setup();
     test_options_render();
     test_perf_overlay();
     test_software_fma();

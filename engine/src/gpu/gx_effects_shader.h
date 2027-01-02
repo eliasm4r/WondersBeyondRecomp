@@ -15,7 +15,10 @@ cbuffer Effects : register(b0) {
     float4 eye_place;
     float4 ground;
     float4 relief;
+    uint4 parts;
 };
+
+static const uint fx_grass = 1, fx_flowers = 2, fx_leaves = 4, fx_shadows = 8, fx_sky = 64, fx_haze = 128;
 
 Texture2D color_source : register(t0);
 Texture2D<float> depth_source : register(t1);
@@ -258,6 +261,15 @@ Mood mood_here() {
         m.wet = 0;
         m.fire = 0;
         m.rough = 0.35;
+    }
+    if (!(parts.x & fx_sky)) {
+        m.keep_sky = 1;
+        m.dream = 0;
+        m.clouds = 0;
+    }
+    if (!(parts.x & fx_haze)) {
+        m.haze = 0;
+        m.shafts = 0;
     }
     return m;
 }
@@ -559,9 +571,10 @@ float4 shade_main(Input input) : SV_Target {
         world_normal = float3(0, 1, 0);
         normal = turn_to_eye(world_normal);
     }
-    float lit = sun.w > 0 ? sunlight(to_world(eye), world_normal, input.position.xy) : 1;
+    bool shadows = sun.w > 0 && (parts.x & fx_shadows);
+    float lit = shadows ? sunlight(to_world(eye), world_normal, input.position.xy) : 1;
     // Farther away this small shadow would be thinner than two pixels.
-    if (sun.w > 0 && lit > 0 && 0.9 * unit * lens.z * 0.5 * size.y > -eye.z * 2) {
+    if (shadows && lit > 0 && 0.9 * unit * lens.z * 0.5 * size.y > -eye.z * 2) {
         float3 way = turn_to_eye(sun.xyz);
         float start = dither(input.position.xy + 17);
         for (int s = 0; s < 10; s++) {
@@ -1185,7 +1198,7 @@ float4 scene_main(Input input) : SV_Target {
     float depth = depth_at(uv);
     float3 eye = eye_at(uv, depth);
     float leafy = saturate((original.g - max(original.r, original.b) * 1.02) * 9) * (1 - plants_source.SampleLevel(linear_clamp, uv, 0));
-    if (leafy > 0 && mood.life == 1 && -eye.z < 600 && carved_source.SampleLevel(linear_clamp, uv, 0).a < 0.4) {
+    if (leafy > 0 && (parts.x & fx_leaves) && mood.life == 1 && -eye.z < 600 && carved_source.SampleLevel(linear_clamp, uv, 0).a < 0.4) {
         float3 spot = to_world(eye);
         float wind = 0.6 + 0.8 * noise2(spot.xz * 0.02 - switches.w * float2(0.5, 0.35));
         float2 sway = float2(sin(switches.w * 1.5 + spot.x * 0.16 + spot.y * 0.10) + 0.6 * sin(switches.w * 3.4 + spot.z * 0.45 + spot.y * 0.5),
@@ -1488,6 +1501,11 @@ Blade grass_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
     blade.position = float4(0, 0, -1, 1);
     blade.color = 0;
     blade.petal = 0;
+    int zone = int(switches.z + 0.5);
+    int region = zone >= 1000 ? zone / 1000 : zone / 100;
+    if (region >= 5 && region <= 7) {
+        return blade;
+    }
     uint ring = id / (kSide * kSide);
     uint order = id % (kSide * kSide);
     float spacing = 0.50 * pow(2.15, ring);
@@ -1532,6 +1550,9 @@ Blade grass_vertex(uint corner : SV_VertexID, uint id : SV_InstanceID) {
     float tall = (0.95 + 1.05 * b) * (0.60 + 0.8 * patch) * (1 + ring * 0.16) * (0.5 + 0.5 * green) * (HIGH ? 1 : 0.55);
     float wide = spacing * (0.17 + 0.10 * a) + 0.02;
     bool flower = HIGH && ring < 3 && hash2(cell + 991.1) > 0.9975 - 0.020 * smoothstep(0.52, 0.80, noise2(place * 0.05 + 40)) * (1 + ring);
+    if (!(parts.x & (flower ? fx_flowers : fx_grass))) {
+        return blade;
+    }
     if (flower) {
         tall = tall * 0.9 + 0.7;
     }

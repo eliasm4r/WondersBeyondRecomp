@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "wp/achievements.h"
+#include "wp/auto_setup.h"
 #include "wp/canvas.h"
 #include "wp/cloud_sync.h"
 #include "wp/color.h"
@@ -125,6 +126,8 @@ bool between_images() {
 constexpr const char* kResetKeys = "keys.reset";
 constexpr const char* kResetPad = "pad.reset";
 constexpr const char* kResetColors = "video.colors_reset";
+constexpr const char* kPickEffects = "video.effects_parts";
+constexpr const char* kAutoSetup = "video.auto_setup";
 constexpr const char* kFlyCamera = "cheats.fly_camera";
 constexpr const char* kUpdate = "system.update";
 
@@ -509,6 +512,7 @@ constexpr float kLeastListHeight = 798.0f;
 constexpr size_t kLongestSearch = 40;
 
 bool g_searching = false;
+bool g_picking_effects = false;
 bool g_search_letter = false;
 std::string g_search;
 // How much of the list fits, in the sizes of the 1080 lines picture.
@@ -552,7 +556,7 @@ const char* label_of(const std::string& key) {
 const char* section_of(size_t tab, const std::string& key) {
     auto any = [&](std::initializer_list<const char*> names) { return std::any_of(names.begin(), names.end(), [&](const char* name) { return key == name; }); };
     if (tab == 0) {
-        return key == "video.effects"                                      ? "section.graphics"
+        return key == kAutoSetup || key == "video.effects" || key == kPickEffects || key.rfind("video.fx_", 0) == 0 ? "section.graphics"
                : any({"video.fps", "video.frame_gen", "video.vsync"})      ? "section.smoothness"
                : any({color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors}) ? "section.colors"
                                                                            : "section.image";
@@ -726,9 +730,16 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
             }
         }
         if (kDirect3d) {
+            if (settings::number("video.effects", nullptr) != 0) {
+                if (g_picking_effects || !g_search.empty()) {
+                    keys.insert(keys.begin(), std::begin(settings::kGraphicsParts), std::end(settings::kGraphicsParts));
+                }
+                keys.insert(keys.begin(), kPickEffects);
+            }
             keys.insert(keys.begin(), "video.effects");
             keys.insert(std::find(keys.begin(), keys.end(), "video.fps") + 1, "video.frame_gen");
         }
+        keys.insert(keys.begin(), kAutoSetup);
         return keys;
     }
     case 1: {
@@ -834,7 +845,7 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
 }
 
 Kind kind(const std::string& key) {
-    if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kHdTextures || key == kFlyCamera || key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel || key == kCloudCreate || key == kCloudEnter ||
+    if (key == kResetKeys || key == kResetPad || key == kResetColors || key == kPickEffects || key == kAutoSetup || key == kHdTextures || key == kFlyCamera || key == kCheatsUnlock || key == kCheatsConfirm || key == kCheatsCancel || key == kCloudCreate || key == kCloudEnter ||
         key == kCloudAdd || key == kCloudErase || key == kCloudCancel || key == kCloudKeepHere || key == kCloudKeepOther || key == kCloudOff || key == kOnlineName ||
         key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
@@ -859,7 +870,7 @@ Kind kind(const std::string& key) {
 }
 
 bool live(const std::string& key) {
-    if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.") || starts_with(key, kAchievementPrefix) || key == kAchievementCount) {
+    if (starts_with(key, "keys.") || starts_with(key, "pad.") || starts_with(key, "online.") || starts_with(key, "video.fx_") || key == kPickEffects || key == kAutoSetup || starts_with(key, kAchievementPrefix) || key == kAchievementCount) {
         return true;
     }
     for (const char* entry : kLiveKeys) {
@@ -1294,6 +1305,10 @@ std::vector<Row> Menu::rows() const {
             row.value = cloud::other_device() + " - " + play_time::format(cloud::other_seconds(), ui::language());
         } else if (key == kHdTextures) {
             row.value = hd_text();
+        } else if (key == kAutoSetup) {
+            row.value = ui::label("video.auto.start");
+        } else if (key == kPickEffects) {
+            row.value = ui::label(g_picking_effects ? "menu.pick.close" : "menu.pick");
         } else if (key == kFlyCamera) {
             row.value = shown_value("keys.fly_camera", settings::text("keys.fly_camera", nullptr));
         } else if (row.kind != Kind::Button) {
@@ -1460,6 +1475,10 @@ std::string Menu::handle(Action action) {
     if (changes_value && type == Kind::Info) {
         return "";
     }
+    if (changes_value && key == kPickEffects) {
+        g_picking_effects = !g_picking_effects;
+        return "";
+    }
     switch (action) {
     case Action::Up:
         selection_ = (selection_ + count - 1) % count;
@@ -1487,6 +1506,13 @@ std::string Menu::handle(Action action) {
             return "";
         }
         if (type == Kind::Button) {
+            if (key == kAutoSetup) {
+                if (auto_setup::available()) {
+                    auto_setup::start();
+                    open_ = false;
+                }
+                return "";
+            }
             if (key == kFlyCamera) {
                 free_camera::toggle_fly();
                 open_ = false;

@@ -51,6 +51,7 @@
 #include "wp/hint.h"
 #include "wp/perf_overlay.h"
 #include "wp/screenshot.h"
+#include "wp/perf.h"
 #include "wp/settings.h"
 #include "wp/video.h"
 
@@ -939,6 +940,7 @@ struct EffectsCamera {
     float eye_place[4] = {};
     float ground[4] = {};
     float relief[4] = {};
+    uint32_t parts[4] = {~0u, 0, 0, 0};
 };
 
 struct RecordedCommand {

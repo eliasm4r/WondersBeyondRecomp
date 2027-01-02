@@ -11,7 +11,7 @@ namespace wp::hint {
 void hold(const char* label_key, const std::string& button, double seconds, double elapsed);
 void busy(const char* label_key, const std::string& button);
 void hide();
-void tip(const char* label_key, const std::string& button);
+void tip(const char* label_key, const std::string& button, bool working = false);
 void clear_tip();
 void note(const std::vector<std::string>& lines, double progress);
 void clear_note();

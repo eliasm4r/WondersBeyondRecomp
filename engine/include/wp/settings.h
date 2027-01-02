@@ -18,6 +18,11 @@ bool reload_if_changed();
 std::vector<std::string> keys();
 uint32_t revision();
 
+// The pieces of the better graphics that can be turned off one by one.
+inline constexpr const char* kGraphicsParts[] = {"video.fx_grass", "video.fx_flowers", "video.fx_leaves", "video.fx_shadows", "video.fx_ground", "video.fx_water", "video.fx_sky", "video.fx_haze", "video.fx_life"};
+enum GraphicsPart : uint32_t { kFxGrass = 1, kFxFlowers = 2, kFxLeaves = 4, kFxShadows = 8, kFxGround = 16, kFxWater = 32, kFxSky = 64, kFxHaze = 128, kFxLife = 256 };
+uint32_t graphics_parts();
+
 class LiveFlag {
 public:
     LiveFlag(const char* key, const char* variable) : key_(key), variable_(variable) {}
