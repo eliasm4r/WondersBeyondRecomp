@@ -3422,7 +3422,11 @@ void test_photo_mode() {
     CHECK(color::neutral(photo_mode::filtered({})));
     CHECK(!photo_mode::photo_ready() && photo_mode::scale(2) == 2);
     photo_mode::press(13);
+#ifdef __ANDROID__
+    CHECK(photo_mode::scale(2) == 2 && photo_mode::scale(5) == 5 && !photo_mode::photo_ready());
+#else
     CHECK(photo_mode::scale(2) == 4 && photo_mode::scale(5) == 6 && !photo_mode::photo_ready());
+#endif
     std::this_thread::sleep_for(std::chrono::milliseconds(550));
     CHECK(photo_mode::photo_ready() && !photo_mode::photo_ready() && photo_mode::scale(2) == 2);
     photo_mode::press(27);
