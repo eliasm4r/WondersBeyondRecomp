@@ -381,6 +381,10 @@ int sun_map_for(float3 world) {
     return max(at.x, at.y) < 0.97 ? 0 : 1;
 }
 
+static const float2 near_disc[12] = {float2(0.2041, 0.0000), float2(-0.2607, 0.2388), float2(0.0399, -0.4547), float2(0.3286, 0.4286), float2(-0.6030, -0.1067), float2(0.5712, -0.3634), float2(-0.1911, 0.7107), float2(-0.3644, -0.7016), float2(0.7906, 0.2887), float2(-0.8224, 0.3395), float2(0.3965, -0.8472), float2(0.2930, 0.9341)};
+// The first eight are spread over the whole disc: alone, they tell full light and full shadow.
+static const float2 soft_disc[24] = {float2(-0.1843, 0.1689), float2(-0.4264, -0.0754), float2(-0.2577, -0.4961), float2(0.2803, -0.5991), float2(0.7325, -0.1610), float2(0.6340, 0.5343), float2(-0.0416, 0.9004), float2(-0.7948, 0.5530), float2(0.1443, 0.0000), float2(0.0282, -0.3215), float2(0.2324, 0.3031), float2(0.4039, -0.2569), float2(-0.1351, 0.5026), float2(0.5590, 0.2041), float2(-0.5816, 0.2401), float2(0.2072, 0.6605), float2(-0.6244, -0.3619), float2(-0.4470, 0.6359), float2(-0.1033, -0.7970), float2(-0.8532, 0.0353), float2(0.6223, -0.6193), float2(-0.5922, -0.7096), float2(0.9380, 0.1262), float2(0.2172, -0.9654)};
+
 float sunlight(float3 world, float3 normal, float2 pixel) {
     int map = sun_map_for(world);
     float reach = map == 0 ? 450 : 2600;
@@ -391,13 +395,14 @@ float sunlight(float3 world, float3 normal, float2 pixel) {
         return 1;
     }
     float2 uv = float2(at.x * 0.5 + 0.5, 0.5 - at.y * 0.5);
-    float turn = dither(pixel) * 2 * pi;
+    float2 turn;
+    sincos(dither(pixel) * 2 * pi, turn.y, turn.x);
+    float2x2 turned = float2x2(turn.x, -turn.y, turn.y, turn.x);
     float gap = 0;
     float found = 0;
     float search = 9 * unit / (2 * reach) * 0.5;
     for (int i = 0; i < 12; i++) {
-        float angle = turn + i * 2.3999632;
-        float2 to = uv + float2(cos(angle), sin(angle)) * sqrt((i + 0.5) / 12) * search;
+        float2 to = uv + mul(turned, near_disc[i]) * search;
         float blocker = sun_map.SampleLevel(linear_clamp, float3(to, map), 0);
         if (blocker < at.z) {
             gap += at.z - blocker;
@@ -413,10 +418,14 @@ float sunlight(float3 world, float3 normal, float2 pixel) {
     float soft = clamp(gap / found * 6000 * 0.030, 0.10 * unit, 2.2 * unit) / (2 * reach);
     soft = max(soft, 1.5 / 4096);
     float lit = 0;
-    for (int k = 0; k < 24; k++) {
-        float angle = turn + k * 2.3999632;
-        float2 to = uv + float2(cos(angle), sin(angle)) * sqrt((k + 0.5) / 24) * soft;
-        lit += sun_map.SampleCmpLevelZero(sun_compare, float3(to, map), at.z);
+    for (int k = 0; k < 8; k++) {
+        lit += sun_map.SampleCmpLevelZero(sun_compare, float3(uv + mul(turned, soft_disc[k]) * soft, map), at.z);
+    }
+    if (lit == 0 || lit == 8) {
+        return lit / 8;
+    }
+    for (int m = 8; m < 24; m++) {
+        lit += sun_map.SampleCmpLevelZero(sun_compare, float3(uv + mul(turned, soft_disc[m]) * soft, map), at.z);
     }
     return lit / 24;
 }
@@ -551,7 +560,8 @@ float4 shade_main(Input input) : SV_Target {
         normal = turn_to_eye(world_normal);
     }
     float lit = sun.w > 0 ? sunlight(to_world(eye), world_normal, input.position.xy) : 1;
-    if (sun.w > 0 && lit > 0) {
+    // Farther away this small shadow would be thinner than two pixels.
+    if (sun.w > 0 && lit > 0 && 0.9 * unit * lens.z * 0.5 * size.y > -eye.z * 2) {
         float3 way = turn_to_eye(sun.xyz);
         float start = dither(input.position.xy + 17);
         for (int s = 0; s < 10; s++) {
@@ -609,7 +619,7 @@ float4 soften_main(Input input) : SV_Target {
     float4 total = 0;
     float reach = clamp(lens.z * 0.5 * size.y * 0.16 * unit / -z / 3, 1.5, 14);
     for (int y = -2; y <= 2; y++) {
-        for (int x = -2; x <= 2; x++) {
+        for (int x = -2 + (y & 1); x <= 2; x += 2) {
             float2 fine = input.uv + float2(x, y) * 1.4 * size.zw;
             float2 wide = input.uv + float2(x, y) * 1.4 * size.zw * reach;
             float round = (x * x + y * y) * 1.96;
