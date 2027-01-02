@@ -4583,7 +4583,11 @@ bool probe() {
     VkApplicationInfo application{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     application.pApplicationName = game::description().app_name;
     application.pEngineName = "WondersBeyondRecomp";
+#ifdef __APPLE__
+    application.apiVersion = VK_API_VERSION_1_3; // MoltenVK says that the card has no more than what is asked for here.
+#else
     application.apiVersion = VK_API_VERSION_1_0;
+#endif
     VkInstanceCreateInfo instance{VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO};
     instance.pApplicationInfo = &application;
     std::vector<const char*> instance_extensions(extensions, extensions + extension_count);

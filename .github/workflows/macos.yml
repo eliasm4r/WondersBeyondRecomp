@@ -49,6 +49,7 @@ jobs:
           cmake -S . -B build/out -G Ninja -DCMAKE_BUILD_TYPE=Release -DWP_REQUIRE_SDL3=ON -DWP_METAL=OFF -DWP_DESKTOP_VULKAN=ON -DWP_GLSLC="$(command -v glslc)" -DWP_VULKAN_INCLUDE="$include" -DWP_VULKAN_LIBRARY="$library" -DCMAKE_BUILD_RPATH="$(dirname "$library")"
           cmake --build build/out --target effects_scene_test
       - name: Draw it
+        timeout-minutes: 10
         run: |
           mkdir -p scene
           WP_HEADLESS=1 WP_VK_HIDDEN=1 WP_MUTE=1 WP_LOG_FILE="$PWD/scene/log.txt" "$(find build/out -name effects_scene_test -type f | head -1)" "$PWD/scene" || { cat scene/log.txt; exit 1; }

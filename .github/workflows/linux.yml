@@ -130,6 +130,7 @@ jobs:
           path: vulkan
           retention-days: 14
       - name: Draw a small scene with the better graphics
+        timeout-minutes: 10
         run: |
           cmake --build vk-build --target effects_scene_test
           mkdir -p scene

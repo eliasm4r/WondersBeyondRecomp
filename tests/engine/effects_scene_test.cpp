@@ -166,9 +166,11 @@ Picture play(int frames) {
 
 int compare(const std::string& folder) {
     wp::settings::store("video.effects", "0");
-    play(40);
-    Picture plain = play(5);
+    Picture plain = play(3);
     std::printf("%s, better graphics %s\n", wp::gx::render::api_name(), wp::gx::render::has_effects() ? "possible" : "NOT possible");
+    if (!wp::gx::render::has_effects()) {
+        return 1;
+    }
     wp::settings::store("video.effects", "2");
     Picture better;
     size_t changed = 0;
