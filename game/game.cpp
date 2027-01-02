@@ -499,7 +499,7 @@ void lean(uint32_t matrix) {
 void photo_frame(Cpu& c) {
     static bool paused = false;
     uint32_t state = c.r[13] + kWorldState;
-    if (photo_mode::on() && (!in_park() || (!paused && rd32(state) != kWorldRuns))) {
+    if (photo_mode::on() && (!in_park() || coop_waiting() || coop_in_scene() || (!paused && rd32(state) != kWorldRuns))) {
         photo_mode::refuse();
     }
     if (paused == photo_mode::on() && !paused) {

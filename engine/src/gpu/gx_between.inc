@@ -1666,6 +1666,10 @@ bool replay_runs(const RecordedCommand& command, float t) {
     uint32_t palette_before = kNoPalette;
     bool palette_turned = false;
     static std::vector<Row> moved;
+    // The shader that follows the motion also needs the places of the two frames: their rows go in front of each run.
+    bool following = g_extra_pass == kExtraMotion;
+    constexpr uint32_t kPlaceRows = 7;
+    constexpr uint32_t kWholePalette = kPaletteRows + kNormalRows;
     for (size_t i = command.begin; i < command.end; i++) {
         const RecordedRun& run = g_record.runs[i];
         const Row* now = &g_record.rows[run.draw.row];
@@ -1674,9 +1678,12 @@ bool replay_runs(const RecordedCommand& command, float t) {
         if (before && !same_shape(before->draw, run.draw, then, now)) {
             before = nullptr;
         }
+        if (following && !before) {
+            continue;
+        }
         bool turning = before && turns_with_camera(i, *before, run);
         bool sure = i < g_run_sure.size() && g_run_sure[i];
-        if (g_replay_rows.size() + run.draw.rows + kPaletteRows + kNormalRows > kRunRowBatch) {
+        if (g_replay_rows.size() + run.draw.rows + 3 * kWholePalette + 2 * kPlaceRows > kRunRowBatch) {
             if (!send_replayed()) {
                 return false;
             }
@@ -1704,6 +1711,19 @@ bool replay_runs(const RecordedCommand& command, float t) {
                 } else if (other != kNoPalette) {
                     blend_palette(&g_replay_rows[palette_at], &g_previous.rows[other], palette, t);
                 }
+                if (following) {
+                    const Row* start = other != kNoPalette ? &g_previous.rows[other] : palette;
+                    g_replay_rows.insert(g_replay_rows.end(), start, start + kWholePalette);
+                    g_replay_rows.insert(g_replay_rows.end(), palette, palette + kWholePalette);
+                }
+            }
+        }
+        for (uint32_t end = 1; following && end <= 2; end++) {
+            const Row* place = end == 1 ? then : now;
+            uint32_t at = static_cast<uint32_t>(g_replay_rows.size());
+            g_replay_rows.insert(g_replay_rows.end(), place, place + kPlaceRows);
+            if (run.draw.palette != kNoPalette) {
+                g_replay_rows[at + 3][2] = static_cast<float>(static_cast<int>(palette_at + end * kWholePalette) - static_cast<int>(at));
             }
         }
         uint32_t at = static_cast<uint32_t>(g_replay_rows.size());

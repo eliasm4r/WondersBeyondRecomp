@@ -85,6 +85,8 @@ bool g_extra_decal = false;
 bool g_behind_stale = false;
 bool g_effects_behind_kept = false;
 bool g_sun_ready = false;
+// The image being drawn between two frames takes its light from them.
+bool g_carrying = false;
 uint32_t g_effects_parts = ~0u;
 uint64_t g_fog_frame = 0;
 uint32_t g_effects_world_runs = 0;
@@ -159,9 +161,12 @@ void effects_replay_start(float t) {
     }
     // Only the near shadows are drawn again: the other maps stay where the real frame left them.
     g_refresh_ground = g_refresh_relief = g_refresh_far = false;
-    clear_sun();
     g_between_camera = effects_camera_at(t);
     set_leaf_camera(g_between_camera);
+    if (g_carrying) {
+        return;
+    }
+    clear_sun();
     Matrix world_from_eye;
     Matrix sun_from_world;
     std::memcpy(world_from_eye.data(), g_between_camera.world_from_eye, sizeof(Matrix));
@@ -213,6 +218,9 @@ bool falls_taken(const BatchState& batch) {
 }
 
 bool extra_wanted(const BatchState& batch, int pass) {
+    if (g_carrying && pass != kExtraLeaves && pass != kExtraWater && pass != kExtraFallsDepth) {
+        return false;
+    }
     if (pass == kExtraFalls || pass == kExtraFallsDepth) {
         if (!falls_taken(batch)) {
             return false;

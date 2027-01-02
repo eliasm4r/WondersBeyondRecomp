@@ -1325,14 +1325,12 @@ void light_colors(int light, int matrix_row, uint word, float3 eye, float3 raw, 
     c1 = result[1];
 }
 
-PixelInput vertex_run(RunInput input) {
-    int run = int(input.run.x);
+float4 placed(int run, RunInput input, out float3 seen) {
     float4 p0 = rows.Load(run);
     float4 p1 = rows.Load(run + 1);
     float4 p2 = rows.Load(run + 2);
     float4 p3 = rows.Load(run + 3);
-    int origin = run + int(p3.z);
-    precise float3 eye = transformed(origin + int(p1.w) + int(input.m0.x), input.position.xyz);
+    precise float3 eye = transformed(run + int(p3.z) + int(p1.w) + int(input.m0.x), input.position.xyz);
     precise float x;
     precise float y;
     precise float z;
@@ -1353,6 +1351,17 @@ PixelInput vertex_run(RunInput input) {
     position.y = y * p2.z + w * p2.w;
     position.z = (w * p3.y - z * p3.x) / 16777215.0;
     position.w = w;
+    seen = eye;
+    return position;
+}
+
+PixelInput vertex_run(RunInput input) {
+    int run = int(input.run.x);
+    float4 p1 = rows.Load(run + 1);
+    float4 p3 = rows.Load(run + 3);
+    int origin = run + int(p3.z);
+    float3 eye;
+    precise float4 position = placed(run, input, eye);
     uint setup = uint(p3.w);
     uint count = min(setup & 15u, 8u);
     bool dual = (setup & 16u) != 0u;
@@ -1594,6 +1603,21 @@ ID3D11InputLayout* run_layout(bool normal, bool indices, uint32_t inputs) {
     return layout;
 }
 
+std::vector<D3D11_INPUT_ELEMENT_DESC> screen_elements(bool moved) {
+    std::vector<D3D11_INPUT_ELEMENT_DESC> elements = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"COLOR", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
+    };
+    for (UINT i = 0; i < 8; i++) {
+        elements.push_back({"TEXCOORD", i, DXGI_FORMAT_R32G32B32_FLOAT, 0, 48 + 12 * i, D3D11_INPUT_PER_VERTEX_DATA, 0});
+    }
+    for (UINT i = 0; moved && i < 3; i++) {
+        elements.push_back({"MOVED", i, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16 * i, D3D11_INPUT_PER_VERTEX_DATA, 0});
+    }
+    return elements;
+}
+
 bool create_pipeline() {
     ID3DBlob* vertex_code = nullptr;
     ID3DBlob* pixel_code = nullptr;
@@ -1613,14 +1637,7 @@ bool create_pipeline() {
               SUCCEEDED(g_device.device->CreatePixelShader(early_code->GetBufferPointer(), early_code->GetBufferSize(), nullptr, &g_device.early_pixel_shader));
     release(early_code);
     if (ok) {
-        std::vector<D3D11_INPUT_ELEMENT_DESC> elements = {
-            {"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
-            {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 16, D3D11_INPUT_PER_VERTEX_DATA, 0},
-            {"COLOR", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 32, D3D11_INPUT_PER_VERTEX_DATA, 0},
-        };
-        for (UINT i = 0; i < 8; i++) {
-            elements.push_back({"TEXCOORD", i, DXGI_FORMAT_R32G32B32_FLOAT, 0, 48 + 12 * i, D3D11_INPUT_PER_VERTEX_DATA, 0});
-        }
+        std::vector<D3D11_INPUT_ELEMENT_DESC> elements = screen_elements(false);
         ok = SUCCEEDED(g_device.device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), vertex_code->GetBufferPointer(),
                                                          vertex_code->GetBufferSize(), &g_device.layout));
         bool trimmed = ok;
@@ -1644,9 +1661,7 @@ bool create_pipeline() {
         }
         ID3DBlob* moved_code = nullptr;
         if (ok && compile(kShaderSource, "vertex_moved", "vs_5_0", &moved_code)) {
-            elements.push_back({"MOVED", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_VERTEX_DATA, 0});
-            elements.push_back({"MOVED", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_VERTEX_DATA, 0});
-            elements.push_back({"MOVED", 2, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_VERTEX_DATA, 0});
+            elements = screen_elements(true);
             if (FAILED(g_device.device->CreateVertexShader(moved_code->GetBufferPointer(), moved_code->GetBufferSize(), nullptr, &g_device.moved_shader)) ||
                 FAILED(g_device.device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), moved_code->GetBufferPointer(),
                                                           moved_code->GetBufferSize(), &g_device.moved_layout))) {
@@ -1711,10 +1726,10 @@ void prepare_texture_pack() {
     }
 }
 
-/// The high graphics cost so much for each pixel that one step less, still as wide as the screen, keeps the game at full speed.
+/// The better graphics cost so much for each pixel that one step less, still as wide as the screen, keeps the game at full speed.
 int automatic_scale() {
     static const settings::LiveNumber effects("video.effects", "WP_EFFECTS");
-    return std::max(g_auto_scale - (effects() > 1 ? 1 : 0), 1);
+    return std::max(g_auto_scale - (effects() > 0 ? 1 : 0), 1);
 }
 
 int requested_scale() {
@@ -2384,8 +2399,10 @@ bool effects_wanted();
 extern bool g_effects_done;
 bool other_light();
 extern ID3D11VertexShader* g_sun_run_shader;
+extern ID3D11VertexShader* g_moving_run_shader;
 bool extra_wanted(const BatchState& batch, int pass);
 void extra_state(bool moved);
+void motion_state(bool moved);
 void keep_behind_water(const BatchState& batch);
 bool falls_taken(const BatchState& batch);
 Surface surface_of(uint32_t kinds, const Constants& constants, const AlphaTestResult& alpha_test, uint32_t& blend, uint32_t& depth);
@@ -2468,7 +2485,9 @@ void set_batch_state(const BatchState& pending, bool moved) {
     context->VSSetShader(moved ? g_device.moved_shader : g_device.vertex_shader, nullptr, 0);
     ID3D11PixelShader* variant = variant_for(pending.constants, pending.early_depth);
     context->PSSetShader(variant ? variant : (pending.early_depth ? g_device.early_pixel_shader : g_device.pixel_shader), nullptr, 0);
-    if (g_extra_pass != kNoExtra) {
+    if (g_extra_pass == kExtraMotion) {
+        motion_state(moved);
+    } else if (g_extra_pass != kNoExtra) {
         extra_state(moved);
     }
     g_state_seconds += lap(clock);
@@ -2631,7 +2650,7 @@ bool upload_run(ID3D11Buffer* buffer, uint32_t& cursor, uint32_t capacity, const
 void issue_runs(const RunDraw* draws, size_t count, uint32_t vertex_start, uint32_t index_start, uint32_t row_start) {
     ID3D11DeviceContext* context = g_device.context;
     bool sunlit = g_extra_pass >= kExtraSunNear;
-    context->VSSetShader(sunlit ? g_sun_run_shader : g_device.run_shader, nullptr, 0);
+    context->VSSetShader(g_extra_pass == kExtraMotion ? g_moving_run_shader : sunlit ? g_sun_run_shader : g_device.run_shader, nullptr, 0);
     context->VSSetShaderResources(0, 1, &g_device.run_rows_view);
     const RunDraw* group = nullptr;
     ID3D11Buffer* index_buffer = nullptr;
@@ -3573,8 +3592,10 @@ extern bool g_effects_done;
 void effects_replay_start(float t);
 bool effects_wanted();
 bool generating();
-bool find_motion();
-void draw_world_between(float t);
+bool start_carrying();
+void start_motion(float t);
+void carry_light(float t);
+extern bool g_carrying;
 void next_world();
 extern EffectsCamera g_between_camera;
 void motes_over(const EffectsCamera& camera);
@@ -3638,7 +3659,7 @@ bool send_replayed() {
 }
 
 bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, float t, ID3D11RenderTargetView* target, int x, int y, int width,
-                    int height, bool depth, const CopyFilter& filter, bool generated) {
+                    int height, bool depth, const CopyFilter& filter) {
     auto started = std::chrono::steady_clock::now();
     ID3D11DeviceContext* context = g_device.context;
     D3D11_MAPPED_SUBRESOURCE mapped;
@@ -3658,16 +3679,8 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     } sending{filled};
     context->UpdateSubresource(g_device.motion, 0, nullptr, motion, 0, 0);
     context->VSSetConstantBuffers(1, 1, &g_device.motion);
-    size_t first = 0;
-    if (generated) {
-        while (g_record.commands[first++].kind != RecordedCommand::kEffects) {
-        }
-        draw_world_between(t);
-        context->VSSetConstantBuffers(1, 1, &g_device.motion);
-    } else {
-        load_efb(g_efb_before);
-        effects_replay_start(t);
-    }
+    load_efb(g_efb_before);
+    effects_replay_start(t);
     static std::vector<std::pair<const RecordedTarget*, ReplayTarget*>> twins;
     twins.clear();
     for (const RecordedTarget& target : g_record.targets) {
@@ -3678,7 +3691,7 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
         if (found == g_replay_targets.end()) {
             return false;
         }
-        context->CopyResource(found->second.texture, generated ? target.texture : found->second.before);
+        context->CopyResource(found->second.texture, found->second.before);
         twins.emplace_back(&target, &found->second);
     }
     auto twin_of = [](ID3D11RenderTargetView* target) {
@@ -3692,7 +3705,7 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     const std::vector<uint32_t>& command_partner = command_partners();
     BatchState swapped;
     BatchState blended;
-    for (size_t c = first; c < g_record.commands.size(); c++) {
+    for (size_t c = 0; c < g_record.commands.size(); c++) {
         if ((c & 7) == 0) {
             service_deferred();
         }
@@ -3735,7 +3748,25 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
             run_clear(command.clear);
             break;
         case RecordedCommand::kEffects:
-            if (effects_wanted()) {
+            if (g_carrying) {
+                start_motion(t);
+                g_extra_pass = kExtraMotion;
+                for (size_t k = 0; k < c; k++) {
+                    const RecordedCommand& drawn = g_record.commands[k];
+                    if (!drawn.batch.casts || (drawn.kind != RecordedCommand::kBatch && drawn.kind != RecordedCommand::kRuns)) {
+                        continue;
+                    }
+                    set_batch_state(drawn.batch, drawn.kind == RecordedCommand::kBatch);
+                    if (drawn.kind == RecordedCommand::kBatch) {
+                        context->Draw(static_cast<UINT>(drawn.end - drawn.begin), static_cast<UINT>(drawn.begin));
+                    } else {
+                        replay_runs(drawn, t);
+                    }
+                }
+                g_extra_pass = kNoExtra;
+                carry_light(t);
+                context->VSSetConstantBuffers(1, 1, &g_device.motion);
+            } else if (effects_wanted()) {
                 run_effects(g_sun_ready ? g_between_camera : g_effects_drawn, true);
                 motes_over(g_between_camera);
                 context->VSSetConstantBuffers(1, 1, &g_device.motion);
@@ -3790,13 +3821,20 @@ uint32_t run_interpolated(int x, int y, int width, int height, bool depth, const
         return 0;
     }
     uint32_t count = std::min<uint32_t>(plan.images, kMaxBetween);
-    bool generated = find_motion();
+    bool dressed = effects_wanted() && std::any_of(g_record.commands.begin(), g_record.commands.end(), [](const RecordedCommand& command) { return command.kind == RecordedCommand::kEffects; });
+    g_carrying = dressed && generating() && start_carrying();
+    // The first frame of a place has nothing to take its light from, and drawing it whole several times would be a long stop.
+    if (dressed && generating() && !g_carrying) {
+        return 0;
+    }
     for (uint32_t step = 0; step < count; step++) {
         g_between_fractions[step] = plan.fractions[step];
-        if (!replay_between(g_matches, plan.fractions[step], g_device.interpolated_target[step], x, y, width, height, depth, filter, generated)) {
+        if (!replay_between(g_matches, plan.fractions[step], g_device.interpolated_target[step], x, y, width, height, depth, filter)) {
+            g_carrying = false;
             return step;
         }
     }
+    g_carrying = false;
     return count;
 }
 

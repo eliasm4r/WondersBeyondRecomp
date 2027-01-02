@@ -94,8 +94,8 @@ void cancel() {
 std::vector<Choice> choices(bool effects, int automatic_scale) {
     std::vector<Choice> list;
     for (int level = effects ? 2 : 0; level >= 0; level--) {
-        // High already takes one step less than the others.
-        int top = std::max(level == 2 ? automatic_scale - 1 : automatic_scale, 1);
+        // The better graphics already take one step less.
+        int top = std::max(level > 0 ? automatic_scale - 1 : automatic_scale, 1);
         list.push_back({level, 0});
         for (int scale = top - 1; scale >= (level > 0 ? std::max(top - 1, 2) : 1); scale--) {
             list.push_back({level, scale});

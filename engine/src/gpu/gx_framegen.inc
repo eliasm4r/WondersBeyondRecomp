@@ -1,13 +1,11 @@
-// Frame generation: the world of each in-between image is made from the two finished ones around it, and only what the game
-// draws over the world (the interface) is drawn again. The cost of an image then hardly depends on the scene.
+// The images between two frames that wear the better graphics: the game is drawn again where everything stands at that moment,
+// without the effects, and the light comes from the two finished frames around it.
 
-enum FramegenPass { kLumaPass, kFlowPass, kMedianPass, kBetweenPass, kFramegenPasses };
+enum FramegenPass { kSurfacePass, kMotionPass, kBetweenPass, kFramegenPasses };
 
-constexpr const char* kFramegenEntries[kFramegenPasses] = {"luma_main", "flow_main", "median_main", "between_main"};
-constexpr int kFlowLevels = 5;
-constexpr uint32_t kFlowCell = 4;
-constexpr uint32_t kWidestSearch = 1300;
-constexpr UINT kFramegenSources = 6;
+constexpr const char* kFramegenEntries[kFramegenPasses] = {"surface_main", "motion_main", "between_main"};
+constexpr UINT kFramegenSources = 9;
+constexpr UINT kFramegenSlot = 3;
 
 struct FramegenConstants {
     float lens[3][4] = {};
@@ -16,116 +14,159 @@ struct FramegenConstants {
     float world_from_eye[3][4][4] = {};
     float eye_from_world[3][4][4] = {};
     float size[4] = {};
-    float texel = 1.0f;
-    float top = 0.0f;
     float t = 0.5f;
-    float cell = 1.0f;
+    float unused[3] = {};
 };
 
 struct WorldPicture {
     bool valid = false;
-    bool searched = false;
     EffectsCamera camera;
     EffectsImage color;
-    ID3D11Texture2D* depth = nullptr;
-    ID3D11ShaderResourceView* depth_view = nullptr;
-    EffectsImage luma[kFlowLevels];
+    EffectsImage depth;
 };
 
 WorldPicture g_world_before;
 WorldPicture g_world_now;
-EffectsImage g_flow[2][kFlowLevels];
-EffectsImage g_flow_earlier;
+EffectsImage g_motion_places;
+EffectsImage g_motion_depths;
 ID3D11PixelShader* g_framegen_shader[kFramegenPasses] = {};
+ID3D11VertexShader* g_moving_shader = nullptr;
+ID3D11VertexShader* g_moving_run_shader = nullptr;
+ID3D11InputLayout* g_moving_layout = nullptr;
 ID3D11Buffer* g_framegen_buffer = nullptr;
+ID3D11Buffer* g_started_buffer = nullptr;
+ID3D11Buffer* g_motion_before = nullptr;
 bool g_framegen_failed = false;
 FramegenConstants g_framegen;
 
 void release_world(WorldPicture& world) {
     release_effects_image(world.color);
-    release(world.depth_view);
-    release(world.depth);
-    for (EffectsImage& image : world.luma) {
-        release_effects_image(image);
-    }
-    world.valid = world.searched = false;
+    release_effects_image(world.depth);
+    world.valid = false;
 }
 
 void release_framegen() {
     release_world(g_world_before);
     release_world(g_world_now);
-    for (auto& levels : g_flow) {
-        for (EffectsImage& image : levels) {
-            release_effects_image(image);
-        }
-    }
-    release_effects_image(g_flow_earlier);
+    release_effects_image(g_motion_places);
+    release_effects_image(g_motion_depths);
     for (ID3D11PixelShader*& shader : g_framegen_shader) {
         release(shader);
     }
+    release(g_moving_shader);
+    release(g_moving_run_shader);
+    release(g_moving_layout);
     release(g_framegen_buffer);
+    release(g_started_buffer);
+    release(g_motion_before);
     g_framegen_failed = false;
 }
 
 bool generating() {
-    return g_recording && !g_framegen_failed && settings::generated_rate() > 0;
+    return g_recording && !g_framegen_failed && effects_wanted();
 }
 
 bool create_framegen() {
     if (g_framegen_buffer) {
         return true;
     }
-    for (int pass = 0; pass < kFramegenPasses; pass++) {
+    ID3D11Device* device = g_device.device;
+    auto made = [device](const std::string& source, const char* entry, const char* profile, auto create) {
         ID3DBlob* code = nullptr;
-        bool ok = compile(kFramegenShaderSource, kFramegenEntries[pass], "ps_5_0", &code) &&
-                  SUCCEEDED(g_device.device->CreatePixelShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &g_framegen_shader[pass]));
+        bool ok = compile(source.c_str(), entry, profile, &code) && create(code->GetBufferPointer(), code->GetBufferSize());
         release(code);
-        if (!ok) {
-            log::write("video", "frame generation is off: %s was refused", kFramegenEntries[pass]);
-            g_framegen_failed = true;
-            return false;
-        }
+        return ok;
+    };
+    bool ok = create_present_pipeline() && g_device.moved_shader;
+    for (int pass = 0; pass < kFramegenPasses; pass++) {
+        ok = ok && made(kFramegenShaderSource, kFramegenEntries[pass], "ps_5_0", [&](const void* code, size_t length) { return SUCCEEDED(device->CreatePixelShader(code, length, nullptr, &g_framegen_shader[pass])); });
     }
-    D3D11_BUFFER_DESC constants{};
-    constants.ByteWidth = sizeof(FramegenConstants);
-    constants.Usage = D3D11_USAGE_DEFAULT;
-    constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-    g_framegen_failed = !create_present_pipeline() || FAILED(g_device.device->CreateBuffer(&constants, nullptr, &g_framegen_buffer));
-    return !g_framegen_failed;
+    std::vector<D3D11_INPUT_ELEMENT_DESC> elements = screen_elements(true);
+    elements.push_back({"BEFORE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 2, 0, D3D11_INPUT_PER_VERTEX_DATA, 0});
+    ok = ok && made(std::string(kShaderSource) + kMovingOutput + kMovingScreenSource, "moving_main", "vs_5_0", [&](const void* code, size_t length) {
+        return SUCCEEDED(device->CreateVertexShader(code, length, nullptr, &g_moving_shader)) &&
+               SUCCEEDED(device->CreateInputLayout(elements.data(), static_cast<UINT>(elements.size()), code, length, &g_moving_layout));
+    });
+    ok = ok && made(std::string(kRunSource) + kMovingOutput + kMovingRunSource, "moving_main", "vs_5_0", [&](const void* code, size_t length) { return SUCCEEDED(device->CreateVertexShader(code, length, nullptr, &g_moving_run_shader)); });
+    D3D11_BUFFER_DESC buffer{};
+    buffer.ByteWidth = kVertexCapacity * sizeof(MovedVertex);
+    buffer.Usage = D3D11_USAGE_DYNAMIC;
+    buffer.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    buffer.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    ok = ok && SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &g_started_buffer));
+    buffer = {};
+    buffer.ByteWidth = sizeof(float[kMaxCameras][4][4]);
+    buffer.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    ok = ok && SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &g_motion_before));
+    buffer.ByteWidth = sizeof(FramegenConstants);
+    ok = ok && SUCCEEDED(device->CreateBuffer(&buffer, nullptr, &g_framegen_buffer));
+    if (!ok) {
+        log::write("video", "the images between two frames are drawn whole: the graphics card refused the shaders that carry the light");
+        g_framegen_failed = true;
+    }
+    return ok;
+}
+
+void framegen_pass(FramegenPass pass, const EffectsImage& to, ID3D11RenderTargetView* target, ID3D11BlendState* blend) {
+    ID3D11DeviceContext* context = g_device.context;
+    context->RSSetState(g_device.present_rasterizer);
+    context->OMSetBlendState(blend, nullptr, 0xFFFFFFFF);
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->IASetInputLayout(nullptr);
+    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    context->VSSetShader(g_device.present_vertex, nullptr, 0);
+    context->PSSetConstantBuffers(kFramegenSlot, 1, &g_framegen_buffer);
+    context->PSSetSamplers(0, 1, &g_device.present_sampler);
+    context->OMSetRenderTargets(1, &target, nullptr);
+    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(to.width), static_cast<float>(to.height), 0.0f, 1.0f};
+    context->RSSetViewports(1, &viewport);
+    context->PSSetShader(g_framegen_shader[pass], nullptr, 0);
+    bool whole = pass == kBetweenPass;
+    ID3D11ShaderResourceView* sources[kFramegenSources] = {whole ? g_world_before.color.view : nullptr,
+                                                           whole ? g_world_now.color.view : nullptr,
+                                                           whole ? g_world_before.depth.view : nullptr,
+                                                           whole ? g_world_now.depth.view : nullptr,
+                                                           g_device.depth_resource,
+                                                           g_motion_places.view,
+                                                           g_motion_depths.view,
+                                                           g_effects_water_seen ? g_effects_water.view : nullptr,
+                                                           g_effects_falls_seen ? g_effects_falls_depth.view : nullptr};
+    context->PSSetShaderResources(0, kFramegenSources, sources);
+    context->Draw(3, 0);
+    ID3D11ShaderResourceView* none[kFramegenSources] = {};
+    context->PSSetShaderResources(0, kFramegenSources, none);
+}
+
+void surface_depth(const EffectsImage& to) {
+    framegen_pass(kSurfacePass, to, to.target, nullptr);
 }
 
 /// Keeps the finished world of this frame, before the interface is drawn over it.
 void keep_world(const EffectsCamera& camera) {
-    Matrix world_from_eye;
-    if (!view_place(world_from_eye) || !create_framegen()) {
+    if (!create_framegen()) {
         return;
     }
     D3D11_TEXTURE2D_DESC whole{};
     g_device.target->GetDesc(&whole);
-    ID3D11Texture2D* held = g_world_now.depth;
-    if (!effects_image(g_world_now.color, whole.Width, whole.Height, DXGI_FORMAT_R8G8B8A8_UNORM) || !same_size(g_device.depth, g_world_now.depth)) {
+    if (!effects_image(g_world_now.color, whole.Width, whole.Height, DXGI_FORMAT_R8G8B8A8_UNORM) || !effects_image(g_world_now.depth, whole.Width, whole.Height, DXGI_FORMAT_R32_FLOAT)) {
         return;
     }
-    if (g_world_now.depth != held || !g_world_now.depth_view) {
-        release(g_world_now.depth_view);
-        D3D11_SHADER_RESOURCE_VIEW_DESC view{};
-        view.Format = DXGI_FORMAT_R32_FLOAT;
-        view.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2D;
-        view.Texture2D.MipLevels = 1;
-        if (FAILED(g_device.device->CreateShaderResourceView(g_world_now.depth, &view, &g_world_now.depth_view))) {
-            return;
-        }
-    }
     g_device.context->CopyResource(g_world_now.color.texture, g_device.target);
-    g_device.context->CopyResource(g_world_now.depth, g_device.depth);
+    surface_depth(g_world_now.depth);
     g_world_now.camera = camera;
+    // Without a known camera only the things that the game moves are followed.
+    Matrix world_from_eye{};
+    if (!view_place(world_from_eye)) {
+        world_from_eye = {};
+        world_from_eye[0][0] = world_from_eye[1][1] = world_from_eye[2][2] = world_from_eye[3][3] = 1.0f;
+    }
     std::memcpy(g_world_now.camera.world_from_eye, world_from_eye.data(), sizeof(Matrix));
     g_world_now.valid = true;
 }
 
 void next_world() {
     std::swap(g_world_before, g_world_now);
-    g_world_now.valid = g_world_now.searched = false;
+    g_world_now.valid = false;
 }
 
 void framegen_camera(int slot, const EffectsCamera& camera) {
@@ -144,104 +185,69 @@ void framegen_camera(int slot, const EffectsCamera& camera) {
     inverse[3][3] = 1.0f;
 }
 
-void framegen_pass(FramegenPass pass, ID3D11RenderTargetView* target, uint32_t width, uint32_t height, ID3D11ShaderResourceView* before, ID3D11ShaderResourceView* now,
-                   ID3D11ShaderResourceView* flow) {
-    ID3D11DeviceContext* context = g_device.context;
-    context->UpdateSubresource(g_framegen_buffer, 0, nullptr, &g_framegen, 0, 0);
-    context->OMSetRenderTargets(1, &target, nullptr);
-    D3D11_VIEWPORT viewport{0, 0, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f};
-    context->RSSetViewports(1, &viewport);
-    context->PSSetShader(g_framegen_shader[pass], nullptr, 0);
-    ID3D11ShaderResourceView* sources[kFramegenSources] = {before, now, g_world_before.depth_view, g_world_now.depth_view, flow, pass == kFlowPass ? g_flow_earlier.view : nullptr};
-    context->PSSetShaderResources(0, kFramegenSources, sources);
-    context->Draw(3, 0);
-    ID3D11ShaderResourceView* none[kFramegenSources] = {};
-    context->PSSetShaderResources(0, kFramegenSources, none);
-}
-
-void framegen_state() {
-    ID3D11DeviceContext* context = g_device.context;
-    context->RSSetState(g_device.present_rasterizer);
-    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
-    context->OMSetDepthStencilState(nullptr, 0);
-    context->IASetInputLayout(nullptr);
-    context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    context->VSSetShader(g_device.present_vertex, nullptr, 0);
-    context->PSSetConstantBuffers(0, 1, &g_framegen_buffer);
-    context->PSSetSamplers(0, 1, &g_device.present_sampler);
-}
-
-uint32_t luma_texel(uint32_t width) {
-    return width / 2 <= kWidestSearch ? 2 : 4;
-}
-
-bool search_luma(WorldPicture& world) {
-    if (world.searched) {
-        return true;
-    }
-    uint32_t first = luma_texel(world.color.width);
-    for (int level = 0; level < kFlowLevels; level++) {
-        uint32_t texel = first << level;
-        if (!effects_image(world.luma[level], world.color.width / texel, world.color.height / texel, DXGI_FORMAT_R16_FLOAT)) {
-            return false;
-        }
-        g_framegen.texel = static_cast<float>(level == 0 ? first : 2);
-        g_framegen.top = level == 0 ? 1.0f : 0.0f;
-        framegen_pass(kLumaPass, world.luma[level].target, world.luma[level].width, world.luma[level].height, nullptr, level == 0 ? world.color.view : world.luma[level - 1].view, nullptr);
-    }
-    world.searched = true;
-    return true;
-}
-
-/// Finds the motion between the two worlds once; false when they cannot be used.
-bool find_motion() {
+/// Readies what all the images of this frame share; false when one of the two finished worlds is missing.
+bool start_carrying() {
     const EffectsImage& now = g_world_now.color;
-    if (!generating() || !g_world_before.valid || !g_world_now.valid || g_world_before.color.width != now.width || g_world_before.color.height != now.height) {
+    if (!g_world_before.valid || !g_world_now.valid || g_world_before.color.width != now.width || g_world_before.color.height != now.height ||
+        !effects_image(g_motion_places, now.width, now.height, DXGI_FORMAT_R16G16B16A16_FLOAT) || !effects_image(g_motion_depths, now.width, now.height, DXGI_FORMAT_R16G16_FLOAT)) {
         return false;
     }
+    float motion[kMaxCameras][4][4];
+    motion_matrices(0.0f, motion);
+    D3D11_MAPPED_SUBRESOURCE mapped;
+    if (FAILED(g_device.context->Map(g_started_buffer, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped))) {
+        return false;
+    }
+    fill_moved(static_cast<MovedVertex*>(mapped.pData), g_matches, 0.0f, motion);
+    g_device.context->Unmap(g_started_buffer, 0);
+    g_device.context->UpdateSubresource(g_motion_before, 0, nullptr, motion, 0, 0);
     framegen_camera(0, g_world_before.camera);
     framegen_camera(1, g_world_now.camera);
     g_framegen.size[0] = static_cast<float>(now.width);
     g_framegen.size[1] = static_cast<float>(now.height);
     g_framegen.size[2] = 1.0f / g_framegen.size[0];
     g_framegen.size[3] = 1.0f / g_framegen.size[1];
-    framegen_state();
-    if (!search_luma(g_world_before) || !search_luma(g_world_now)) {
-        return false;
-    }
-    uint32_t first = luma_texel(now.width);
-    for (int level = 0; level < kFlowLevels; level++) {
-        uint32_t width = (g_world_now.luma[level].width + kFlowCell - 1) / kFlowCell;
-        uint32_t height = (g_world_now.luma[level].height + kFlowCell - 1) / kFlowCell;
-        if (!effects_image(g_flow[0][level], width, height, DXGI_FORMAT_R16G16B16A16_FLOAT) || !effects_image(g_flow[1][level], width, height, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-            return false;
-        }
-    }
-    if (g_flow_earlier.width != g_flow[1][0].width || g_flow_earlier.height != g_flow[1][0].height) {
-        if (!effects_image(g_flow_earlier, g_flow[1][0].width, g_flow[1][0].height, DXGI_FORMAT_R16G16B16A16_FLOAT)) {
-            return false;
-        }
-        const float none[4] = {};
-        g_device.context->ClearRenderTargetView(g_flow_earlier.target, none);
-    }
-    for (int level = kFlowLevels - 1; level >= 0; level--) {
-        const EffectsImage& found = g_flow[0][level];
-        g_framegen.texel = static_cast<float>(first << level);
-        g_framegen.top = level == kFlowLevels - 1 ? 1.0f : 0.0f;
-        framegen_pass(kFlowPass, found.target, found.width, found.height, g_world_before.luma[level].view, g_world_now.luma[level].view, level == kFlowLevels - 1 ? nullptr : g_flow[1][level + 1].view);
-        framegen_pass(kMedianPass, g_flow[1][level].target, found.width, found.height, nullptr, nullptr, found.view);
-    }
-    g_device.context->CopyResource(g_flow_earlier.texture, g_flow[1][0].texture);
-    g_framegen.cell = static_cast<float>(first * kFlowCell);
     return true;
 }
 
-/// Draws the world as it stands at t between the two frames where the game draws, with the depth of the nearer one.
-void draw_world_between(float t) {
+void motion_state(bool moved) {
+    ID3D11DeviceContext* context = g_device.context;
+    ID3D11RenderTargetView* targets[2] = {g_motion_places.target, g_motion_depths.target};
+    context->OMSetRenderTargets(2, targets, nullptr);
+    context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
+    context->OMSetDepthStencilState(nullptr, 0);
+    context->PSSetShader(g_framegen_shader[kMotionPass], nullptr, 0);
+    context->PSSetConstantBuffers(kFramegenSlot, 1, &g_framegen_buffer);
+    ID3D11ShaderResourceView* sources[kFramegenSources - 4] = {g_effects_flat_depth.view};
+    context->PSSetShaderResources(4, kFramegenSources - 4, sources);
+    if (moved) {
+        UINT stride = sizeof(MovedVertex);
+        UINT offset = 0;
+        context->IASetVertexBuffers(2, 1, &g_started_buffer, &stride, &offset);
+        context->IASetInputLayout(g_moving_layout);
+        context->VSSetShader(g_moving_shader, nullptr, 0);
+        context->VSSetConstantBuffers(2, 1, &g_motion_before);
+    }
+}
+
+/// The depth of the image is the one the game just drew: first what moved by itself writes where it was and will be.
+void start_motion(float t) {
     framegen_camera(2, between_camera(g_world_before.camera, g_world_now.camera, t));
     g_framegen.t = t;
-    framegen_state();
-    framegen_pass(kBetweenPass, g_device.target_view, g_world_now.color.width, g_world_now.color.height, g_world_before.color.view, g_world_now.color.view, g_flow[1][0].view);
-    g_device.context->CopyResource(g_device.depth, t < 0.5f ? g_world_before.depth : g_world_now.depth);
-    motes_over(effects_camera_at(t));
+    ID3D11DeviceContext* context = g_device.context;
+    context->UpdateSubresource(g_framegen_buffer, 0, nullptr, &g_framegen, 0, 0);
+    surface_depth(g_effects_flat_depth);
+    const float none[4] = {};
+    context->ClearRenderTargetView(g_motion_depths.target, none);
+}
+
+/// Then every pixel takes its light from the two frames.
+void carry_light(float t) {
+    EffectsCamera camera = effects_camera_at(t);
+    if (g_sun_ready) {
+        effects_state(camera);
+        grow_grass();
+    }
+    framegen_pass(kBetweenPass, g_world_now.color, g_device.target_view, g_effects_keep_alpha);
+    motes_over(camera);
 }

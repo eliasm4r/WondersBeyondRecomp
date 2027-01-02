@@ -43,7 +43,7 @@ struct Surface {
 };
 
 /// The other pictures that a batch is drawn into again.
-enum ExtraPass { kNoExtra, kExtraWater, kExtraFalls, kExtraFallsDepth, kExtraLeaves, kExtraSunNear, kExtraSunFar, kExtraGround, kExtraRelief, kExtraPasses };
+enum ExtraPass { kNoExtra, kExtraWater, kExtraFalls, kExtraFallsDepth, kExtraLeaves, kExtraSunNear, kExtraSunFar, kExtraGround, kExtraRelief, kExtraPasses, kExtraMotion };
 
 inline TextureKind kind_of(const custom_textures::TextureName& name) {
     uint64_t hash = std::strtoull(name.texture.c_str(), nullptr, 16);

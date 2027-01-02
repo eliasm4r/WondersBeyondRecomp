@@ -440,7 +440,7 @@ void effects_draw(EffectsPass pass, ID3D11RenderTargetView* const* targets, UINT
                   ID3D11ShaderResourceView* more);
 
 void keep_behind_water(const BatchState& batch) {
-    if (g_extra_pass != kNoExtra || g_effects_done) {
+    if (g_extra_pass != kNoExtra || g_effects_done || g_carrying) {
         return;
     }
     g_behind_stale = g_behind_stale || batch.casts;
