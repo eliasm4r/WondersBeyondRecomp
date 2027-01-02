@@ -183,12 +183,14 @@ void enlarge_text(std::vector<Kept>& kept, uint32_t pane) {
     constexpr float kLarger = 1.4f;
     constexpr float kFontWidth = 40.0f;
     constexpr float kRibbonHigh = 64.0f;
+    constexpr float kRibbonEnds = 0.9f;
     constexpr float kTimeRoom = 205.0f;
     constexpr float kTimeLeft = 22.0f;
     constexpr uint32_t kLeft = 0x2C;
     constexpr uint32_t kUp = 0x30;
     constexpr uint32_t kWide = 0x4C;
     constexpr uint32_t kHigh = 0x50;
+    constexpr uint32_t kAnchor = 0xBA;
     constexpr uint32_t kText = 0xD8;
     constexpr uint32_t kGlyphWide = 0xE8;
     constexpr uint32_t kGlyphHigh = 0xEC;
@@ -206,13 +208,17 @@ void enlarge_text(std::vector<Kept>& kept, uint32_t pane) {
     for (uint32_t i = 0; i < length; i++) {
         lines += rd16(text + 2 * i) == '\n' ? 1.0f : 0.0f;
     }
-    const float room = time ? kTimeRoom : rdf32(pane + kWide);
+    const float room = time ? kTimeRoom : rdf32(pane + kWide) * kRibbonEnds;
     const float room_high = lines > 1.0f ? std::max(rdf32(pane + kHigh), kRibbonHigh) : high * kLarger;
     const float larger = std::clamp(std::min(room / width, room_high / (high * lines)), 1.0f, kLarger);
     change(kept, pane + kGlyphWide, wide * larger);
     change(kept, pane + kGlyphHigh, high * larger);
     if (time) {
-        change(kept, pane + kLeft, rdf32(pane + kLeft) - kTimeLeft);
+        // The box gets the room too, its left edge staying where it is: a text wider than its box goes on to a second line.
+        const float wider = std::max(0.0f, kTimeRoom - rdf32(pane + kWide));
+        const float from_left = static_cast<float>(rd8(pane + kAnchor) % 3) / 2.0f;
+        change(kept, pane + kWide, rdf32(pane + kWide) + wider);
+        change(kept, pane + kLeft, rdf32(pane + kLeft) - kTimeLeft + wider * from_left);
     }
     if (rd8(pane + 0x100) / 3 == 0) {
         change(kept, pane + kUp, rdf32(pane + kUp) + high * lines * (larger - 1.0f) / 2.0f);
