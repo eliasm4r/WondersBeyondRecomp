@@ -17,11 +17,6 @@ namespace wp::auto_setup {
 
 namespace {
 
-#ifdef _WIN32
-constexpr bool kFrameGeneration = true;
-#else
-constexpr bool kFrameGeneration = false;
-#endif
 constexpr int kSettleSeconds = 2;
 constexpr int kMeasureSeconds = 2;
 constexpr int kLongestWait = 60;
@@ -41,10 +36,10 @@ int g_waited = 0;
 double g_busy = 0.0;
 double g_shown = 0.0;
 double g_game = 0.0;
-std::string g_kept[4];
+std::string g_kept[3];
 // Set while a heavier picture shows whether a busy card still has strength left: the choice's own scale.
 std::string g_scale_before;
-constexpr const char* kTouched[4] = {"video.effects", "video.scale", "video.fps", "video.frame_gen"};
+constexpr const char* kTouched[3] = {"video.effects", "video.scale", "video.fps"};
 
 void apply(const Choice& choice) {
     settings::store("video.effects", std::to_string(choice.effects));
@@ -52,11 +47,7 @@ void apply(const Choice& choice) {
 }
 
 void apply_rate(int rate) {
-    if (kFrameGeneration) {
-        settings::store("video.frame_gen", rate <= 60 ? "0" : rate == pacing::highest_hz() ? "1" : std::to_string(rate));
-    } else {
-        settings::store("video.fps", std::to_string(rate));
-    }
+    settings::store("video.fps", std::to_string(rate));
 }
 
 void begin_measure() {
@@ -129,7 +120,6 @@ void start() {
         g_kept[i] = settings::text(kTouched[i], nullptr);
     }
     settings::store("video.fps", "60");
-    settings::store("video.frame_gen", "0");
     g_choices = choices(gx::render::has_effects(), gx::render::auto_scale());
     g_rates.clear();
     int screen = pacing::highest_hz();

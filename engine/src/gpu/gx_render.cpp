@@ -3973,7 +3973,7 @@ void end_record() {
     g_triangles.clear();
     g_pending.begin = 0;
     g_frame_vertices = 0;
-    g_recording = pacing::interpolation_wanted(settings::shown_rate(), g_display_hz);
+    g_recording = pacing::interpolation_wanted(settings::game_rate(), g_display_hz);
     g_record_broken = false;
     if (g_recording) {
         g_vertex_cursor = kVertexCapacity;
@@ -4078,7 +4078,7 @@ void finish_frame() {
     auto started = std::chrono::steady_clock::now();
     pacing::FramePlan plan;
     if (saved) {
-        plan = pacing::plan_frame(g_phase, g_period, pacing::output_rate(settings::shown_rate()), generating() ? kMaxBetween : kMaxRedrawn);
+        plan = pacing::plan_frame(g_phase, g_period, pacing::output_rate(settings::game_rate()), generating() ? kMaxBetween : kMaxRedrawn);
         if (g_dump_sequence || (!late && gx::gpu_backlog() < kBehindBytes)) {
             g_interpolated_ready = run_interpolated(end.x, end.y, end.width, end.height, end.depth, end.filter, plan);
             load_efb(g_efb_after);

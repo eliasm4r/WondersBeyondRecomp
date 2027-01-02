@@ -2860,7 +2860,6 @@ void test_options_menu() {
                                                                  "video.brightness", "video.contrast", "video.saturation", "video.gamma", "video.colors_reset"};
 #ifdef _WIN32
     screen_keys.insert(screen_keys.begin(), "video.effects");
-    screen_keys.insert(screen_keys.begin() + 9, "video.frame_gen");
 #endif
     screen_keys.insert(screen_keys.begin(), "video.auto_setup");
     CHECK(wp::options::tab_keys(0) == screen_keys);
@@ -2939,7 +2938,7 @@ void test_options_menu() {
     std::vector<wp::options::Row> rows = menu.rows();
 #ifdef _WIN32
     constexpr size_t kMore = 2;
-    constexpr size_t kLater = 3;
+    constexpr size_t kLater = 2;
 #else
     constexpr size_t kMore = 1;
     constexpr size_t kLater = 1;
@@ -3071,14 +3070,7 @@ void test_options_menu() {
 #ifdef _WIN32
     CHECK(screen[1].key == "video.effects" && screen[1].kind == wp::options::Kind::Choice && screen[1].live && screen[1].value == "Off");
     menu.select(1);
-    std::string limit_before = wp::settings::text("video.fps", nullptr);
-    wp::settings::store("video.fps", "240");
     CHECK(menu.handle(wp::options::Action::Next) == "video.effects" && wp::settings::text("video.effects", nullptr) == "1");
-#ifdef _WIN32
-    CHECK(wp::settings::shown_rate() >= 60 && wp::settings::game_rate() == 60 && wp::settings::text("video.frame_gen", nullptr) != "0");
-#endif
-    wp::settings::store("video.frame_gen", "0");
-    wp::settings::store("video.fps", limit_before);
     size_t closed = menu.rows().size();
     menu.select(2);
     CHECK(menu.rows()[2].key == "video.effects_parts" && closed == screen.size() + 3);
@@ -3091,16 +3083,6 @@ void test_options_menu() {
     menu.select(2);
     CHECK(menu.handle(wp::options::Action::Next).empty() && menu.rows().size() == closed);
     wp::settings::store("video.effects", "0");
-    CHECK(screen[10].key == "video.frame_gen" && screen[10].live && screen[10].value == "Off" && wp::settings::generated_rate() == 0);
-    wp::settings::store("video.fps", "30");
-    wp::settings::store("video.frame_gen", "240");
-    CHECK(wp::settings::game_rate() == 60 && wp::settings::shown_rate() == 240);
-    CHECK(menu.rows()[9].key == "video.fps" && menu.rows()[9].kind == wp::options::Kind::Info && menu.rows()[9].value == "60");
-    menu.select(9);
-    CHECK(menu.handle(wp::options::Action::Next).empty() && wp::settings::text("video.fps", nullptr) == "30");
-    wp::settings::store("video.frame_gen", "0");
-    CHECK(wp::settings::game_rate() == 30 && wp::settings::shown_rate() == 30);
-    wp::settings::store("video.fps", "60");
 #endif
     CHECK(screen.size() == 14 + kLater && screen[2 + kMore].key == "video.aspect" && screen[2 + kMore].kind == wp::options::Kind::Choice && screen[2 + kMore].live);
     CHECK(screen[2 + kMore].value == "16:9 (original)" && screen[9 + kLater].key == "video.brightness" && screen[13 + kLater].key == "video.colors_reset");
@@ -3706,7 +3688,7 @@ void test_photo_mode() {
 
 void test_auto_setup() {
     using wp::auto_setup::Choice;
-    CHECK((wp::auto_setup::choices(true, 4) == std::vector<Choice>{{2, 0}, {2, 2}, {1, 0}, {1, 3}, {0, 0}, {0, 3}, {0, 2}, {0, 1}}));
+    CHECK((wp::auto_setup::choices(true, 4) == std::vector<Choice>{{2, 0}, {2, 2}, {1, 0}, {1, 2}, {0, 0}, {0, 3}, {0, 2}, {0, 1}}));
     CHECK((wp::auto_setup::choices(true, 1) == std::vector<Choice>{{2, 0}, {1, 0}, {0, 0}}));
     CHECK((wp::auto_setup::choices(false, 3) == std::vector<Choice>{{0, 0}, {0, 2}, {0, 1}}));
     wp::perf::Sample sample;

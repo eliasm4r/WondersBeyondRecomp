@@ -39,7 +39,7 @@ namespace wp::options {
 namespace {
 
 constexpr const char* kLiveKeys[] = {
-    "video.effects",        "video.frame_gen",      "video.scale",          "video.fps",            "video.fullscreen",      "video.copy_filter",  "video.vsync",
+    "video.effects",        "video.scale",          "video.fps",            "video.fullscreen",      "video.copy_filter",  "video.vsync",
     "video.show_fps",       "video.smooth",         "video.anisotropy",      "input.gamepads",     "input.rumble",
     "input.stick_deadzone", "input.real_wiimote_mouse", "input.wake_on_mouse", "input.hide_cursor", "system.options_menu",
     "audio.mute",           "audio.volume",         "audio.wiimote_speaker", "saves.backups",      "system.interface_language", "system.discord",
@@ -112,13 +112,6 @@ constexpr const char* kDeviceNames[] = {"touch", "gamepad"};
 #else
 constexpr bool kPhone = false;
 constexpr const char* kDeviceNames[] = {"keyboard", "gamepad"};
-#endif
-
-// Only the Direct3D 11 renderer generates frames so far.
-#ifdef _WIN32
-constexpr bool kDirect3d = true;
-#else
-constexpr bool kDirect3d = false;
 #endif
 
 bool between_images() {
@@ -564,7 +557,7 @@ const char* section_of(size_t tab, const std::string& key) {
     auto any = [&](std::initializer_list<const char*> names) { return std::any_of(names.begin(), names.end(), [&](const char* name) { return key == name; }); };
     if (tab == 0) {
         return key == kAutoSetup || key == "video.effects" || key == kPickEffects || key == "video.hour" || key == "video.weather" || key.rfind("video.fx_", 0) == 0 ? "section.graphics"
-               : any({"video.fps", "video.frame_gen", "video.vsync"})      ? "section.smoothness"
+               : any({"video.fps", "video.vsync"})      ? "section.smoothness"
                : any({color::kBrightness.key, color::kContrast.key, color::kSaturation.key, color::kGamma.key, kResetColors}) ? "section.colors"
                                                                            : "section.image";
     }
@@ -764,9 +757,6 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
             }
             keys.insert(keys.begin(), "video.effects");
         }
-        if (kDirect3d) {
-            keys.insert(std::find(keys.begin(), keys.end(), "video.fps") + 1, "video.frame_gen");
-        }
         keys.insert(keys.begin(), kAutoSetup);
         return keys;
     }
@@ -879,7 +869,7 @@ Kind kind(const std::string& key) {
         key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
     }
-    if (key == kAchievementCount || key == kCheatsWarning || key == kCheatsNeedSave || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode || (key == "video.fps" && settings::generated_rate() > 0)) {
+    if (key == kAchievementCount || key == kCheatsWarning || key == kCheatsNeedSave || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
         return Kind::Info;
     }
     if (starts_with(key, "keys.")) {
@@ -946,9 +936,6 @@ std::vector<std::string> choices(const std::string& key) {
             return {"30", "45", "60"};
         }
         return {"30", "45", "60", "90", "120", "144", "165", "240"};
-    }
-    if (key == "video.frame_gen") {
-        return {"0", "1", "120", "144", "165", "240"};
     }
     if (key == "video.effects") {
         return {"0", "1", "2"};
@@ -1053,20 +1040,6 @@ std::string shown_value(const std::string& key, const std::string& value) {
             return std::string(ui::label("menu.scale.auto")) + " (" + std::to_string(gx::render::auto_scale()) + "x)";
         }
         return value == "1" ? text.menu_native : value + "x";
-    }
-    if (key == "video.frame_gen") {
-        int hz = pacing::highest_hz();
-        if (value == "0" || value.empty()) {
-            return text.menu_off;
-        }
-        if (value == "1") {
-            return std::string(ui::label("menu.scale.auto")) + (hz > 0 ? " (" + std::to_string(hz) + ")" : "");
-        }
-        int wanted = std::atoi(value.c_str());
-        return hz > 0 && hz < wanted ? value + " > " + std::to_string(hz) + " (" + std::to_string(hz) + " Hz)" : value;
-    }
-    if (key == "video.fps" && settings::generated_rate() > 0) {
-        return "60";
     }
     if (key == "video.fps") {
         int fps = std::atoi(value.c_str());
@@ -1603,13 +1576,7 @@ std::string Menu::handle(Action action) {
         if (next == current) {
             return "";
         }
-        // Every image above 60 would be drawn whole with these effects, which slows the game down: they are generated instead.
-        int limit = kDirect3d && key == "video.effects" && settings::text("video.effects", nullptr) == "0" && settings::generated_rate() == 0 ? settings::game_rate() : 0;
         settings::store(key.c_str(), next);
-        if (limit > 60) {
-            settings::store("video.frame_gen", limit >= pacing::highest_hz() ? "1" : std::to_string(limit));
-            settings::store("video.fps", "60");
-        }
         return key;
     }
     }

@@ -65,7 +65,7 @@
     },
     {
       "id": "better_graphics", "label": "Better graphics",
-      "help": "Sunlight and shadows, grass, ground with relief, water, and a new sky in every world. High adds tall grass, flowers, puddles and reflections; it needs a strong graphics card, and automatic resolution goes one step down. Above 60 images a second, use frame generation with it. Needs Direct3D 11 or Vulkan.",
+      "help": "Sunlight and shadows, grass, ground with relief, water, and a new sky in every world. High adds tall grass, flowers, puddles and reflections; it needs a strong graphics card. Needs Direct3D 11 or Vulkan.",
       "choices": [
         { "label": "Off", "set": { "video/effects": "0" } },
         { "label": "Normal", "set": { "video/effects": "1" } },
@@ -194,19 +194,6 @@
         { "label": "240", "set": { "video/fps": "240" } }
       ],
       "defaults": { "video/fps": "60" }
-    },
-    {
-      "id": "frame_generation", "label": "Frame generation",
-      "help": "Makes extra images between the game's own up to the chosen rate, while the game itself stays at 60. Much lighter than a frame rate above 60, above all with better graphics. Automatic follows your screen. Windows only for now.",
-      "choices": [
-        { "label": "Off", "set": { "video/frame_gen": "0" } },
-        { "label": "Automatic", "set": { "video/frame_gen": "1" } },
-        { "label": "120", "set": { "video/frame_gen": "120" } },
-        { "label": "144", "set": { "video/frame_gen": "144" } },
-        { "label": "165", "set": { "video/frame_gen": "165" } },
-        { "label": "240", "set": { "video/frame_gen": "240" } }
-      ],
-      "defaults": { "video/frame_gen": "0" }
     },
     {
       "id": "window", "label": "Window",
