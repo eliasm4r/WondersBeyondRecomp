@@ -38,6 +38,9 @@ Texture2D<float> flat_depth : register(t17);
 Texture2D carved_source : register(t18);
 Texture2D<float> exposure_source : register(t19);
 Texture2D plain_source : register(t20);
+Texture2D<float> far_depth : register(t21);
+Texture2D far_light : register(t22);
+Texture2D<float> open_source : register(t23);
 SamplerState linear_clamp : register(s0);
 SamplerComparisonState sun_compare : register(s1);
 
@@ -266,11 +269,23 @@ float2 inside(float2 uv) {
     return float2(saturate(uv.x), clamp(uv.y, 0, bottom - 2 * size.w));
 }
 
-float3 eye_at(float2 uv, float depth) {
-    float z = max(eye_depth(depth), -40000);
+float3 eye_with(float2 uv, float z) {
     float2 ndc = float2(uv.x * 2 - 1, 1 - uv.y * 2);
     float2 slope = (ndc - screen.yw) / screen.xz * -z;
     return float3((slope.x - lens.y * z) / lens.x, (slope.y - lens.w * z) / lens.z, z);
+}
+
+float3 eye_at(float2 uv, float depth) {
+    return eye_with(uv, max(eye_depth(depth), -40000));
+}
+
+// The further a sample is from its pixel, the coarser the depth it needs: reading the full one all over the screen is slow.
+float coarseness(float2 away) {
+    return clamp(log2(max(length(away * size.xy), 1) / 24), 0, 5);
+}
+
+float3 far_eye(float2 uv, float2 away) {
+    return eye_with(uv, far_depth.SampleLevel(linear_clamp, uv, coarseness(away)));
 }
 
 float2 uv_of(float3 eye) {
@@ -389,6 +404,9 @@ float sunlight(float3 world, float3 normal, float2 pixel) {
     }
     if (found == 0) {
         return 1;
+    }
+    if (found == 12 && gap / found * 6000 > 1.5 * unit) {
+        return 0;
     }
     float soft = clamp(gap / found * 6000 * 0.030, 0.10 * unit, 2.2 * unit) / (2 * reach);
     soft = max(soft, 1.5 / 4096);
@@ -513,6 +531,10 @@ Carved relief_main(Input input) {
     return result;
 }
 
+float depth_main(Input input) : SV_Target {
+    return eye_here(input.uv).z;
+}
+
 float4 shade_main(Input input) : SV_Target {
     float2 uv = input.uv;
     float3 eye = eye_here(uv);
@@ -546,6 +568,17 @@ float4 shade_main(Input input) : SV_Target {
         float2 drift = world.xz - sun.xz / sun.y * world.y - switches.w * float2(9, 6);
         lit *= 1 - 0.62 * smoothstep(0.52, 0.72, noise2(drift * 0.0052) * 0.72 + noise2(drift * 0.019) * 0.28);
     }
+    return float4(lit, 1, dot(world_normal, sun.xyz) * 0.5 + 0.5, world_normal.y * 0.5 + 0.5);
+}
+
+// How much of the sky a point sees: soft enough for half the size.
+float open_main(Input input) : SV_Target {
+    float2 uv = input.uv;
+    float3 eye = eye_here(uv);
+    if (-eye.z > sky_distance) {
+        return 1;
+    }
+    float3 normal = plants_source.SampleLevel(linear_clamp, uv, 0) > 0.5 ? turn_to_eye(float3(0, 1, 0)) : normal_here(uv, eye, 1.5);
     float turn = dither(input.position.xy + 5) * 2 * pi;
     float near_sum = 0;
     float far_sum = 0;
@@ -556,15 +589,16 @@ float4 shade_main(Input input) : SV_Target {
         float part = (i + 0.5) / kTaps;
         float angle = turn + i * 2.3999632;
         float2 way = float2(cos(angle), sin(angle)) * shape;
-        float3 a = eye_here(uv + way * min(0.7 * unit * sqrt(part) * scale, 0.12)) - eye;
-        float3 b = eye_here(uv + way * min(5.0 * unit * sqrt(part) * scale, 0.25)) - eye;
+        float2 close = way * min(0.7 * unit * sqrt(part) * scale, 0.12);
+        float3 a = far_eye(uv + close, close) - eye;
+        float2 wide = way * min(5.0 * unit * sqrt(part) * scale, 0.25);
+        float3 b = far_eye(uv + wide, wide) - eye;
         float a_length = length(a) + 1e-4;
         float b_length = length(b) + 1e-4;
         near_sum += saturate(dot(normal, a) / a_length - 0.15) * saturate(1 - a_length / (1.4 * unit));
         far_sum += saturate(dot(normal, b) / b_length - 0.2) * saturate(1 - b_length / (9.0 * unit));
     }
-    float open = saturate(1 - near_sum * 2.4 / kTaps) * saturate(1 - far_sum * 2.6 / kTaps);
-    return float4(lit, open, dot(world_normal, sun.xyz) * 0.5 + 0.5, world_normal.y * 0.5 + 0.5);
+    return saturate(1 - near_sum * 2.4 / kTaps) * saturate(1 - far_sum * 2.6 / kTaps);
 }
 
 float4 soften_main(Input input) : SV_Target {
@@ -572,14 +606,14 @@ float4 soften_main(Input input) : SV_Target {
     float4 sum = 0;
     float4 total = 0;
     float reach = clamp(lens.z * 0.5 * size.y * 0.16 * unit / -z / 3, 1.5, 14);
-    for (int y = -3; y <= 3; y++) {
-        for (int x = -3; x <= 3; x++) {
-            float2 fine = input.uv + float2(x, y) * size.zw;
-            float2 wide = input.uv + float2(x, y) * size.zw * reach;
-            float round = x * x + y * y;
+    for (int y = -2; y <= 2; y++) {
+        for (int x = -2; x <= 2; x++) {
+            float2 fine = input.uv + float2(x, y) * 1.4 * size.zw;
+            float2 wide = input.uv + float2(x, y) * 1.4 * size.zw * reach;
+            float round = (x * x + y * y) * 1.96;
             float2 weight = float2(exp(-round * 0.22) * exp(-abs(eye_here(fine).z - z) * 8 / max(unit, -z * 0.1)),
                                    exp(-round * 0.10) * exp(-abs(eye_here(wide).z - z) * 8 / max(unit, -z * 0.1)));
-            sum.rg += more_source.SampleLevel(linear_clamp, fine, 0).rg * weight.x;
+            sum.rg += float2(more_source.SampleLevel(linear_clamp, fine, 0).r, open_source.SampleLevel(linear_clamp, fine, 0)) * weight.x;
             sum.ba += more_source.SampleLevel(linear_clamp, wide, 0).ba * weight.y;
             total += weight.xxyy;
         }
@@ -1250,15 +1284,18 @@ float3 filmic(float3 c) {
     return saturate(mul(float3x3(1.60475, -0.53108, -0.07367, -0.10208, 1.10813, -0.00605, -0.00327, -0.07276, 1.07602), c));
 }
 
-float3 graded(float2 uv, float gain) {
-    float3 c = color_source.SampleLevel(linear_clamp, uv, 0).rgb;
-    float3 soft = more_source.SampleLevel(linear_clamp, uv, 0).rgb;
-    c = lerp(c, soft, 0.10) + max(soft - 0.9, 0) * 0.10;
-    c *= gain;
+float3 toned(float3 c) {
     float luma = luma_of(c);
     c = max(luma + (c - luma) * 1.10, 0);
     float3 shown = pow(filmic(c * 1.05), 1 / 2.2);
     return lerp(shown, shown * shown * (3 - 2 * shown), 0.12);
+}
+
+float3 graded(float2 uv, float gain) {
+    float3 c = color_source.SampleLevel(linear_clamp, uv, 0).rgb;
+    float3 soft = more_source.SampleLevel(linear_clamp, uv, 0).rgb;
+    c = lerp(c, soft, 0.10) + max(soft - 0.9, 0) * 0.10;
+    return toned(c * gain);
 }
 
 // The picture stays about as bright as the game meant it, whatever the place.
@@ -1301,6 +1338,12 @@ float4 final_main(Input input) : SV_Target {
     return float4(shown + (dither(input.position.xy) - 0.5) / 255, 1);
 }
 
+float4 light_main(Input input) : SV_Target {
+    Mood mood = mood_here();
+    float lit = shade_source.SampleLevel(linear_clamp, input.uv, 0).r;
+    return float4(to_light(color_source.SampleLevel(linear_clamp, input.uv, 0).rgb) * (mood.sun * lit + mood.shade * 0.5), 1);
+}
+
 float4 bounce_main(Input input) : SV_Target {
     float2 uv = input.uv;
     Mood mood = mood_here();
@@ -1321,11 +1364,10 @@ float4 bounce_main(Input input) : SV_Target {
         float part = (i + 0.5) / kTaps;
         float angle = turn + i * 2.3999632;
         float2 to = inside(uv + float2(cos(angle), sin(angle)) * shape * min(60 * part * scale, 0.35));
-        float3 away = eye_here(to) - eye;
+        float3 away = far_eye(to, to - uv) - eye;
         float apart = length(away) + 1e-3;
         float weight = saturate(dot(normal, away) / apart) * saturate(1 - apart / 90);
-        float4 shade = shade_source.SampleLevel(linear_clamp, to, 0);
-        sum += to_light(color_source.SampleLevel(linear_clamp, to, 0).rgb) * (mood.sun * shade.r + mood.shade * 0.5) * weight;
+        sum += far_light.SampleLevel(linear_clamp, to, coarseness(to - uv)).rgb * weight;
     }
     return float4(sum / kTaps * 3.2, 1);
 }
@@ -1745,6 +1787,12 @@ float4 mote_main(Mote mote) : SV_Target {
         return float4(mote.light.rgb, 1) * smoothstep(0, 0.5, round);
     }
     return float4(mote.light.rgb * round * round, 0);
+}
+
+// The same crowd over the finished picture, for the images of frame generation.
+float4 mote_shown_main(Mote mote) : SV_Target {
+    float4 c = mote_main(mote);
+    return float4(toned(c.rgb * exposure_source.Load(int3(0, 0, 0))), c.a);
 }
 
 

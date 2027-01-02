@@ -35,7 +35,7 @@ namespace wp::options {
 namespace {
 
 constexpr const char* kLiveKeys[] = {
-    "video.scale",          "video.fps",            "video.fullscreen",      "video.copy_filter",  "video.vsync",
+    "video.effects",        "video.frame_gen",      "video.scale",          "video.fps",            "video.fullscreen",      "video.copy_filter",  "video.vsync",
     "video.show_fps",       "video.smooth",         "video.anisotropy",      "input.gamepads",     "input.rumble",
     "input.stick_deadzone", "input.real_wiimote_mouse", "input.wake_on_mouse", "input.hide_cursor", "system.options_menu",
     "audio.mute",           "audio.volume",         "audio.wiimote_speaker", "saves.backups",      "system.interface_language", "system.discord",
@@ -107,6 +107,13 @@ constexpr const char* kDeviceNames[] = {"touch", "gamepad"};
 #else
 constexpr bool kPhone = false;
 constexpr const char* kDeviceNames[] = {"keyboard", "gamepad"};
+#endif
+
+// Only the Direct3D 11 renderer draws the better graphics and generates frames so far.
+#ifdef _WIN32
+constexpr bool kDirect3d = true;
+#else
+constexpr bool kDirect3d = false;
 #endif
 
 bool between_images() {
@@ -600,6 +607,10 @@ std::vector<std::string> tab_keys(size_t tab, Device device) {
                 keys.erase(std::find(keys.begin(), keys.end(), unused));
             }
         }
+        if (kDirect3d) {
+            keys.insert(keys.begin() + 1, "video.effects");
+            keys.insert(std::find(keys.begin(), keys.end(), "video.fps") + 1, "video.frame_gen");
+        }
         return keys;
     }
     case 1: {
@@ -707,7 +718,7 @@ Kind kind(const std::string& key) {
         key == kOnlineAddress || key == kOnlineHost || key == kOnlineJoin || key == kOnlineLeave || key == kOnlineCopy || key == kOnlinePlayers) {
         return Kind::Button;
     }
-    if (key == kAchievementCount || key == kCheatsWarning || key == kCheatsNeedSave || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode) {
+    if (key == kAchievementCount || key == kCheatsWarning || key == kCheatsNeedSave || starts_with(key, kAchievementPrefix) || key == kPlayTime || key == kUpdate || key == kCloudStatus || key == kOnlineStatus || key == kOnlineCode || key == kOnlineLocal || key == kCloudCode || (key == "video.fps" && settings::generated_rate() > 0)) {
         return Kind::Info;
     }
     if (starts_with(key, "keys.")) {
@@ -771,6 +782,12 @@ std::vector<std::string> choices(const std::string& key) {
             return {"30", "45", "60"};
         }
         return {"30", "45", "60", "90", "120", "144", "165", "240"};
+    }
+    if (key == "video.frame_gen") {
+        return {"0", "1", "120", "144", "165", "240"};
+    }
+    if (key == "video.effects") {
+        return {"0", "1", "2"};
     }
     if (key == "video.anisotropy") {
         if (kPhone) {
@@ -864,6 +881,20 @@ std::string shown_value(const std::string& key, const std::string& value) {
         }
         return value == "1" ? text.menu_native : value + "x";
     }
+    if (key == "video.frame_gen") {
+        int hz = pacing::highest_hz();
+        if (value == "0" || value.empty()) {
+            return text.menu_off;
+        }
+        if (value == "1") {
+            return std::string(ui::label("menu.scale.auto")) + (hz > 0 ? " (" + std::to_string(hz) + ")" : "");
+        }
+        int wanted = std::atoi(value.c_str());
+        return hz > 0 && hz < wanted ? value + " > " + std::to_string(hz) + " (" + std::to_string(hz) + " Hz)" : value;
+    }
+    if (key == "video.fps" && settings::generated_rate() > 0) {
+        return "60";
+    }
     if (key == "video.fps") {
         int fps = std::atoi(value.c_str());
         int hz = pacing::highest_hz();
@@ -872,6 +903,9 @@ std::string shown_value(const std::string& key, const std::string& value) {
         }
         int shown = pacing::capped_rate(fps, hz);
         return shown < fps ? value + " > " + std::to_string(shown) + " (" + std::to_string(hz) + " Hz)" : value;
+    }
+    if (key == "video.effects") {
+        return value == "0" ? text.menu_off : ui::label(value == "1" ? "menu.effects.normal" : "menu.effects.high");
     }
     if (key == "video.anisotropy") {
         return value == "1" ? text.menu_off : value + "x";
@@ -1038,6 +1072,9 @@ std::vector<Row> Menu::rows() const {
         row.kind = kind(key);
         row.live = live(key);
         std::string help_key = key == "video.fps" && !between_images() ? "help.video.fps_without_between" : "help." + key;
+        if (key == "video.fps" && row.kind == Kind::Info) {
+            help_key = "help.video.fps_locked";
+        }
         if (capturing_ && result.size() == selection_ && (row.kind == Kind::Key || row.kind == Kind::Pad)) {
             help_key = row.kind == Kind::Key ? "help.keys" : "help.pad.capture";
         } else if (row.kind == Kind::Pad) {

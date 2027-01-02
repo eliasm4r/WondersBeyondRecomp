@@ -2739,6 +2739,14 @@ size_t parse_one(const uint8_t* data, size_t size, bool list) {
         if (size < 5 + 4 * static_cast<size_t>(count)) {
             return 0;
         }
+        if ((header & 0xFFFF) == render::kViewRegisters && count == render::kViewWords) {
+            std::move_backward(render::g_views.begin(), render::g_views.end() - 1, render::g_views.end());
+            for (uint32_t i = 0; i < 12; i++) {
+                render::g_views[0].view[i] = bits_to_float(be32(data + 5 + 4 * i));
+            }
+            render::g_views[0].field = bits_to_float(be32(data + 5 + 48));
+            return 5 + 4 * static_cast<size_t>(count);
+        }
         write_xf_words(header & 0xFFFF, data + 5, count);
         g_stats.xf_words += count;
         return 5 + 4 * static_cast<size_t>(count);

@@ -17,6 +17,7 @@
 #include <sstream>
 #include <vector>
 
+#include "wp/frame_pacing.h"
 #include "wp/game.h"
 #include "wp/keymap.h"
 #include "wp/padmap.h"
@@ -48,6 +49,7 @@ const Option kBaseOptions[] = {
     {"video.show_fps", "1"},
     {"video.smooth", "1"},
     {"video.effects", "0"},
+    {"video.frame_gen", "0"},
     {"video.anisotropy", "1"},
     {"video.brightness", "100"},
     {"video.contrast", "100"},
@@ -462,6 +464,27 @@ int LiveNumber::operator()() const {
         cache_.store(cached, std::memory_order_release);
     }
     return static_cast<int>(static_cast<uint32_t>(cached));
+}
+
+int generated_rate() {
+#ifdef _WIN32
+    constexpr int kScreenRate = 1;
+    static const LiveNumber wanted("video.frame_gen", "WP_FRAME_GEN");
+    int rate = wanted();
+    return rate == kScreenRate ? std::max(pacing::display_hz(), 60) : std::max(rate, 0);
+#else
+    return 0;
+#endif
+}
+
+int game_rate() {
+    static const LiveNumber fps("video.fps", "WP_FPS");
+    return generated_rate() > 0 ? 60 : fps();
+}
+
+int shown_rate() {
+    int generated = generated_rate();
+    return generated > 0 ? generated : game_rate();
 }
 
 }

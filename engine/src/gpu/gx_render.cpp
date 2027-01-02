@@ -20,6 +20,7 @@
 #include <deque>
 #include <mutex>
 #include <shared_mutex>
+#include <memory>
 #include <thread>
 #include <cmath>
 #include <cstdio>
@@ -39,6 +40,7 @@
 #include "wp/game.h"
 #include "wp/gx_state.h"
 #include "gx_effects_shader.h"
+#include "gx_framegen_shader.h"
 #include "wp/attraction.h"
 #include "wp/disc.h"
 #include "wp/memory.h"
@@ -726,7 +728,9 @@ struct PendingWriteBack {
     uint64_t frame = 0;
 };
 
-constexpr size_t kMaxBetween = 3;
+constexpr size_t kMaxBetween = 7;
+// Without frame generation each image draws the whole scene again.
+constexpr size_t kMaxRedrawn = 3;
 constexpr size_t kMaxCameras = 8;
 
 struct Device {
@@ -935,7 +939,6 @@ struct EffectsCamera {
 
 struct RecordedCommand {
     enum Kind { kBatch, kCopy, kClear, kRuns, kEffects } kind = kBatch;
-    EffectsCamera effects;
     BatchState batch;
     size_t begin = 0;
     size_t end = 0;
@@ -1722,10 +1725,16 @@ void prepare_texture_pack() {
     }
 }
 
+/// The high graphics cost so much for each pixel that one step less, still as wide as the screen, keeps the game at full speed.
+int automatic_scale() {
+    static const settings::LiveNumber effects("video.effects", "WP_EFFECTS");
+    return std::max(g_auto_scale - (effects() > 1 ? 1 : 0), 1);
+}
+
 int requested_scale() {
     static const settings::LiveNumber scale("video.scale", "WP_SCALE");
     int wanted = scale();
-    return std::clamp(wanted == 0 ? g_auto_scale : wanted, 1, 6);
+    return std::clamp(wanted == 0 ? automatic_scale() : wanted, 1, 6);
 }
 
 IDXGIAdapter* fastest_adapter() {
@@ -2798,7 +2807,7 @@ const char* api_name() {
 }
 
 int auto_scale() {
-    return g_auto_scale;
+    return automatic_scale();
 }
 
 bool interpolating() {
@@ -3559,9 +3568,18 @@ bool send_replayed();
 #include "gx_between.inc"
 
 namespace {
-void run_effects(const EffectsCamera& camera);
+void run_effects(const EffectsCamera& camera, bool between);
 extern bool g_effects_done;
-void effects_replay_start();
+void effects_replay_start(float t);
+bool effects_wanted();
+bool generating();
+bool find_motion();
+void draw_world_between(float t);
+void next_world();
+extern EffectsCamera g_between_camera;
+void motes_over(const EffectsCamera& camera);
+extern EffectsCamera g_effects_drawn;
+extern bool g_sun_ready;
 }
 
 struct EfbSnapshot {
@@ -3609,7 +3627,9 @@ bool send_replayed() {
     bool ok = upload_run(g_device.run_rows, g_run_row_cursor, kRunRowCapacity * sizeof(float[4]), g_replay_rows.data(),
                          static_cast<uint32_t>(g_replay_rows.size() * sizeof(float[4])), start);
     if (ok) {
-        g_device.context->RSSetState(g_device.rasterizer);
+        if (g_extra_pass < kExtraSunNear) {
+            g_device.context->RSSetState(g_device.rasterizer);
+        }
         issue_runs(g_replay_draws.data(), g_replay_draws.size(), 0, 0, start / static_cast<uint32_t>(sizeof(float[4])));
     }
     g_replay_draws.clear();
@@ -3618,7 +3638,7 @@ bool send_replayed() {
 }
 
 bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, float t, ID3D11RenderTargetView* target, int x, int y, int width,
-                    int height, bool depth, const CopyFilter& filter) {
+                    int height, bool depth, const CopyFilter& filter, bool generated) {
     auto started = std::chrono::steady_clock::now();
     ID3D11DeviceContext* context = g_device.context;
     D3D11_MAPPED_SUBRESOURCE mapped;
@@ -3638,8 +3658,16 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     } sending{filled};
     context->UpdateSubresource(g_device.motion, 0, nullptr, motion, 0, 0);
     context->VSSetConstantBuffers(1, 1, &g_device.motion);
-    load_efb(g_efb_before);
-    effects_replay_start();
+    size_t first = 0;
+    if (generated) {
+        while (g_record.commands[first++].kind != RecordedCommand::kEffects) {
+        }
+        draw_world_between(t);
+        context->VSSetConstantBuffers(1, 1, &g_device.motion);
+    } else {
+        load_efb(g_efb_before);
+        effects_replay_start(t);
+    }
     static std::vector<std::pair<const RecordedTarget*, ReplayTarget*>> twins;
     twins.clear();
     for (const RecordedTarget& target : g_record.targets) {
@@ -3650,7 +3678,7 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
         if (found == g_replay_targets.end()) {
             return false;
         }
-        context->CopyResource(found->second.texture, found->second.before);
+        context->CopyResource(found->second.texture, generated ? target.texture : found->second.before);
         twins.emplace_back(&target, &found->second);
     }
     auto twin_of = [](ID3D11RenderTargetView* target) {
@@ -3664,7 +3692,7 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     const std::vector<uint32_t>& command_partner = command_partners();
     BatchState swapped;
     BatchState blended;
-    for (size_t c = 0; c < g_record.commands.size(); c++) {
+    for (size_t c = first; c < g_record.commands.size(); c++) {
         if ((c & 7) == 0) {
             service_deferred();
         }
@@ -3707,8 +3735,11 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
             run_clear(command.clear);
             break;
         case RecordedCommand::kEffects:
-            run_effects(command.effects);
-            context->VSSetConstantBuffers(1, 1, &g_device.motion);
+            if (effects_wanted()) {
+                run_effects(g_sun_ready ? g_between_camera : g_effects_drawn, true);
+                motes_over(g_between_camera);
+                context->VSSetConstantBuffers(1, 1, &g_device.motion);
+            }
             g_effects_done = true;
             break;
         }
@@ -3716,8 +3747,8 @@ bool replay_between(const std::vector<std::pair<uint32_t, uint32_t>>& matches, f
     return run_copy(target, g_device.frame_width, g_device.frame_height, x, y, width, height, kXfbFormat, false, false, depth, filter);
 }
 
-bool interpolated_targets() {
-    if (g_device.interpolated[0] && g_device.interpolated_width == g_device.frame_width && g_device.interpolated_height == g_device.frame_height) {
+bool interpolated_targets(size_t count) {
+    if (g_device.interpolated[count - 1] && g_device.interpolated_width == g_device.frame_width && g_device.interpolated_height == g_device.frame_height) {
         return true;
     }
     for (size_t i = 0; i < kMaxBetween; i++) {
@@ -3725,7 +3756,7 @@ bool interpolated_targets() {
         release(g_device.interpolated_view[i]);
         release(g_device.interpolated[i]);
     }
-    for (size_t i = 0; i < kMaxBetween; i++) {
+    for (size_t i = 0; i < count; i++) {
         if (!create_copy_texture(g_device.interpolated[i], g_device.interpolated_view[i], g_device.interpolated_target[i], g_device.frame_width,
                                  g_device.frame_height)) {
             for (size_t j = 0; j <= i; j++) {
@@ -3742,7 +3773,7 @@ bool interpolated_targets() {
 }
 
 uint32_t run_interpolated(int x, int y, int width, int height, bool depth, const CopyFilter& filter, const pacing::FramePlan& plan) {
-    if (!can_pair() || !g_efb_before_valid || !g_device.moved_shader || g_frame_vertices > kVertexCapacity || !interpolated_targets()) {
+    if (!can_pair() || !g_efb_before_valid || !g_device.moved_shader || g_frame_vertices > kVertexCapacity || plan.images == 0 || !interpolated_targets(std::min<size_t>(plan.images, kMaxBetween))) {
         return 0;
     }
     if (!g_paired) {
@@ -3759,9 +3790,10 @@ uint32_t run_interpolated(int x, int y, int width, int height, bool depth, const
         return 0;
     }
     uint32_t count = std::min<uint32_t>(plan.images, kMaxBetween);
+    bool generated = find_motion();
     for (uint32_t step = 0; step < count; step++) {
         g_between_fractions[step] = plan.fractions[step];
-        if (!replay_between(g_matches, plan.fractions[step], g_device.interpolated_target[step], x, y, width, height, depth, filter)) {
+        if (!replay_between(g_matches, plan.fractions[step], g_device.interpolated_target[step], x, y, width, height, depth, filter, generated)) {
             return step;
         }
     }
@@ -3792,6 +3824,7 @@ void end_record() {
         g_previous.rows.clear();
     }
     release_record(g_record);
+    next_world();
     g_paired = false;
     if (g_frame % 600 == 0) {
         prune_twins();
@@ -3799,8 +3832,7 @@ void end_record() {
     g_triangles.clear();
     g_pending.begin = 0;
     g_frame_vertices = 0;
-    static const settings::LiveNumber fps("video.fps", "WP_FPS");
-    g_recording = pacing::interpolation_wanted(static_cast<int>(fps()), g_display_hz);
+    g_recording = pacing::interpolation_wanted(settings::shown_rate(), g_display_hz);
     g_record_broken = false;
     if (g_recording) {
         g_vertex_cursor = kVertexCapacity;
@@ -3897,17 +3929,17 @@ void finish_frame() {
     }
     FrameEnd end = g_frame_end;
     g_frame_end.due = false;
-    static const settings::LiveNumber fps("video.fps", "WP_FPS");
     constexpr size_t kBehindBytes = 256 << 10;
     bool late = gx::take_frame_held();
     bool saved = end.copied && g_recording && save_efb(g_efb_after);
     auto started = std::chrono::steady_clock::now();
     pacing::FramePlan plan;
     if (saved) {
-        plan = pacing::plan_frame(g_phase, g_period, pacing::output_rate(static_cast<int>(fps())), kMaxBetween);
+        plan = pacing::plan_frame(g_phase, g_period, pacing::output_rate(settings::shown_rate()), generating() ? kMaxBetween : kMaxRedrawn);
         if (g_dump_sequence || (!late && gx::gpu_backlog() < kBehindBytes)) {
             g_interpolated_ready = run_interpolated(end.x, end.y, end.width, end.height, end.depth, end.filter, plan);
             load_efb(g_efb_after);
+            effects_frame_start();
         }
         std::swap(g_efb_before, g_efb_after);
     }
@@ -4021,6 +4053,7 @@ bool create_present_pipeline() {
 namespace {
 
 #include "gx_effects.inc"
+#include "gx_framegen.inc"
 
 }
 
@@ -4621,6 +4654,7 @@ void release_device() {
     g_cached_constants.clear();
     release_target();
     release_effects();
+    release_framegen();
     release_each(d.trimmed_layouts);
     for (auto& normal : d.run_layouts) {
         release_each(normal[0]);

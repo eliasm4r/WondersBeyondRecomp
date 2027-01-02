@@ -2595,8 +2595,15 @@ void test_options_menu() {
     CHECK(std::strcmp(wp::ui::label("tab.advanced", wp::ui::Language::English), "Advanced") == 0);
     CHECK(std::strcmp(wp::ui::label("tab.controls", wp::ui::Language::Galician), "Controls") != 0);
     CHECK(std::strcmp(wp::ui::label("help.video.scale", wp::ui::Language::Spanish), wp::ui::label("help.video.scale", wp::ui::Language::English)) != 0);
-    CHECK((wp::options::tab_keys(0) == std::vector<std::string>{"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
-                                                                 "video.brightness", "video.contrast", "video.saturation", "video.gamma", "video.colors_reset"}));
+    std::vector<std::string> screen_keys = {"video.scale", "video.fullscreen", "video.aspect", "system.widescreen", "video.fps", "video.vsync", "video.smooth", "video.anisotropy", "video.copy_filter",
+                                                                 "video.brightness", "video.contrast", "video.saturation", "video.gamma", "video.colors_reset"};
+#ifdef _WIN32
+    screen_keys.insert(screen_keys.begin() + 1, "video.effects");
+    screen_keys.insert(screen_keys.begin() + 6, "video.frame_gen");
+#endif
+    CHECK(wp::options::tab_keys(0) == screen_keys);
+    CHECK((wp::options::choices("video.effects") == std::vector<std::string>{"0", "1", "2"}) && wp::options::live("video.effects"));
+    CHECK(wp::options::shown_value("video.effects", "0") == "Off" && wp::options::shown_value("video.effects", "2") == "High");
     CHECK(std::strcmp(wp::ui::label("video.colors_reset", wp::ui::Language::French), "Couleurs d'origine") == 0);
     CHECK(std::strcmp(wp::ui::label("video.brightness", wp::ui::Language::French), "Luminosité") == 0);
     CHECK((wp::options::tab_keys(1) == std::vector<std::string>{"game.text_speed", "game.skip_movies", "game.button_icons", "game.save_photos", "game.hard_mode", "system.discord", "stats.play_time"}));
@@ -2784,26 +2791,47 @@ void test_options_menu() {
 
     menu.select_tab(0);
     std::vector<wp::options::Row> screen = menu.rows();
-    CHECK(screen.size() == 14 && screen[2].key == "video.aspect" && screen[2].kind == wp::options::Kind::Choice && screen[2].live);
-    CHECK(screen[2].value == "16:9 (original)" && screen[9].key == "video.brightness" && screen[13].key == "video.colors_reset");
-    CHECK(screen[8].key == "video.copy_filter" && screen[8].kind == wp::options::Kind::Toggle && screen[8].live);
+#ifdef _WIN32
+    CHECK(screen[1].key == "video.effects" && screen[1].kind == wp::options::Kind::Choice && screen[1].live && screen[1].value == "Off");
+    menu.select(1);
+    CHECK(menu.handle(wp::options::Action::Next) == "video.effects" && wp::settings::text("video.effects", nullptr) == "1");
+    wp::settings::store("video.effects", "0");
+    CHECK(screen[6].key == "video.frame_gen" && screen[6].live && screen[6].value == "Off" && wp::settings::generated_rate() == 0);
+    wp::settings::store("video.fps", "30");
+    wp::settings::store("video.frame_gen", "240");
+    CHECK(wp::settings::game_rate() == 60 && wp::settings::shown_rate() == 240);
+    CHECK(menu.rows()[5].key == "video.fps" && menu.rows()[5].kind == wp::options::Kind::Info && menu.rows()[5].value == "60");
+    menu.select(5);
+    CHECK(menu.handle(wp::options::Action::Next).empty() && wp::settings::text("video.fps", nullptr) == "30");
+    wp::settings::store("video.frame_gen", "0");
+    CHECK(wp::settings::game_rate() == 30 && wp::settings::shown_rate() == 30);
+    wp::settings::store("video.fps", "60");
+    constexpr size_t kMore = 1;
+    constexpr size_t kLater = 2;
+#else
+    constexpr size_t kMore = 0;
+    constexpr size_t kLater = 0;
+#endif
+    CHECK(screen.size() == 14 + kLater && screen[2 + kMore].key == "video.aspect" && screen[2 + kMore].kind == wp::options::Kind::Choice && screen[2 + kMore].live);
+    CHECK(screen[2 + kMore].value == "16:9 (original)" && screen[9 + kLater].key == "video.brightness" && screen[13 + kLater].key == "video.colors_reset");
+    CHECK(screen[8 + kLater].key == "video.copy_filter" && screen[8 + kLater].kind == wp::options::Kind::Toggle && screen[8 + kLater].live);
     for (size_t i = 9; i < 13; i++) {
-        CHECK(screen[i].kind == wp::options::Kind::Slider && screen[i].value == "100%" && screen[i].live && screen[i].fraction == 0.5);
+        CHECK(screen[i + kLater].kind == wp::options::Kind::Slider && screen[i + kLater].value == "100%" && screen[i + kLater].live && screen[i + kLater].fraction == 0.5);
     }
-    CHECK(screen[13].kind == wp::options::Kind::Button && screen[13].live);
-    menu.select(2);
+    CHECK(screen[13 + kLater].kind == wp::options::Kind::Button && screen[13 + kLater].live);
+    menu.select(2 + kMore);
     CHECK(menu.handle(wp::options::Action::Next) == "video.aspect");
     CHECK(wp::settings::text("video.aspect", nullptr) == "16:10");
     wp::settings::store("video.aspect", "16:9");
-    menu.select(8);
+    menu.select(8 + kLater);
     bool filtered = wp::settings::flag("video.copy_filter", nullptr);
     CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) != filtered);
     CHECK(menu.handle(wp::options::Action::Accept) == "video.copy_filter" && wp::settings::flag("video.copy_filter", nullptr) == filtered);
-    menu.select(9);
+    menu.select(9 + kLater);
     CHECK(menu.handle(wp::options::Action::Next) == "video.brightness");
     CHECK(wp::settings::number("video.brightness", nullptr) == 105);
     wp::settings::store("video.saturation", "0");
-    menu.select(13);
+    menu.select(13 + kLater);
     CHECK(menu.handle(wp::options::Action::Accept) == "video.colors_reset");
     CHECK(wp::settings::number("video.brightness", nullptr) == 100 && wp::settings::number("video.saturation", nullptr) == 100);
 

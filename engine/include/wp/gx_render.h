@@ -28,7 +28,17 @@ uint64_t register_serial();
 namespace wp::gx::render {
 
 // World to eye, three rows of four, as the game last culled the world with it.
-inline std::array<float, 12> g_world_view{};
+/// The game's cameras travel with its drawing commands, in registers the hardware does not have: twelve numbers of the view,
+/// then its field of view in degrees.
+constexpr uint32_t kViewRegisters = 0x1060;
+constexpr uint32_t kViewWords = 13;
+struct CameraView {
+    std::array<float, 12> view{};
+    float field = 0.0f;
+};
+constexpr size_t kViewsKept = 4;
+/// The last cameras that the graphics thread has read, the newest first.
+inline std::array<CameraView, kViewsKept> g_views{};
 
 struct CopyFilter {
     uint32_t coefficients[3] = {0, 64, 0};

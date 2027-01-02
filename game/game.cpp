@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstring>
@@ -168,7 +169,6 @@ void retrace() {
     constexpr uint32_t kPeriod = 0x38;
     constexpr uint32_t kPendingPeriod = 0x40;
     constexpr uint32_t kRunning = 0x6C;
-    static const settings::LiveNumber fps("video.fps", "WP_FPS");
     if (rd8(kInputAlarm + kRunning) == 0 || rd8(kFrameAlarm + kRunning) == 0) {
         return;
     }
@@ -180,7 +180,7 @@ void retrace() {
     bool movie = disc::seconds_since_read("/Movie/") < 0.5;
     uint64_t period = read64(kFrameAlarm + kPeriod);
     uint64_t pending = read64(kFrameAlarm + kPendingPeriod);
-    pacing::AlarmPeriods wanted = pacing::frame_alarm(read64(kInputAlarm + kPeriod), period, pending, static_cast<int>(fps()), movie);
+    pacing::AlarmPeriods wanted = pacing::frame_alarm(read64(kInputAlarm + kPeriod), period, pending, settings::game_rate(), movie);
     if (wanted.period != period) {
         write64(kFrameAlarm + kPeriod, wanted.period);
     }
@@ -688,6 +688,7 @@ constexpr double kDegreesPerHalfRadian = 360.0 / 3.14159265358979323846;
 
 void culling_frustum(Cpu& c, HleFunction original) {
     gx::render::Canvas canvas = gx::render::shared_canvas();
+    float field = static_cast<float>(c.f[1]);
     if ((canvas.margin_x != 0 || canvas.margin_y != 0) && c.f[4] >= kWorldFar && c.f[1] > 0.0 && c.f[1] < kWidestFieldOfView) {
         double wide = (kPictureWidth + 2.0 * canvas.margin_x) / kPictureWidth;
         double tall = (kPictureHeight + 2.0 * canvas.margin_y) / kPictureHeight;
@@ -701,9 +702,12 @@ void culling_frustum(Cpu& c, HleFunction original) {
     }
     // Things beside and behind the camera still throw their shadow into the picture: cull from further back.
     uint32_t matrix = c.r[4];
+    gx::push8(0x10);
+    gx::push32((gx::render::kViewWords - 1) << 16 | gx::render::kViewRegisters);
     for (uint32_t i = 0; i < 12; i++) {
-        gx::render::g_world_view[i] = rdf32(matrix + 4 * i);
+        gx::push32(rd32(matrix + 4 * i));
     }
+    gx::push32(std::bit_cast<uint32_t>(field));
     float kept = rdf32(matrix + 44);
     wrf32(matrix + 44, kept - kShadowStepBack);
     c.f[1] = std::min(c.f[1] * 1.5, kWidestShadowView);

@@ -39,4 +39,11 @@ private:
     mutable std::atomic<uint64_t> cache_{0};
 };
 
+/// Images a second that frame generation aims for, 0 when it is off.
+int generated_rate();
+/// The frame rate the game itself runs at: 60 while frame generation is on.
+int game_rate();
+/// Images a second to show, whichever way those above 60 are made.
+int shown_rate();
+
 }

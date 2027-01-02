@@ -9,7 +9,7 @@ namespace wp::pacing {
 namespace {
 
 constexpr double kOnFrame = 1e-3;
-constexpr uint32_t kMaxImages = 3;
+constexpr uint32_t kMaxImages = 7;
 constexpr double kFineGrain = 0.05;
 constexpr int kLowestInterpolatedRate = 85;
 std::atomic<int> g_display_hz{0};

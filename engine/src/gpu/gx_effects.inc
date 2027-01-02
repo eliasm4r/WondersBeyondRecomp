@@ -6,9 +6,9 @@ struct EffectsImage {
     uint32_t height = 0;
 };
 
-enum EffectsPass { kExposurePass, kStonePass, kHeightPass, kReliefPass, kBouncePass, kBounceSoftenPass, kGrassPass, kMotePass, kShadePass, kSoftenPass, kAirPass, kAirSoftenPass, kCloudPass, kScenePass, kDownPass, kUpPass, kFinalPass, kWaterPass, kEffectsPasses };
+enum EffectsPass { kDepthPass, kLightPass, kOpenPass, kExposurePass, kStonePass, kHeightPass, kReliefPass, kBouncePass, kBounceSoftenPass, kGrassPass, kMotePass, kMoteShownPass, kShadePass, kSoftenPass, kAirPass, kAirSoftenPass, kCloudPass, kScenePass, kDownPass, kUpPass, kFinalPass, kWaterPass, kEffectsPasses };
 
-constexpr const char* kEffectsEntries[kEffectsPasses] = {"exposure_main", "stone_main", "height_main", "relief_main", "bounce_main", "air_soften_main", "grass_main", "mote_main", "shade_main", "soften_main", "air_main", "air_soften_main", "cloud_main",
+constexpr const char* kEffectsEntries[kEffectsPasses] = {"depth_main", "light_main", "open_main", "exposure_main", "stone_main", "height_main", "relief_main", "bounce_main", "air_soften_main", "grass_main", "mote_main", "mote_shown_main", "shade_main", "soften_main", "air_main", "air_soften_main", "cloud_main",
                                                          "scene_main", "down_main",   "up_main",  "final_main",      "water_main"};
 constexpr float kEffectsWorldFar = 2000.0f;
 constexpr float kEffectsAttractionFar = 500.0f;
@@ -22,7 +22,7 @@ constexpr uint32_t kSunMapSize = 4096;
 constexpr float kSunReach[2] = {450.0f, 2600.0f};
 constexpr float kSunDepth = 3000.0f;
 constexpr int kGlowLevels = 6;
-constexpr UINT kEffectsSources = 21;
+constexpr UINT kEffectsSources = 24;
 constexpr uint32_t kReliefMapSize = 4096;
 constexpr uint32_t kHeightMapSize = 2048;
 constexpr float kReliefReach = 64.0f;
@@ -84,6 +84,9 @@ Matrix product(const Matrix& a, const Matrix& b) {
     return result;
 }
 
+void keep_world(const EffectsCamera& camera);
+bool generating();
+
 EffectsImage g_effects_color;
 EffectsImage g_effects_behind;
 EffectsImage g_effects_behind_depth;
@@ -92,6 +95,9 @@ EffectsImage g_effects_air[2];
 EffectsImage g_effects_cloud;
 EffectsImage g_effects_bounce[2];
 EffectsImage g_effects_plants;
+EffectsImage g_effects_far_depth;
+EffectsImage g_effects_far_light;
+EffectsImage g_effects_open;
 EffectsImage g_ground;
 EffectsImage g_relief;
 EffectsImage g_heights;
@@ -100,6 +106,11 @@ EffectsImage g_effects_relief;
 EffectsImage g_effects_exposure;
 ID3D11BlendState* g_adapt_blend = nullptr;
 uint64_t g_exposure_frame = 0;
+EffectsCamera g_effects_drawn;
+EffectsCamera g_effects_before;
+EffectsCamera g_between_camera;
+uint64_t g_effects_drawn_frame = 0;
+uint64_t g_effects_before_frame = 0;
 bool g_refresh_ground = true;
 bool g_refresh_relief = true;
 bool g_refresh_far = true;
@@ -130,6 +141,7 @@ ID3D11Texture2D* g_ground_depth = nullptr;
 ID3D11DepthStencilView* g_ground_target = nullptr;
 ID3D11ShaderResourceView* g_ground_view = nullptr;
 ID3D11BlendState* g_mote_blend = nullptr;
+ID3D11BlendState* g_mote_shown_blend = nullptr;
 ID3D11DepthStencilState* g_grass_depth = nullptr;
 ID3D11RasterizerState* g_sun_rasterizer = nullptr;
 ID3D11DepthStencilState* g_sun_depth = nullptr;
@@ -147,9 +159,44 @@ bool g_sun_ready = false;
 uint64_t g_fog_frame = 0;
 uint32_t g_effects_world_runs = 0;
 
+constexpr const char* kEffectsVertexEntries[3] = {"grass_vertex", "mote_vertex", "stone_vertex"};
+int g_effects_shader_level = 0;
+
+std::string effects_source(int level) {
+    return "#define HIGH " + std::to_string(level == kHighGraphics) + "\n" + kEffectsShaderSource;
+}
+
+/// Compiling takes seconds the first time: it is done beside the game, which goes on with the level it had.
+bool effects_compiled(int level) {
+    static std::atomic<int> left[kHighGraphics + 1] = {};
+    static bool started[kHighGraphics + 1] = {};
+    constexpr int kShaders = kEffectsPasses + 3;
+    if (level == 0) {
+        return true;
+    }
+    if (!started[level]) {
+        started[level] = true;
+        left[level] = kShaders;
+        auto source = std::make_shared<std::string>(effects_source(level));
+        auto next = std::make_shared<std::atomic<int>>(0);
+        for (int worker = 0; worker < 4; worker++) {
+            std::thread([source, next, level] {
+                for (int i = (*next)++; i < kShaders; i = (*next)++) {
+                    ID3DBlob* code = nullptr;
+                    compile(source->c_str(), i < 3 ? kEffectsVertexEntries[i] : kEffectsEntries[i - 3], i < 3 ? "vs_5_0" : "ps_5_0", &code);
+                    release(code);
+                    left[level]--;
+                }
+            }).detach();
+        }
+    }
+    return left[level] == 0;
+}
+
 int effects_level() {
     static const settings::LiveNumber wanted("video.effects", "WP_EFFECTS");
-    return g_effects_failed ? 0 : std::clamp(static_cast<int>(wanted()), 0, kHighGraphics);
+    int level = g_effects_failed ? 0 : std::clamp(static_cast<int>(wanted()), 0, kHighGraphics);
+    return effects_compiled(level) ? level : g_effects_shader_level;
 }
 
 bool effects_wanted() {
@@ -165,7 +212,7 @@ void release_effects_image(EffectsImage& image) {
 
 void release_effects() {
     for (EffectsImage* image : {&g_effects_color, &g_effects_behind, &g_effects_behind_depth, &g_effects_shade[0], &g_effects_shade[1], &g_effects_air[0], &g_effects_air[1],
-                                &g_effects_cloud, &g_effects_scene, &g_effects_water, &g_effects_bounce[0], &g_effects_bounce[1], &g_effects_plants, &g_ground, &g_relief, &g_heights, &g_effects_flat_depth, &g_effects_relief, &g_effects_exposure}) {
+                                &g_effects_cloud, &g_effects_scene, &g_effects_water, &g_effects_bounce[0], &g_effects_bounce[1], &g_effects_plants, &g_effects_far_depth, &g_effects_far_light, &g_effects_open, &g_ground, &g_relief, &g_heights, &g_effects_flat_depth, &g_effects_relief, &g_effects_exposure}) {
         release_effects_image(*image);
     }
     for (int i = 0; i < kGlowLevels; i++) {
@@ -205,6 +252,7 @@ void release_effects() {
     release(g_carve_depth);
     release(g_adapt_blend);
     release(g_mote_blend);
+    release(g_mote_shown_blend);
     release(g_grass_depth);
     g_sun_ready = false;
 }
@@ -237,19 +285,18 @@ bool effects_image(EffectsImage& image, uint32_t width, uint32_t height, DXGI_FO
     return true;
 }
 
-int g_effects_shader_level = 0;
 
-bool load_effects_shaders(const std::string& text) {
-    std::string source = "#define HIGH " + std::to_string(effects_level() == kHighGraphics) + "\n" + text;
+bool load_effects_shaders() {
+    int level = effects_level();
+    std::string source = effects_source(level);
     ID3D11VertexShader* fresh_vertex[3] = {};
-    constexpr const char* kVertexEntries[3] = {"grass_vertex", "mote_vertex", "stone_vertex"};
     for (int i = 0; i < 3; i++) {
         ID3DBlob* code = nullptr;
-        bool ok = compile(source.c_str(), kVertexEntries[i], "vs_5_0", &code) &&
+        bool ok = compile(source.c_str(), kEffectsVertexEntries[i], "vs_5_0", &code) &&
                   SUCCEEDED(g_device.device->CreateVertexShader(code->GetBufferPointer(), code->GetBufferSize(), nullptr, &fresh_vertex[i]));
         release(code);
         if (!ok) {
-            log::write("video", "the better graphics: %s does not compile", kVertexEntries[i]);
+            log::write("video", "the better graphics: %s does not compile", kEffectsVertexEntries[i]);
             release(fresh_vertex[0]);
             release(fresh_vertex[1]);
             return false;
@@ -282,7 +329,7 @@ bool load_effects_shaders(const std::string& text) {
     g_stone_shader = fresh_vertex[2];
     g_grass_shader = fresh_vertex[0];
     g_mote_shader = fresh_vertex[1];
-    g_effects_shader_level = effects_level();
+    g_effects_shader_level = level;
     return true;
 }
 
@@ -383,7 +430,7 @@ bool create_sun() {
 }
 
 bool prepare_effects() {
-    if (g_effects_constants && g_effects_shader_level != effects_level() && !load_effects_shaders(kEffectsShaderSource)) {
+    if (g_effects_constants && g_effects_shader_level != effects_level() && !load_effects_shaders()) {
         g_effects_failed = true;
     }
     if (!g_effects_constants) {
@@ -391,7 +438,7 @@ bool prepare_effects() {
         constants.ByteWidth = sizeof(EffectsCamera);
         constants.Usage = D3D11_USAGE_DEFAULT;
         constants.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
-        g_effects_failed = (!g_effects_shader[0] && !load_effects_shaders(kEffectsShaderSource)) ||
+        g_effects_failed = (!g_effects_shader[0] && !load_effects_shaders()) ||
                            FAILED(g_device.device->CreateBuffer(&constants, nullptr, &g_effects_constants)) || !create_sun();
         if (g_effects_failed) {
             log::write("video", "the better graphics are off: the graphics card refused them");
@@ -402,7 +449,7 @@ bool prepare_effects() {
     bool ok = !g_effects_failed && effects_image(g_effects_color, width, height, DXGI_FORMAT_R8G8B8A8_UNORM) &&
               effects_image(g_effects_behind, width, height, DXGI_FORMAT_R8G8B8A8_UNORM) && effects_image(g_effects_behind_depth, width, height, DXGI_FORMAT_R32_FLOAT) &&
               effects_image(g_effects_water, width, height, DXGI_FORMAT_R32_FLOAT) && effects_image(g_effects_scene, width, height, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
-              effects_image(g_effects_exposure, 1, 1, DXGI_FORMAT_R16_FLOAT) && effects_image(g_effects_plants, width, height, DXGI_FORMAT_R8_UNORM) &&
+              effects_image(g_effects_exposure, 1, 1, DXGI_FORMAT_R16_FLOAT) && effects_image(g_effects_plants, width, height, DXGI_FORMAT_R8_UNORM) && effects_image(g_effects_far_depth, width / 2, height / 2, DXGI_FORMAT_R32_FLOAT, true) && effects_image(g_effects_open, width / 2, height / 2, DXGI_FORMAT_R8_UNORM) &&
               effects_image(g_ground, kGroundMapSize, kGroundMapSize, DXGI_FORMAT_R8G8B8A8_UNORM) && effects_image(g_effects_flat_depth, width, height, DXGI_FORMAT_R32_FLOAT) && effects_image(g_effects_relief, width, height, DXGI_FORMAT_R8G8B8A8_UNORM) &&
               effects_image(g_relief, kReliefMapSize, kReliefMapSize, DXGI_FORMAT_R8G8B8A8_UNORM, true) && effects_image(g_heights, kHeightMapSize, kHeightMapSize, DXGI_FORMAT_R16_FLOAT, true) &&
               effects_image(g_effects_cloud, width / 2, height / 2, DXGI_FORMAT_R16G16B16A16_FLOAT);
@@ -411,7 +458,7 @@ bool prepare_effects() {
              effects_image(g_effects_air[i], width / 2, height / 2, DXGI_FORMAT_R16G16B16A16_FLOAT);
     }
     if (effects_level() == kHighGraphics) {
-        ok = ok && effects_image(g_effects_bounce[0], width / 2, height / 2, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
+        ok = ok && effects_image(g_effects_far_light, width / 2, height / 2, DXGI_FORMAT_R11G11B10_FLOAT, true) && effects_image(g_effects_bounce[0], width / 2, height / 2, DXGI_FORMAT_R16G16B16A16_FLOAT) &&
              effects_image(g_effects_bounce[1], width / 2, height / 2, DXGI_FORMAT_R16G16B16A16_FLOAT);
     }
     for (int i = 0; i < kGlowLevels; i++) {
@@ -438,14 +485,83 @@ void clear_sun() {
     }
 }
 
-void effects_replay_start() {
+// Columns: x, y and w of the clip position, then 1. The depth is not needed, w already holds it.
+Matrix eye_from_clip_of(const EffectsCamera& camera) {
+    const float* lens = camera.lens;
+    const float* screen = camera.screen;
+    Matrix eye_from_clip{};
+    eye_from_clip[0] = {1.0f / (screen[0] * lens[0]), 0.0f, -screen[1] / (screen[0] * lens[0]) + lens[1] / lens[0], 0.0f};
+    eye_from_clip[1] = {0.0f, 1.0f / (screen[2] * lens[2]), -screen[3] / (screen[2] * lens[2]) + lens[3] / lens[2], 0.0f};
+    eye_from_clip[2] = {0.0f, 0.0f, -1.0f, 0.0f};
+    eye_from_clip[3] = {0.0f, 0.0f, 0.0f, 1.0f};
+    return eye_from_clip;
+}
+
+// The in-between images mix the eye positions of two frames, so their camera mixes the two views the same way.
+EffectsCamera between_camera(const EffectsCamera& before, const EffectsCamera& now, float t) {
+    EffectsCamera camera = now;
+    auto mix = [t](float from, float to) { return from + (to - from) * t; };
+    float axes[3][3];
+    float origin[3] = {};
+    for (int r = 0; r < 3; r++) {
+        for (int i = 0; i < 3; i++) {
+            axes[r][i] = mix(before.world_from_eye[i][r], now.world_from_eye[i][r]);
+            origin[r] -= mix(before.world_from_eye[i][r] * before.world_from_eye[i][3], now.world_from_eye[i][r] * now.world_from_eye[i][3]);
+        }
+    }
+    auto dot = [](const float (&a)[3], const float (&b)[3]) { return a[0] * b[0] + a[1] * b[1] + a[2] * b[2]; };
+    for (int r = 2; r >= 0; r--) {
+        for (int done = 2; done > r; done--) {
+            float shared = dot(axes[r], axes[done]);
+            for (int i = 0; i < 3; i++) {
+                axes[r][i] -= shared * axes[done][i];
+            }
+        }
+        float length = std::sqrt(dot(axes[r], axes[r]));
+        if (!(length > 0.1f)) {
+            return now;
+        }
+        for (float& value : axes[r]) {
+            value /= length;
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        camera.world_from_eye[i][3] = 0.0f;
+        for (int r = 0; r < 3; r++) {
+            camera.world_from_eye[i][r] = axes[r][i];
+            camera.world_from_eye[i][3] -= axes[r][i] * origin[r];
+        }
+        camera.eye_place[i] = camera.world_from_eye[i][3];
+    }
+    for (int i = 0; i < 4; i++) {
+        camera.lens[i] = mix(before.lens[i], now.lens[i]);
+    }
+    camera.switches[3] = mix(before.switches[3], now.switches[3]);
+    return camera;
+}
+
+EffectsCamera effects_camera_at(float t) {
+    return g_effects_before_frame + 1 == g_effects_drawn_frame ? between_camera(g_effects_before, g_effects_drawn, t) : g_effects_drawn;
+}
+
+void effects_replay_start(float t) {
     g_effects_done = false;
     g_effects_water_clean = false;
     g_effects_water_seen = false;
     g_effects_behind_kept = false;
-    if (g_sun_ready) {
-        clear_sun();
+    if (!g_sun_ready) {
+        return;
     }
+    // Only the near shadows are drawn again: the other maps stay where the real frame left them.
+    g_refresh_ground = g_refresh_relief = g_refresh_far = false;
+    clear_sun();
+    g_between_camera = effects_camera_at(t);
+    Matrix world_from_eye;
+    Matrix sun_from_world;
+    std::memcpy(world_from_eye.data(), g_between_camera.world_from_eye, sizeof(Matrix));
+    std::memcpy(sun_from_world.data(), g_between_camera.sun_from_world[0], sizeof(Matrix));
+    Matrix sun_from_clip = product(sun_from_world, product(world_from_eye, eye_from_clip_of(g_between_camera)));
+    g_device.context->UpdateSubresource(g_sun_matrix[0], 0, nullptr, sun_from_clip.data(), 0, 0);
 }
 
 void effects_frame_start() {
@@ -548,7 +664,10 @@ void effects_draw(EffectsPass pass, ID3D11RenderTargetView* const* targets, UINT
                                                           read(g_effects_flat_depth),
                                                           read(g_effects_relief),
                                                           read(g_effects_exposure),
-                                                          read(g_effects_color)};
+                                                          read(g_effects_color),
+                                                          read(g_effects_far_depth),
+                                                          read(g_effects_far_light),
+                                                          read(g_effects_open)};
     context->PSSetShaderResources(0, kEffectsSources, sources);
     context->Draw(3, 0);
     ID3D11ShaderResourceView* none[kEffectsSources] = {};
@@ -618,12 +737,13 @@ void grow_grass() {
     context->VSSetShader(g_device.present_vertex, nullptr, 0);
 }
 
-void float_motes() {
+void float_motes(bool shown) {
     ID3D11DeviceContext* context = g_device.context;
-    context->OMSetRenderTargets(1, &g_effects_scene.target, nullptr);
+    context->OMSetRenderTargets(1, shown ? &g_device.target_view : &g_effects_scene.target, nullptr);
     context->OMSetBlendState(g_mote_blend, nullptr, 0xFFFFFFFF);
     context->VSSetShader(g_mote_shader, nullptr, 0);
-    context->PSSetShader(g_effects_shader[kMotePass], nullptr, 0);
+    context->PSSetShader(g_effects_shader[shown ? kMoteShownPass : kMotePass], nullptr, 0);
+    context->PSSetShaderResources(19, 1, &g_effects_exposure.view);
     ID3D11ShaderResourceView* sources[2] = {g_device.depth_resource, g_sun_map_view};
     context->PSSetShaderResources(1, 1, &sources[0]);
     context->VSSetShaderResources(7, 1, &sources[1]);
@@ -637,16 +757,14 @@ void float_motes() {
     context->DrawInstanced(6, kMotes, 0, 0);
     ID3D11ShaderResourceView* nothing = nullptr;
     context->PSSetShaderResources(1, 1, &nothing);
+    context->PSSetShaderResources(19, 1, &nothing);
     context->VSSetShaderResources(7, 1, &nothing);
     context->VSSetShaderResources(13, 1, &nothing);
     context->OMSetBlendState(nullptr, nullptr, 0xFFFFFFFF);
     context->VSSetShader(g_device.present_vertex, nullptr, 0);
 }
 
-void run_effects(const EffectsCamera& camera) {
-    if (!prepare_effects() || !create_present_pipeline()) {
-        return;
-    }
+void effects_state(const EffectsCamera& camera) {
     EffectsCamera constants = camera;
     constants.size[0] = static_cast<float>(g_effects_color.width);
     constants.size[1] = static_cast<float>(g_effects_color.height);
@@ -664,6 +782,22 @@ void run_effects(const EffectsCamera& camera) {
     context->PSSetConstantBuffers(0, 1, &g_effects_constants);
     ID3D11SamplerState* samplers[2] = {g_device.present_sampler, g_sun_sampler};
     context->PSSetSamplers(0, 2, samplers);
+}
+
+/// With frame generation the small things in the air are drawn over each image at their own place, not guessed from two.
+void motes_over(const EffectsCamera& camera) {
+    if (generating() && effects_wanted() && g_sun_ready && prepare_effects()) {
+        effects_state(camera);
+        float_motes(true);
+    }
+}
+
+void run_effects(const EffectsCamera& camera, bool between) {
+    if (!prepare_effects() || !create_present_pipeline()) {
+        return;
+    }
+    effects_state(camera);
+    ID3D11DeviceContext* context = g_device.context;
     bool high = effects_level() == kHighGraphics;
     if (g_sun_ready) {
         context->CopyResource(g_effects_color.texture, g_device.target);
@@ -674,9 +808,14 @@ void run_effects(const EffectsCamera& camera) {
     }
     context->CopyResource(g_effects_color.texture, g_device.target);
     ID3D11ShaderResourceView* picture = g_effects_color.view;
+    effects_pass(kDepthPass, g_effects_far_depth, picture);
+    context->GenerateMips(g_effects_far_depth.view);
+    effects_pass(kOpenPass, g_effects_open, picture);
     effects_pass(kShadePass, g_effects_shade[1], picture);
     effects_pass(kSoftenPass, g_effects_shade[0], picture, g_effects_shade[1].view);
     if (high) {
+        effects_pass(kLightPass, g_effects_far_light, picture);
+        context->GenerateMips(g_effects_far_light.view);
         effects_pass(kBouncePass, g_effects_bounce[1], picture);
         effects_pass(kBounceSoftenPass, g_effects_bounce[0], picture, g_effects_bounce[1].view);
     }
@@ -684,8 +823,8 @@ void run_effects(const EffectsCamera& camera) {
     effects_pass(kAirSoftenPass, g_effects_air[0], picture, g_effects_air[1].view);
     effects_pass(kCloudPass, g_effects_cloud, picture);
     effects_pass(kScenePass, g_effects_scene, picture);
-    if (g_sun_ready) {
-        float_motes();
+    if (g_sun_ready && !generating()) {
+        float_motes(false);
     }
     const EffectsImage* from = &g_effects_scene;
     for (int i = 0; i < kGlowLevels; i++) {
@@ -696,11 +835,13 @@ void run_effects(const EffectsCamera& camera) {
         effects_pass(kUpPass, g_effects_up[i], from->view, g_effects_down[i].view);
         from = &g_effects_up[i];
     }
-    bool sudden = g_exposure_frame == 0 || g_frame > g_exposure_frame + 2;
-    g_exposure_frame = g_frame;
-    const float pace[4] = {sudden ? 1.0f : kAdaptation, sudden ? 1.0f : kAdaptation, sudden ? 1.0f : kAdaptation, sudden ? 1.0f : kAdaptation};
-    context->OMSetBlendState(g_adapt_blend, pace, 0xFFFFFFFF);
-    effects_pass(kExposurePass, g_effects_exposure, g_effects_scene.view, from->view);
+    if (!between) {
+        bool sudden = g_exposure_frame == 0 || g_frame > g_exposure_frame + 2;
+        g_exposure_frame = g_frame;
+        const float pace[4] = {sudden ? 1.0f : kAdaptation, sudden ? 1.0f : kAdaptation, sudden ? 1.0f : kAdaptation, sudden ? 1.0f : kAdaptation};
+        context->OMSetBlendState(g_adapt_blend, pace, 0xFFFFFFFF);
+        effects_pass(kExposurePass, g_effects_exposure, g_effects_scene.view, from->view);
+    }
     EffectsImage shown = g_effects_color;
     shown.target = g_device.target_view;
     context->OMSetBlendState(g_effects_keep_alpha, nullptr, 0xFFFFFFFF);
@@ -708,7 +849,7 @@ void run_effects(const EffectsCamera& camera) {
 }
 
 void finish_world() {
-    if (g_effects_done || g_effects_world_runs < kEffectsWorldRuns || !g_device.ready || !effects_wanted()) {
+    if (g_effects_done || g_effects_world_runs < kEffectsWorldRuns || !g_device.ready || !(effects_wanted() || generating())) {
         return;
     }
     flush_pending();
@@ -716,11 +857,20 @@ void finish_world() {
         return;
     }
     g_effects_done = true;
-    run_effects(g_effects_camera);
+    if (effects_wanted()) {
+        run_effects(g_effects_camera, false);
+        g_effects_before = g_effects_drawn;
+        g_effects_before_frame = g_effects_drawn_frame;
+        g_effects_drawn = g_effects_camera;
+        g_effects_drawn_frame = g_frame;
+    }
+    if (generating()) {
+        keep_world(g_effects_camera);
+        motes_over(g_effects_camera);
+    }
     if (g_recording) {
         RecordedCommand command;
         command.kind = RecordedCommand::kEffects;
-        command.effects = g_effects_camera;
         g_record.commands.push_back(command);
     }
 }
@@ -746,20 +896,20 @@ ZoneSun zone_sun(uint32_t zone) {
     return kIndoors;
 }
 
-void place_sun(EffectsCamera& camera) {
-    g_sun_ready = false;
-    if (!prepare_effects()) {
-        return;
+/// Where the eye of the game's camera stands in the world; false when there is no such camera.
+bool view_place(Matrix& world_from_eye) {
+    // Portraits and other small pictures have cameras too: the one of the world has the field of view that it is drawn with.
+    auto used = std::find_if(g_views.begin(), g_views.end(), [](const CameraView& kept) { return std::fabs(1.0f / std::tan(kept.field * 0.008726646f) - g_effects_camera.lens[2]) < 2e-3f * g_effects_camera.lens[2]; });
+    if (used == g_views.end()) {
+        return false;
     }
     float view[3][4];
-    for (uint32_t i = 0; i < 12; i++) {
-        view[i / 4][i % 4] = g_world_view[i];
-    }
+    std::memcpy(view, used->view.data(), sizeof view);
     float length = view[2][0] * view[2][0] + view[2][1] * view[2][1] + view[2][2] * view[2][2];
     if (!(length > 0.98f && length < 1.02f)) {
-        return;
+        return false;
     }
-    Matrix world_from_eye{};
+    world_from_eye = {};
     for (int i = 0; i < 3; i++) {
         for (int j = 0; j < 3; j++) {
             world_from_eye[i][j] = view[j][i];
@@ -767,6 +917,15 @@ void place_sun(EffectsCamera& camera) {
         }
     }
     world_from_eye[3][3] = 1.0f;
+    return true;
+}
+
+void place_sun(EffectsCamera& camera) {
+    g_sun_ready = false;
+    Matrix world_from_eye;
+    if (!prepare_effects() || !view_place(world_from_eye)) {
+        return;
+    }
     uint32_t zone = attraction::mode() == attraction::Mode::None ? disc::current_field() : kAttractionZone + static_cast<uint32_t>(attraction::mode());
     ZoneSun sun = zone_sun(zone);
     float around = sun.around * 0.01745329f;
@@ -774,14 +933,7 @@ void place_sun(EffectsCamera& camera) {
     std::array<float, 3> toward = {std::cos(above) * std::sin(around), std::sin(above), std::cos(above) * std::cos(around)};
     std::array<float, 3> side = {std::cos(around), 0.0f, -std::sin(around)};
     std::array<float, 3> over = {toward[1] * side[2] - toward[2] * side[1], toward[2] * side[0] - toward[0] * side[2], toward[0] * side[1] - toward[1] * side[0]};
-    const float* lens = camera.lens;
-    const float* screen = camera.screen;
-    // Columns: x, y and w of the clip position, then 1. The depth is not needed, w already holds it.
-    Matrix eye_from_clip{};
-    eye_from_clip[0] = {1.0f / (screen[0] * lens[0]), 0.0f, -screen[1] / (screen[0] * lens[0]) + lens[1] / lens[0], 0.0f};
-    eye_from_clip[1] = {0.0f, 1.0f / (screen[2] * lens[2]), -screen[3] / (screen[2] * lens[2]) + lens[3] / lens[2], 0.0f};
-    eye_from_clip[2] = {0.0f, 0.0f, -1.0f, 0.0f};
-    eye_from_clip[3] = {0.0f, 0.0f, 0.0f, 1.0f};
+    Matrix eye_from_clip = eye_from_clip_of(camera);
     // The ground and the far shadows hardly move: each is drawn again one frame out of a few, unless the camera jumped.
     static float last[6] = {};
     static uint32_t last_zone = 0;
